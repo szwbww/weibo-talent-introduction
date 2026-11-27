@@ -261,6 +261,7 @@ describe("expert serial number, cross-page select-all & batch export UI", () => 
 
         const sandbox = {
             document: doc,
+            contextPath: "/talent",
             URLSearchParams,
             state,
             escapeHtml: (s) => String(s == null ? "" : s),
@@ -353,7 +354,7 @@ describe("expert serial number, cross-page select-all & batch export UI", () => 
         dialog.querySelector("form").dispatchEvent({ type: "submit", preventDefault() {} });
         await flush();
         assert.strictEqual(fetchCalls.length, 1);
-        assert.strictEqual(fetchCalls[0].url, "/api/experts/export/excel");
+        assert.strictEqual(fetchCalls[0].url, "/talent/api/experts/export/excel");
         assert.strictEqual(JSON.parse(fetchCalls[0].opts.body).ignoreMissingSerial, true);
         assert.strictEqual(dialog.open, false);
 

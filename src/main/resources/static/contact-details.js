@@ -451,7 +451,9 @@ function initContactDetailsLayout() {
  };
 
  async function downloadExportFile(url,payload,fallbackName){
-  const response=await fetch(url,{
+  const prefix=typeof contextPath==='string'?contextPath:'';
+  const requestUrl=url.startsWith('/')?`${prefix}${url}`:url;
+  const response=await fetch(requestUrl,{
    method:'POST',
    credentials:'same-origin',
    headers:{'Content-Type':'application/json'},
