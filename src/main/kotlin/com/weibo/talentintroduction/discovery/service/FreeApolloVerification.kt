@@ -28,7 +28,8 @@ internal object FreeApolloVerification {
         }.getOrNull() }.groupBy { it.query }.values.map { it.last() }
 
     fun evaluate(snapshot: VerificationSnapshot, evidence: List<VerificationEvidence>, search: ApolloSearchEvidence,
-        rules: DiscoveryVerificationRules, institution: String?): Result {
+        rules: DiscoveryVerificationRules, institution: String?, orcidOverride: String? = null): Result {
+        val effectiveOrcid = (if (orcidOverride != null) normalizeOrcid(orcidOverride) else snapshot.boundOrcid)
         val names = rules.allowedNames(snapshot, evidence)
         val queries = names.flatMap { rules.queryNameVariants(it) }.toSet()
         fun group(org: String?): Group {
@@ -43,7 +44,7 @@ internal object FreeApolloVerification {
                 if (page.totalEntries == 0L) continue
                 val candidate = page.candidates.singleOrNull()
                 if (candidate == null || candidate.id.isBlank()) { incomplete = true; continue }
-                if (candidate.orcid != null && snapshot.boundOrcid != null && normalizeOrcid(candidate.orcid) != snapshot.boundOrcid)
+                if (candidate.orcid != null && effectiveOrcid != null && normalizeOrcid(candidate.orcid) != effectiveOrcid)
                     conflict = true
                 val matched = rules.nameMatches(candidate, names, setOf(name), masked = true, ruleVersion = 4)
                 val orgMatched = org == null || candidate.institution?.let {

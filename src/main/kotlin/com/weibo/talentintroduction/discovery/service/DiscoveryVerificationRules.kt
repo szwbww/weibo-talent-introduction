@@ -44,8 +44,10 @@ class DiscoveryVerificationRules(private val clock: Clock = Clock.systemUTC()) {
     fun evaluate(snapshot: VerificationSnapshot, evidence: List<VerificationEvidence>,
         search: ApolloSearchEvidence? = null, protected: Boolean = false,
         institutionNormalization: InstitutionNormalization? = null, ruleVersion: Int = 0,
-        evaluatedAt: Instant? = null, apolloAccessFailure: String? = null): VerificationDecision {
+        evaluatedAt: Instant? = null, apolloAccessFailure: String? = null,
+        resolvedAuthor: ResolvedWorkAuthor? = null): VerificationDecision {
         require(ruleVersion in 0..4)
+        val effectiveOrcid = snapshot.boundOrcid ?: resolvedAuthor?.orcid
         fun sameName(left: String, right: String) = sameName(left, right, ruleVersion)
         val evaluationTime = evaluatedAt ?: clock.instant()
         val today = evaluationTime.atZone(clock.zone).toLocalDate()
@@ -58,7 +60,7 @@ class DiscoveryVerificationRules(private val clock: Clock = Clock.systemUTC()) {
             traces[candidate.id]?.let { traces[candidate.id] = update(it) }
         }
         fun support(candidate: ApolloCandidate): String? = matchReason(snapshot, evidence, candidate,
-            search?.academicResearchFields, search?.institutionAliasVersion ?: 0, ruleVersion, today) { update ->
+            search?.academicResearchFields, search?.institutionAliasVersion ?: 0, ruleVersion, today, effectiveOrcid) { update ->
                 trace(candidate, update)
             }
         fun decision(q: VerificationQualification, reasons: List<String>, missing: List<String> = emptyList(),
@@ -82,15 +84,26 @@ class DiscoveryVerificationRules(private val clock: Clock = Clock.systemUTC()) {
             // Recompute the expected context from the original payload; a saved subject is never self-certifying.
             DiscoveryInstitutionNormalizer.validate(
                 DiscoveryInstitutionNormalizer.build(snapshot.profile.institution,
-                    identityEmployments(snapshot, evidence), search?.candidates), institutionNormalization)
+                    identityEmployments(snapshot, evidence, effectiveOrcid), search?.candidates), institutionNormalization)
         }
         if (evidence.any { it.identityHash != snapshot.identityHash || it.factFingerprint != snapshot.factFingerprint })
             return decision(VerificationQualification.CONFLICT, listOf("FACT_CHANGED"))
+        if (resolvedAuthor != null) {
+            if (resolvedAuthor.identityHash != snapshot.identityHash || resolvedAuthor.factFingerprint != snapshot.factFingerprint)
+                return decision(VerificationQualification.CONFLICT, listOf("FACT_CHANGED"))
+            val expectedDoi = ArxivOpenAlexResolver.extractArxivDoiFromExternalIds(snapshot.profile.externalIds, mapper)
+            if (expectedDoi == null || expectedDoi != resolvedAuthor.arxivDoi)
+                return decision(VerificationQualification.CONFLICT, listOf("FACT_CHANGED"))
+            if (snapshot.boundOrcid != null && snapshot.boundOrcid != resolvedAuthor.orcid)
+                return decision(VerificationQualification.CONFLICT, listOf("ORCID_CONFLICT"))
+            if (normalizeOrcid(resolvedAuthor.orcid) != resolvedAuthor.orcid)
+                return decision(VerificationQualification.CONFLICT, listOf("FACT_CHANGED"))
+        }
         if (!snapshot.identityValid) return decision(VerificationQualification.UNKNOWN, listOf("IDENTITY_EVIDENCE_MISSING"), listOf("identity"))
         if (evidence.any { it.conflicts.isNotEmpty() }) return decision(VerificationQualification.CONFLICT, listOf("EVIDENCE_CONFLICT"))
         val names = evidence.filter { it.field == "name" }
         if (names.any { !sameName(it.value, snapshot.fullName) &&
-                !(ruleVersion >= 3 && anchoredNameMatches(snapshot, it)) })
+                !(ruleVersion >= 3 && anchoredNameMatches(snapshot, it, effectiveOrcid)) })
             return decision(VerificationQualification.CONFLICT, listOf("NAME_CONFLICT"))
         val facts = evidence.filter { it.assertionSource == AssertionSource.ORGANIZATION ||
             ruleVersion >= 1 && it.assertionSource == AssertionSource.SELF }
@@ -128,7 +141,8 @@ class DiscoveryVerificationRules(private val clock: Clock = Clock.systemUTC()) {
         if (ruleVersion >= 4 && search?.freeSearchOnly == true) {
             val result = FreeApolloVerification.evaluate(snapshot, evidence, search, this,
                 institutionNormalization?.queryInstitution ?: DiscoveryInstitutionNormalizer.build(
-                    snapshot.profile.institution, identityEmployments(snapshot, evidence), emptyList()).queryInstitution)
+                    snapshot.profile.institution, identityEmployments(snapshot, evidence, effectiveOrcid), emptyList()).queryInstitution,
+                effectiveOrcid)
             result.personId?.let { id -> search.candidates.firstOrNull { it.id == id }?.let { candidate ->
                 trace(candidate) { it.copy(nameMatch = "MATCH", currentInstitution = if (result.clear) "MATCH" else "NOT_EVALUATED",
                     chosenReason = result.reason) }
@@ -147,15 +161,15 @@ class DiscoveryVerificationRules(private val clock: Clock = Clock.systemUTC()) {
             val namesToMatch = allowedNames(snapshot, evidence)
             val named = search.candidates.filter { candidate ->
                 val matchedName = nameMatches(candidate, namesToMatch, search.queryNames, masked = false, ruleVersion = ruleVersion) ||
-                    ruleVersion >= 1 && emailNameMatches(snapshot, evidence, candidate, search.institutionAliasVersion)
+                    ruleVersion >= 1 && emailNameMatches(snapshot, evidence, candidate, search.institutionAliasVersion, orcidOverride = effectiveOrcid)
                 trace(candidate) { it.copy(nameMatch = if (matchedName) "MATCH" else "NO_MATCH",
                     rejectedReason = if (matchedName) null else "NAME_NOT_MATCHED") }
                 matchedName
             }
             if (named.any { candidate ->
-                    val conflict = candidate.orcid != null && snapshot.boundOrcid != null && normalizeOrcid(candidate.orcid) != snapshot.boundOrcid
+                    val conflict = candidate.orcid != null && effectiveOrcid != null && normalizeOrcid(candidate.orcid) != effectiveOrcid
                     trace(candidate) { it.copy(orcid = when {
-                        candidate.orcid == null || snapshot.boundOrcid == null -> "NOT_AVAILABLE"
+                        candidate.orcid == null || effectiveOrcid == null -> "NOT_AVAILABLE"
                         conflict -> "CONFLICT"
                         else -> "MATCH"
                     }) }
@@ -173,7 +187,7 @@ class DiscoveryVerificationRules(private val clock: Clock = Clock.systemUTC()) {
                     if (candidate.id == matched.single().first.id || explicitName(candidate) != null) false
                     else {
                         val maskedMatch = nameMatches(candidate, namesToMatch, search.queryNames, masked = true, ruleVersion = ruleVersion) ||
-                            ruleVersion >= 1 && emailNameMatches(snapshot, evidence, candidate, search.institutionAliasVersion, masked = true)
+                            ruleVersion >= 1 && emailNameMatches(snapshot, evidence, candidate, search.institutionAliasVersion, masked = true, orcidOverride = effectiveOrcid)
                         trace(candidate) { it.copy(nameMatch = if (maskedMatch) "MATCH" else "NO_MATCH",
                             rejectedReason = if (maskedMatch) null else "NAME_NOT_MATCHED") }
                         maskedMatch && support(candidate) != null
@@ -182,9 +196,9 @@ class DiscoveryVerificationRules(private val clock: Clock = Clock.systemUTC()) {
                 return decision(qualification, listOf("IDENTITY_AMBIGUOUS"), missing)
             val (candidate, reason) = matched.single()
             val aliasReasons = if (reason in setOf("APOLLO_CURRENT_INSTITUTION_MATCH", "APOLLO_HISTORICAL_INSTITUTION_MATCH") &&
-                matchReason(snapshot, evidence, candidate, search.academicResearchFields, 0, ruleVersion, today) != reason) {
+                matchReason(snapshot, evidence, candidate, search.academicResearchFields, 0, ruleVersion, today, effectiveOrcid) != reason) {
                 val originals = listOfNotNull(snapshot.profile.institution?.let(::VerificationInstitution)) +
-                    identityEmployments(snapshot, evidence).map { VerificationInstitution(value(it, "institution")) }
+                    identityEmployments(snapshot, evidence, effectiveOrcid).map { VerificationInstitution(value(it, "institution")) }
                 val institutions = if (reason == "APOLLO_CURRENT_INSTITUTION_MATCH") listOfNotNull(candidate.institution)
                     else candidate.employmentHistory.filter { it.current == false && !it.endDate.isNullOrBlank() &&
                         runCatching { LocalDate.parse(it.endDate!!.take(10)) }.getOrNull()?.let { date -> !date.isAfter(today) } == true
@@ -209,8 +223,8 @@ class DiscoveryVerificationRules(private val clock: Clock = Clock.systemUTC()) {
         if (!search.complete || !search.broadComplete) return decision(qualification, listOf("SEARCH_INCOMPLETE"), missing)
         if (search.conflictingIds.isNotEmpty()) return decision(VerificationQualification.CONFLICT, listOf("APOLLO_ID_CONFLICT"), missing)
         if (search.candidates.isEmpty()) return decision(qualification, listOf("APOLLO_NO_MATCH"), missing)
-        val orcid = snapshot.boundOrcid ?: return decision(qualification, listOf("IDENTITY_EVIDENCE_MISSING"), missing + "boundOrcid")
-        val employments = identityEmployments(snapshot, evidence)
+        val orcid = effectiveOrcid ?: return decision(qualification, listOf("IDENTITY_EVIDENCE_MISSING"), missing + "boundOrcid")
+        val employments = identityEmployments(snapshot, evidence, effectiveOrcid)
         if (employments.isEmpty()) return decision(qualification, listOf("CURRENT_INSTITUTION_EVIDENCE_MISSING"), missing + "currentInstitution")
         val originalInstitution = snapshot.profile.institution
         val institutions = employments.map { VerificationInstitution(value(it, "institution"), value(it, "standardId").takeIf(String::isNotBlank)) }
@@ -310,11 +324,11 @@ class DiscoveryVerificationRules(private val clock: Clock = Clock.systemUTC()) {
     /** V2 is an explicitly approved admission heuristic, not a claim that degrees/age were verified. */
     internal fun matchReason(snapshot: VerificationSnapshot, evidence: List<VerificationEvidence>,
         candidate: ApolloCandidate, academicFields: String?, institutionAliasVersion: Int = 0, ruleVersion: Int = 0,
-        evaluatedOn: LocalDate = LocalDate.now(clock),
+        evaluatedOn: LocalDate = LocalDate.now(clock), orcidOverride: String? = null,
         trace: (((CandidateDecisionTrace) -> CandidateDecisionTrace) -> Unit)? = null): String? {
         require(ruleVersion in 0..4)
         val originals = listOfNotNull(snapshot.profile.institution?.let(::VerificationInstitution)) +
-            identityEmployments(snapshot, evidence).map { VerificationInstitution(value(it, "institution")) }
+            identityEmployments(snapshot, evidence, orcidOverride).map { VerificationInstitution(value(it, "institution")) }
         fun institutionResult(institution: VerificationInstitution?): String {
             if (institution == null || originals.isEmpty()) return "UNKNOWN"
             val comparisons = originals.map { DiscoveryInstitutionNormalizer.compareWithAliases(it, institution, institutionAliasVersion) }
@@ -373,8 +387,8 @@ class DiscoveryVerificationRules(private val clock: Clock = Clock.systemUTC()) {
     }
 
     /** Identity corroboration is broader than institutional qualification, but never unbound or historical. */
-    fun identityEmployments(snapshot: VerificationSnapshot, evidence: List<VerificationEvidence>): List<VerificationEvidence> {
-        val orcid = snapshot.boundOrcid ?: return emptyList()
+    fun identityEmployments(snapshot: VerificationSnapshot, evidence: List<VerificationEvidence>, orcidOverride: String? = null): List<VerificationEvidence> {
+        val orcid = (if (orcidOverride != null) normalizeOrcid(orcidOverride) else snapshot.boundOrcid) ?: return emptyList()
         return evidence.filter {
             it.provider == "ORCID" && it.identityHash == snapshot.identityHash && it.factFingerprint == snapshot.factFingerprint &&
                 it.field == "employment" && it.temporalScope == TemporalScope.CURRENT &&
@@ -413,8 +427,8 @@ class DiscoveryVerificationRules(private val clock: Clock = Clock.systemUTC()) {
     }
 
     /** Only the bound ORCID endpoint can reconcile its own name with the immutable snapshot. */
-    private fun anchoredNameMatches(snapshot: VerificationSnapshot, fact: VerificationEvidence): Boolean {
-        val orcid = snapshot.boundOrcid ?: return false
+    private fun anchoredNameMatches(snapshot: VerificationSnapshot, fact: VerificationEvidence, orcidOverride: String? = null): Boolean {
+        val orcid = (if (orcidOverride != null) normalizeOrcid(orcidOverride) else snapshot.boundOrcid) ?: return false
         if (fact.provider != "ORCID" || fact.identityHash != snapshot.identityHash ||
             fact.factFingerprint != snapshot.factFingerprint ||
             fact.sourceUrl !in setOf("https://pub.orcid.org/v3.0/$orcid/person", "https://pub.orcid.org/v3.0/$orcid/other-names")) return false
@@ -441,7 +455,7 @@ class DiscoveryVerificationRules(private val clock: Clock = Clock.systemUTC()) {
 
     /** Email is a bounded corroborating hint, not a fabricated alias or a provider-revealed address. */
     internal fun emailNameMatches(snapshot: VerificationSnapshot, evidence: List<VerificationEvidence>, candidate: ApolloCandidate,
-        aliasVersion: Int, masked: Boolean = false): Boolean {
+        aliasVersion: Int, masked: Boolean = false, orcidOverride: String? = null): Boolean {
         val first = candidate.firstName?.let(::normalizeName) ?: return false
         if (first.length < 3 || first.contains(' ')) return false
         val local = snapshot.profile.email?.substringBefore('@')?.lowercase(Locale.ROOT) ?: return false
@@ -456,7 +470,7 @@ class DiscoveryVerificationRules(private val clock: Clock = Clock.systemUTC()) {
         } else masked && candidate.obfuscatedLastName?.let { mask ->
             mask.any { it.isLetter() } && surname.matches(Regex(mask.lowercase(Locale.ROOT).split(Regex("\\*+")).joinToString(".*") { Regex.escape(it) }))
         } == true
-        return surnameMatches && matchReason(snapshot, evidence, candidate, null, aliasVersion) in
+        return surnameMatches && matchReason(snapshot, evidence, candidate, null, aliasVersion, orcidOverride = orcidOverride) in
             setOf("APOLLO_CURRENT_INSTITUTION_MATCH", "APOLLO_HISTORICAL_INSTITUTION_MATCH")
     }
     fun sameInstitution(a: VerificationInstitution, b: VerificationInstitution): Boolean {

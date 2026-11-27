@@ -96,7 +96,7 @@ function harness(handler) {
 test('approved exact root, full CSS, real IDs, only allowed classes and no inline style', () => {
     const expectedDom = plan.match(/```html\n(<section class="dr-recheck"[\s\S]*?)\n```/)[1];
     const amended = expectedDom.replace('data-rr="open">批量重新审核', 'data-rr="open">重新审核全部待审核 / 所选专家')
-        .replace('<fieldset class="rr-field"><legend>名单范围</legend>', '<fieldset class="rr-field"><legend>名单范围</legend><label class="rr-option"><input type="radio" name="rr-scope" value="ALL_PENDING" checked>全部待审核专家<small>服务端固定待审核范围；无需先加载列表，不受当前页和搜索条件限制。</small></label>')
+        .replace('<fieldset class="rr-field"><legend>名单范围</legend>', '<fieldset class="rr-field"><legend>名单范围</legend><label class="rr-option"><input type="radio" name="rr-scope" value="ALL_PENDING" checked>全部待审核专家<small>服务端固定待审核范围；无需先加载列表，不受当前页和搜索条件限制。</small></label><div class="rr-row" data-rr="pending-filters"><select name="rr-pending-source" data-rr="pending-source" aria-label="限定待核验来源"><option value="">全部来源</option><option value="ARXIV">仅 ARXIV</option><option value="OPENALEX">仅 OPENALEX</option><option value="ORCID">仅 ORCID</option><option value="CROSSREF">仅 CROSSREF</option></select><select name="rr-pending-reason" data-rr="pending-reason" aria-label="限定待核验原因"><option value="">全部待核验原因</option><option value="ITEM_REQUEST_LIMIT">ORCID 限流中断 (ITEM_REQUEST_LIMIT)</option><option value="APOLLO_API_INACCESSIBLE">Apollo 不可达 (APOLLO_API_INACCESSIBLE)</option><option value="SEARCH_INCOMPLETE">检索未完成 (SEARCH_INCOMPLETE)</option><option value="IDENTITY_AMBIGUOUS">同名歧义 (IDENTITY_AMBIGUOUS)</option><option value="APOLLO_NO_MATCH">Apollo 无命中 (APOLLO_NO_MATCH)</option></select></div>')
         .replace('<button class="button secondary" type="button" data-rr="prepare">', '<button class="button secondary" type="button" data-rr="cancel-preparation" disabled>取消当前任务</button><button class="button secondary" type="button" data-rr="prepare">');
     assert.ok(html.includes(amended));
     const expectedCss = plan.match(/```css\n([\s\S]*?)\n```/)[1];
@@ -399,4 +399,60 @@ test('app paper host forwards real verification identity and trigger through the
     assert.deepEqual(calls.at(-1), [ref, trigger, controller.signal]);
     paperOptions.openVerification(82, 304, trigger);
     assert.equal(sandbox.discoveryRecheckView, owner);
+});
+
+test('targeted ALL_PENDING filters serialize, disable on non-pending scope, invalidate roster and restore on adoptRun', async () => {
+    let prepPhase = 'READY';
+    const h = harness(url => url.endsWith('/prepare') ? run(prepPhase) : undefined);
+    h.find('open').click(); await flush();
+    const sourceSel = h.find('pending-source');
+    const reasonSel = h.find('pending-reason');
+    assert.equal(sourceSel.disabled, false);
+    assert.equal(reasonSel.disabled, false);
+
+    // Selecting both targeted filters sends NEEDS_REVIEW + sourceName + verificationReason.
+    sourceSel.value = 'ARXIV';
+    reasonSel.value = 'ITEM_REQUEST_LIMIT';
+    h.find('prepare').click(); await flush();
+    const prep = h.calls.find(c => c.url.endsWith('/prepare'));
+    assert.deepEqual(prep.body.filter, { decision: 'NEEDS_REVIEW', sourceName: 'ARXIV', verificationReason: 'ITEM_REQUEST_LIMIT' });
+    assert.equal(h.find('start').disabled, false);
+    assert.equal(sourceSel.disabled, true);
+
+    // Re-preparing as terminal COMPLETED unlocks controls so changing reason select invalidates the roster.
+    h.view.unmount();
+    prepPhase = 'COMPLETED';
+    const hDone = harness(url => url.endsWith('/prepare') ? run(prepPhase) : undefined);
+    hDone.find('open').click(); await flush();
+    const doneSource = hDone.find('pending-source');
+    const doneReason = hDone.find('pending-reason');
+    doneSource.value = 'ARXIV';
+    doneReason.value = 'ITEM_REQUEST_LIMIT';
+    hDone.find('prepare').click(); await flush();
+    assert.equal(doneReason.disabled, false);
+    doneReason.value = 'APOLLO_API_INACCESSIBLE';
+    doneReason.dispatch('change');
+    assert.equal(hDone.find('start').disabled, true);
+    assert.match(hDone.find('scope-hash').textContent, /名单未固定/);
+
+    // Switching scope to IDS disables targeted pending selects; switching back to ALL_PENDING re-enables them.
+    for (const input of hDone.root.querySelectorAll('input[name="rr-scope"]')) input.checked = input.value === 'IDS';
+    hDone.root.querySelector('input[value="IDS"]').dispatch('change');
+    assert.equal(doneSource.disabled, true);
+    assert.equal(doneReason.disabled, true);
+    for (const input of hDone.root.querySelectorAll('input[name="rr-scope"]')) input.checked = input.value === 'ALL_PENDING';
+    hDone.root.querySelector('input[value="ALL_PENDING"]').dispatch('change');
+    assert.equal(doneSource.disabled, false);
+    assert.equal(doneReason.disabled, false);
+
+    // adoptRun restores saved targeted pending filters into selects and summary text.
+    hDone.view.unmount();
+    const saved = { ...run('READY'), scope: 'ALL_PENDING', docIds: [],
+        filter: { decision: 'NEEDS_REVIEW', sourceName: 'OPENALEX', verificationReason: 'SEARCH_INCOMPLETE' } };
+    const h2 = harness(url => url.endsWith('/active') ? [saved] : undefined);
+    await flush(); h2.find('open').click(); await flush();
+    assert.equal(h2.find('pending-source').value, 'OPENALEX');
+    assert.equal(h2.find('pending-reason').value, 'SEARCH_INCOMPLETE');
+    assert.match(h2.find('filter-summary').textContent, /OPENALEX \/ SEARCH_INCOMPLETE/);
+    h2.view.unmount();
 });

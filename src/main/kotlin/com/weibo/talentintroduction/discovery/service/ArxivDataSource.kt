@@ -28,7 +28,8 @@ import javax.xml.parsers.DocumentBuilderFactory
 class ArxivDataSource(
     private val restTemplate: RestTemplate,
     private val properties: ArxivProperties,
-    private val pdfEmailExtractor: PdfEmailExtractor
+    private val pdfEmailExtractor: PdfEmailExtractor,
+    private val arxivOpenAlexResolver: ArxivOpenAlexResolver? = null
 ) : AcademicDataSource {
 
     private val log = LoggerFactory.getLogger(ArxivDataSource::class.java)
@@ -132,7 +133,8 @@ class ArxivDataSource(
         }
 
         val pdfUrl = "https://arxiv.org/pdf/$arxivId"
-        return pdfEmailExtractor.extract(pdfUrl, paper.authors, sourceName)
+        val enrichedAuthors = arxivOpenAlexResolver?.enrichPaperAuthors(paper) ?: paper.authors
+        return pdfEmailExtractor.extract(pdfUrl, enrichedAuthors, sourceName)
     }
 
     fun parseAtomResponse(xml: String?, criteria: PaperSearchCriteria): PaperSearchResult {

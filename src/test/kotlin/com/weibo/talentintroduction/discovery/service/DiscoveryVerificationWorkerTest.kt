@@ -80,6 +80,277 @@ class DiscoveryVerificationWorkerTest {
         assertEquals(VerificationState.ERROR, (failure.arguments[3] as VerificationResult).state)
         assertTrue(Mockito.mockingDetails(repo).invocations.none { it.method.name.startsWith("reserveAttempt") })
     }
+
+    @Test fun `ORCID 429 retries do not burn item budget and cooldown defers peer items without DB attempts`() {
+        check(org.testcontainers.DockerClientFactory.instance().isDockerAvailable) { "Docker is required; skip is not PASS" }
+        DiagnosticMysql().withDatabaseName("orcid_429_governance").withUsername("test").withPassword("test")
+            .withCommand("--log-bin-trust-function-creators=1").use { mysql ->
+                mysql.start()
+                val ds = org.springframework.jdbc.datasource.DriverManagerDataSource(mysql.jdbcUrl, mysql.username, mysql.password)
+                org.flywaydb.core.Flyway.configure().dataSource(ds).placeholderReplacement(false).target("173").load().migrate()
+                val jdbc = org.springframework.jdbc.core.JdbcTemplate(ds)
+                val manager = org.springframework.jdbc.datasource.DataSourceTransactionManager(ds)
+                val props = DiscoveryVerificationProperties(
+                    workerEnabled = true, apolloApiKey = "fixture-key", requestsPerMinute = 1000,
+                    maxRequestsPerItem = 3, concurrency = 1, orcidMinIntervalMs = 0L, orcidMaxRateLimitAttempts = 10
+                )
+                VerificationFlowFixture(jdbc, manager, props).use { f ->
+                    val item1 = f.seed("orcid-rl-1", apollo = false)
+                    val item2 = f.seed("orcid-rl-2", apollo = false)
+                    val http = verificationRestTemplate(props)
+                    val server = org.springframework.test.web.client.MockRestServiceServer.bindTo(http).build()
+                    var person429sRemaining = 3
+                    val orcidPaths = mutableListOf<String>()
+                    server.expect(org.springframework.test.web.client.ExpectedCount.manyTimes(),
+                        org.springframework.test.web.client.match.MockRestRequestMatchers.anything()).andRespond { request ->
+                        orcidPaths += request.uri.path
+                        if (request.uri.path.endsWith("/person") && person429sRemaining > 0) {
+                            person429sRemaining--
+                            org.springframework.test.web.client.response.MockRestResponseCreators
+                                .withStatus(org.springframework.http.HttpStatus.TOO_MANY_REQUESTS)
+                                .headers(org.springframework.http.HttpHeaders().apply { set("Retry-After", "30") })
+                                .createResponse(request)
+                        } else if (request.uri.path.endsWith("/employments")) {
+                            org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess(
+                                """{"affiliation-group":[{"summaries":[{"employment-summary":{"visibility":"public","role-title":"Professor","organization":{"name":"Example University"},"source":{"source-client-id":{"path":"fixture-org"}},"start-date":{"year":{"value":"2020"}},"end-date":null}}]}]}""",
+                                org.springframework.http.MediaType.APPLICATION_JSON
+                            ).createResponse(request)
+                        } else {
+                            org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess(
+                                "{}", org.springframework.http.MediaType.APPLICATION_JSON
+                            ).createResponse(request)
+                        }
+                    }
+                    DiscoveryVerificationWorker(
+                        props, f.repository, OrcidVerificationEvidenceClient(props, http, f.clock),
+                        ApolloPeopleSearchClient(props, http, f.clock), QualificationEvidenceParser(f.clock),
+                        f.rules, f.commits, DefaultListableBeanFactory().getBeanProvider(RegistrationRecovery::class.java),
+                        f.clock
+                    ).useWorker { w ->
+                        // First 429 on item1 sets shared cooldown for +30s.
+                        val lease1 = f.repository.claimDue(f.clock.instant(), 120)!!
+                        assertEquals(item1.id, lease1.id)
+                        w.process(lease1)
+                        val wait1 = f.item(item1.id)
+                        assertEquals(VerificationState.RETRY_WAIT, wait1.state)
+                        assertEquals(f.clock.instant().plusSeconds(30), wait1.nextAttemptAt)
+                        assertEquals(1, wait1.requestCount)
+                        assertEquals(1, orcidPaths.size)
+
+                        // Item2 claimed BEFORE cooldown expires is deferred with ZERO DB attempts and ZERO HTTP calls!
+                        val lease2 = f.repository.claimDue(f.clock.instant(), 120)!!
+                        assertEquals(item2.id, lease2.id)
+                        w.process(lease2)
+                        val wait2 = f.item(item2.id)
+                        assertEquals(VerificationState.RETRY_WAIT, wait2.state)
+                        assertEquals(f.clock.instant().plusSeconds(30), wait2.nextAttemptAt)
+                        assertEquals(0, wait2.requestCount)
+                        assertTrue(f.repository.findAttempts(item2.id).isEmpty())
+                        assertEquals(1, orcidPaths.size)
+
+                        // Advance past cooldown for 2 more 429s (total 3 429s == maxRequestsPerItem=3), then succeed!
+                        repeat(2) {
+                            f.clock.now = f.clock.now.plusSeconds(31)
+                            val retryLease = f.repository.claimDue(f.clock.instant(), 120)!!
+                            w.process(retryLease)
+                        }
+                        // Now person429sRemaining == 0. Advance past cooldown and let both items finish.
+                        f.clock.now = f.clock.now.plusSeconds(31)
+                        while (true) {
+                            val nextLease = f.repository.claimDue(f.clock.instant(), 120) ?: break
+                            w.process(nextLease)
+                        }
+                        val done1 = f.item(item1.id)
+                        assertEquals(VerificationState.COMPLETED, done1.state)
+                        assertEquals(VerificationOutcome.DIRECT_CLEAR, done1.outcome)
+                        assertFalse(done1.reasonsJson.orEmpty().contains("ITEM_REQUEST_LIMIT"))
+                        assertEquals(f.repository.findAttempts(item1.id).size, done1.requestCount)
+                        assertTrue(done1.requestCount >= 6)
+                        assertTrue(f.policy.evaluate(done1.expertDocId, f.mapper.readValue<VerificationSnapshot>(done1.snapshotJson).profile).eligible)
+
+                        val done2 = f.item(item2.id)
+                        assertEquals(VerificationState.COMPLETED, done2.state)
+                        assertEquals(VerificationOutcome.DIRECT_CLEAR, done2.outcome)
+                    }
+                }
+            }
+    }
+
+    @Test fun `arXiv worker resolves ORCID via OpenAlex on REFRESH, blocks name conflict, reschedules retryable, and skips on REUSE`() {
+        check(org.testcontainers.DockerClientFactory.instance().isDockerAvailable) { "Docker is required; skip is not PASS" }
+        DiagnosticMysql().withDatabaseName("arxiv_openalex_worker").withUsername("test").withPassword("test")
+            .withCommand("--log-bin-trust-function-creators=1").use { mysql ->
+                mysql.start()
+                val ds = org.springframework.jdbc.datasource.DriverManagerDataSource(mysql.jdbcUrl, mysql.username, mysql.password)
+                org.flywaydb.core.Flyway.configure().dataSource(ds).placeholderReplacement(false).target("173").load().migrate()
+                val jdbc = org.springframework.jdbc.core.JdbcTemplate(ds)
+                val manager = org.springframework.jdbc.datasource.DataSourceTransactionManager(ds)
+                val props = DiscoveryVerificationProperties(
+                    workerEnabled = true, apolloApiKey = "fixture-key", requestsPerMinute = 1000, concurrency = 1
+                )
+                VerificationFlowFixture(jdbc, manager, props).use { f ->
+                    val resolvedOrcid = "0000-0002-1825-0097"
+                    val openAlex = Mockito.mock(OpenAlexDataSource::class.java)
+                    val oaPaper = PaperMetadata(
+                        pmcId = null, pmid = null, doi = "10.48550/arXiv.2611.09522", title = "Sample",
+                        pubYear = 2026, journal = null, source = "OPENALEX",
+                        authors = listOf(
+                            PaperAuthor(
+                                "Ada", "Lee", "https://orcid.org/$resolvedOrcid", null,
+                                openAlexAuthorId = "https://openalex.org/A5001",
+                                institutionName = "Example University", institutionCountry = "GB",
+                                institutionSource = INSTITUTION_SOURCE_OPENALEX
+                            )
+                        )
+                    )
+                    val factory = DefaultListableBeanFactory()
+                    factory.registerSingleton("openAlexDataSource", openAlex)
+                    val resolver = ArxivOpenAlexResolver(factory.getBeanProvider(OpenAlexDataSource::class.java), f.rules, f.clock)
+
+                    var personNameJson = """{"name":{"visibility":"public","given-names":{"value":"Ada"},"family-name":{"value":"Lee"}}}"""
+                    val http = verificationRestTemplate(props)
+                    val server = org.springframework.test.web.client.MockRestServiceServer.bindTo(http).build()
+                    server.expect(org.springframework.test.web.client.ExpectedCount.manyTimes(),
+                        org.springframework.test.web.client.match.MockRestRequestMatchers.anything()).andRespond { request ->
+                        when {
+                            request.uri.path.endsWith("/$resolvedOrcid/person") ->
+                                org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess(
+                                    personNameJson, org.springframework.http.MediaType.APPLICATION_JSON
+                                ).createResponse(request)
+                            request.uri.path.endsWith("/$resolvedOrcid/employments") ->
+                                org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess(
+                                    """{"affiliation-group":[{"summaries":[{"employment-summary":{"visibility":"public","role-title":"Professor","organization":{"name":"Example University"},"source":{"source-client-id":{"path":"fixture-org"}},"start-date":{"year":{"value":"2020"}},"end-date":null}}]}]}""",
+                                    org.springframework.http.MediaType.APPLICATION_JSON
+                                ).createResponse(request)
+                            else ->
+                                org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess(
+                                    "{}", org.springframework.http.MediaType.APPLICATION_JSON
+                                ).createResponse(request)
+                        }
+                    }
+
+                    fun seedArxiv(doc: String, runId: Long, recheckMode: RecheckEvidenceMode? = null): Pair<VerificationItem, com.weibo.talentintroduction.expert.domain.ExpertProfile> {
+                        val profile = ruleSnapshot().profile.copy(
+                            esDocId = doc,
+                            orcidId = "EMAIL-$doc",
+                            dataSource = "ARXIV",
+                            researchFieldIds = listOf("22"),
+                            lastPublicationYear = 2026,
+                            externalIds = """{"doi":"arXiv:2611.09522v1"}""",
+                            identityVerification = com.weibo.talentintroduction.expert.domain.DiscoveryIdentity.verified(
+                                "ada@example.invalid", "Ada", "Lee", "SOURCE_SHA256:" + "a".repeat(64), null, null
+                            )
+                        )
+                        val snapshot = DiscoveryVerificationAdmissionGate.snapshot(doc, profile, f.policy.evaluate(doc, profile).configSnapshot)
+                        @Suppress("UNCHECKED_CAST")
+                        val raw = (f.mapper.convertValue(profile, Map::class.java) as Map<String, Any?>).toMutableMap()
+                        raw["externalIds"] = mapOf("doi" to "arXiv:2611.09522v1")
+                        f.raws[doc] = raw
+                        if (recheckMode == null) {
+                            f.repository.createRun(runId, VerificationMode.ENFORCE, false, """{"ruleVersion":4}""", f.clock.instant())
+                            val row = f.repository.reserveItem(
+                                VerificationReservation(runId, doc, snapshot.identityHash, VerificationMode.ENFORCE.policyVersion,
+                                    "ARXIV", "arXiv:2611.09522v1", f.mapper.writeValueAsString(snapshot), snapshot.factFingerprint),
+                                f.clock.instant()
+                            )
+                            return f.repository.activateItem(row.id, 1, f.clock.instant()) to profile
+                        } else {
+                            val preparing = RecheckRun(
+                                RecheckSpec("fixture", "key-$runId", "{}", recheckMode, f.clock.instant(), "code", "parser"),
+                                RecheckControl(RecheckPhase.PREPARING, null)
+                            )
+                            val running = RecheckRun(
+                                RecheckSpec("fixture", "key-$runId", "{}", recheckMode, f.clock.instant(), "code", "parser"),
+                                RecheckControl(RecheckPhase.RUNNING, "a".repeat(64))
+                            )
+                            jdbc.update(
+                                """INSERT IGNORE INTO task_execution (id,task_type,trigger_type,status,started_at,created_at)
+                                   VALUES (?,'DISCOVERY_RECHECK_PREPARE','MANUAL','SUCCESS',?,?)""",
+                                runId, f.clock.instant().verificationUtc(), f.clock.instant().verificationUtc()
+                            )
+                            jdbc.update(
+                                """INSERT INTO discovery_verification_run
+                                   (execution_id,mode,policy_version,apollo_requested,settings_json,recheck_json,created_at,updated_at)
+                                   VALUES (?,?,?,0,?,?,?,?)""",
+                                runId, VerificationMode.ENFORCE.name, VerificationMode.ENFORCE.policyVersion,
+                                """{"ruleVersion":4}""", f.mapper.writeValueAsString(preparing),
+                                f.clock.instant().verificationUtc(), f.clock.instant().verificationUtc()
+                            )
+                            val root = f.mapper.valueToTree<com.fasterxml.jackson.databind.node.ObjectNode>(snapshot)
+                            root.set<com.fasterxml.jackson.databind.JsonNode>(
+                                "reviewInput",
+                                f.mapper.valueToTree(VerificationReviewInput(null, null, emptyList(), null, null))
+                            )
+                            val row = f.repository.reserveRecheckItem(
+                                VerificationReservation(runId, doc, snapshot.identityHash, VerificationMode.ENFORCE.policyVersion,
+                                    "ARXIV", "arXiv:2611.09522v1", root.toString(), snapshot.factFingerprint),
+                                f.clock.instant()
+                            )
+                            jdbc.update("UPDATE discovery_verification_run SET input_closed=1, recheck_json=? WHERE execution_id=?",
+                                f.mapper.writeValueAsString(running), runId)
+                            jdbc.update("UPDATE discovery_verification_item SET state='QUEUED', batch_number=1, activated_at=?, next_attempt_at=? WHERE id=?",
+                                f.clock.instant().verificationUtc(), f.clock.instant().verificationUtc(), row.id)
+                            return f.item(row.id) to profile
+                        }
+                    }
+
+                    DiscoveryVerificationWorker(
+                        props, f.repository, OrcidVerificationEvidenceClient(props, http, f.clock),
+                        ApolloPeopleSearchClient(props, http, f.clock), QualificationEvidenceParser(f.clock),
+                        f.rules, f.commits, DefaultListableBeanFactory().getBeanProvider(RegistrationRecovery::class.java),
+                        f.clock, arxivOpenAlexResolver = resolver
+                    ).useWorker { w ->
+                        // 1. Retryable OpenAlex 429 reschedules cleanly without burning transientAttempts or requestCount.
+                        val retryAt = f.clock.instant().plusSeconds(45)
+                        Mockito.`when`(openAlex.fetchWorkByDoiWithHash("10.48550/arXiv.2611.09522"))
+                            .thenThrow(com.weibo.talentintroduction.config.OpenAlexBudgetDeferredException(
+                                com.weibo.talentintroduction.config.DeferredReason.RATE_LIMIT, retryAt
+                            ))
+                        val (arxivOk, arxivOkProfile) = seedArxiv("arxiv-refresh-ok", 7101, RecheckEvidenceMode.REFRESH)
+                        w.process(f.repository.claimDue(f.clock.instant(), 120)!!)
+                        val deferred = f.item(arxivOk.id)
+                        assertEquals(VerificationState.RETRY_WAIT, deferred.state)
+                        assertEquals(0, deferred.transientAttempts)
+                        assertEquals(0, deferred.requestCount)
+                        assertEquals(retryAt, deferred.nextAttemptAt)
+
+                        // 2. After retryAt, OpenAlex succeeds -> ORCID professor -> DIRECT_CLEAR + AdmissionGate parity!
+                        Mockito.reset(openAlex)
+                        Mockito.`when`(openAlex.fetchWorkByDoiWithHash("10.48550/arXiv.2611.09522"))
+                            .thenReturn(OpenAlexWorkLookup(oaPaper, "f".repeat(64)))
+                        f.clock.now = retryAt.plusSeconds(1)
+                        w.process(f.repository.claimDue(f.clock.instant(), 120)!!)
+                        val admitted = f.item(arxivOk.id)
+                        assertEquals(VerificationState.COMPLETED, admitted.state)
+                        assertEquals(VerificationOutcome.DIRECT_CLEAR, admitted.outcome)
+                        assertNotNull(admitted.admissionRevision)
+                        val savedEvidence = f.mapper.readValue<VerificationWorkerEvidence>(admitted.evidenceJson!!)
+                        assertEquals(resolvedOrcid, savedEvidence.resolvedAuthor?.orcid)
+                        assertTrue(f.policy.evaluate(arxivOk.expertDocId, arxivOkProfile).eligible)
+
+                        // 3. When ORCID /person returns a different name, arXiv resolved item is blocked as NAME_CONFLICT.
+                        personNameJson = """{"name":{"visibility":"public","given-names":{"value":"Different"},"family-name":{"value":"Person"}}}"""
+                        val (arxivConflict, _) = seedArxiv("arxiv-name-conflict", 7102, RecheckEvidenceMode.REFRESH)
+                        w.process(f.repository.claimDue(f.clock.instant(), 120)!!)
+                        val blocked = f.item(arxivConflict.id)
+                        assertEquals(VerificationState.COMPLETED, blocked.state)
+                        assertEquals(VerificationOutcome.PENDING, blocked.outcome)
+                        assertEquals(VerificationQualification.CONFLICT, blocked.qualification)
+                        assertTrue(blocked.reasonsJson.orEmpty().contains("NAME_CONFLICT"))
+                        assertNull(blocked.admissionRevision)
+
+                        // 4. REUSE mode never invokes OpenAlex externally.
+                        Mockito.clearInvocations(openAlex)
+                        val (arxivReuse, _) = seedArxiv("arxiv-reuse-no-http", 7103, RecheckEvidenceMode.REUSE)
+                        w.process(f.repository.claimDue(f.clock.instant(), 120)!!)
+                        val reused = f.item(arxivReuse.id)
+                        assertEquals(VerificationState.COMPLETED, reused.state)
+                        assertEquals(VerificationOutcome.PENDING, reused.outcome)
+                        Mockito.verifyNoInteractions(openAlex)
+                    }
+                }
+            }
+    }
     @Test fun `interrupted paper cache follower keeps lease resumable and owner completes`() {
         check(org.testcontainers.DockerClientFactory.instance().isDockerAvailable) { "Isolated Docker MySQL is required" }
         DiagnosticMysql().withDatabaseName("paper_cancel").withUsername("test").withPassword("test")

@@ -1015,4 +1015,68 @@ class DiscoveryVerificationRepositoryIT {
         assertEquals(later,tasks.findById(5951).orElseThrow().heartbeatAt)
     }
 
+    @Test fun `ORCID 429 RATE_LIMIT retries do not exhaust non-rate-limit request budget until maxRateLimitAttempts`() {
+        run(); active("rate-limit-doc")
+        val lease = claim()
+        fun reserve(key: String) = repository.reserveAttemptWithBudget(
+            lease.id, lease.leaseToken!!, lease.generation,
+            VerificationAttemptRequest(key, VerificationProvider.ORCID, VerificationQueryKind.ORCID, 1, 1, "{}"),
+            100, 1000, maxRequestsPerItem = 3, now = NOW, maxRateLimitAttempts = 5
+        )
+        repeat(4) { i ->
+            val id = reserve("rl-$i").attemptId!!
+            assertTrue(repository.completeAttempt(lease.id, lease.leaseToken!!, lease.generation, id, 429, "RATE_LIMIT", null, null, NOW))
+        }
+        // Still succeeds even though requestCount == 4 >= maxRequestsPerItem (3), because all 4 were 429 RATE_LIMIT.
+        val fifthRl = reserve("rl-4").attemptId!!
+        assertTrue(repository.completeAttempt(lease.id, lease.leaseToken!!, lease.generation, fifthRl, 429, "RATE_LIMIT", null, null, NOW))
+        assertEquals(5, repository.findItem(lease.id)!!.requestCount)
+        assertEquals(5, repository.findAttempts(lease.id).size)
+
+        // With maxRateLimitAttempts = 5 reached, next ORCID reservation is deferred with ITEM_LIMIT.
+        assertEquals(VerificationBudgetReason.ITEM_LIMIT, reserve("rl-blocked").deferred)
+
+        // When raising maxRateLimitAttempts above 5, 3 non-429 attempts still succeed then hit ITEM_LIMIT at maxRequestsPerItem=3.
+        fun reserveWithHigherCeiling(key: String) = repository.reserveAttemptWithBudget(
+            lease.id, lease.leaseToken!!, lease.generation,
+            VerificationAttemptRequest(key, VerificationProvider.ORCID, VerificationQueryKind.ORCID, 1, 1, "{}"),
+            100, 1000, maxRequestsPerItem = 3, now = NOW, maxRateLimitAttempts = 20
+        )
+        repeat(3) { i ->
+            val okId = reserveWithHigherCeiling("ok-$i").attemptId!!
+            assertTrue(repository.completeAttempt(lease.id, lease.leaseToken!!, lease.generation, okId, 200, "OK", "{}", null, NOW))
+        }
+        assertEquals(8, repository.findItem(lease.id)!!.requestCount)
+        assertEquals(VerificationBudgetReason.ITEM_LIMIT, reserveWithHigherCeiling("ok-blocked").deferred)
+    }
+
+    @Test fun `findLatestPendingDocIds filters by sourceName and verificationReason for latest NEEDS_REVIEW pending items`() {
+        run(1001); run(1002)
+        fun seedCompleted(owner: Long, doc: String, source: String, outcome: VerificationOutcome, reasonsJson: String, decision: String, identityHash: String = "a".repeat(64)) {
+            val item = repository.reserveItem(reservation(doc, owner).copy(sourceName = source, identityHash = identityHash), NOW)
+            val activeItem = repository.activateItem(item.id, 1, NOW)
+            val lease = repository.claimDue(NOW, 120)!!
+            val qual = if (outcome == VerificationOutcome.DIRECT_CLEAR) VerificationQualification.MET else VerificationQualification.UNKNOWN
+            val route = if (outcome == VerificationOutcome.DIRECT_CLEAR) VerificationRoute.DIRECT else VerificationRoute.NONE
+            assertTrue(repository.saveEvidenceAndOutcome(activeItem.id, lease.leaseToken!!, lease.generation,
+                VerificationResult(VerificationState.COMPLETED, outcome, qual, route, "{\"schemaVersion\":1}", reasonsJson), NOW))
+            jdbc.update("""INSERT INTO expert_discovery_admission (expert_doc_id,identity_hash,decision,revision,updated_at)
+                VALUES (?,?,?,1,?) ON DUPLICATE KEY UPDATE decision=VALUES(decision)""",
+                doc, identityHash, decision, NOW.verificationUtc())
+        }
+
+        seedCompleted(1001, "arxiv-limit", "ARXIV", VerificationOutcome.PENDING, """["ITEM_REQUEST_LIMIT"]""", "NEEDS_REVIEW")
+        seedCompleted(1001, "arxiv-approved", "ARXIV", VerificationOutcome.PENDING, """["ITEM_REQUEST_LIMIT"]""", "AUTO_PASSED")
+        seedCompleted(1001, "openalex-search", "OPENALEX", VerificationOutcome.PENDING, """["SEARCH_INCOMPLETE"]""", "NEEDS_REVIEW")
+        // Older item was ARXIV PENDING ITEM_REQUEST_LIMIT, newer item on run 1002 completed DIRECT_CLEAR -> must not match.
+        seedCompleted(1001, "arxiv-superseded", "ARXIV", VerificationOutcome.PENDING, """["ITEM_REQUEST_LIMIT"]""", "NEEDS_REVIEW", "a".repeat(64))
+        seedCompleted(1002, "arxiv-superseded", "ARXIV", VerificationOutcome.DIRECT_CLEAR, """["QUALIFICATION_MET"]""", "NEEDS_REVIEW", "c".repeat(64))
+
+        assertEquals(listOf("arxiv-limit"), repository.findLatestPendingDocIds("ARXIV", "ITEM_REQUEST_LIMIT"))
+        assertEquals(listOf("arxiv-limit"), repository.findLatestPendingDocIds("ARXIV", null))
+        assertEquals(listOf("arxiv-limit", "openalex-search"), repository.findLatestPendingDocIds(null, null))
+        assertEquals(listOf("openalex-search"), repository.findLatestPendingDocIds("OPENALEX", "SEARCH_INCOMPLETE"))
+        assertTrue(repository.findLatestPendingDocIds("ORCID", null).isEmpty())
+    }
+
 }

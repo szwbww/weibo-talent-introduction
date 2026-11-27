@@ -1079,8 +1079,9 @@ class DiscoveryVerificationRepository(private val jdbc: JdbcTemplate) {
 
     @Transactional
     fun reserveAttemptWithBudget(itemId: Long, token: String, generation: Long, request: VerificationAttemptRequest,
-                                 requestsPerMinute: Int, requestsPerDay: Int, maxRequestsPerItem: Int, now: Instant): VerificationAttemptReservation {
-        require(requestsPerMinute > 0 && requestsPerDay > 0 && maxRequestsPerItem > 0)
+                                 requestsPerMinute: Int, requestsPerDay: Int, maxRequestsPerItem: Int, now: Instant,
+                                 maxRateLimitAttempts: Int = 50): VerificationAttemptReservation {
+        require(requestsPerMinute > 0 && requestsPerDay > 0 && maxRequestsPerItem > 0 && maxRateLimitAttempts > 0)
         val item = lockItem(itemId)
         if (!owns(item, token, generation, now)) return VerificationAttemptReservation(deferred = VerificationBudgetReason.LEASE_LOST)
         // Lock is retained through COMMIT, not merely through INSERT. Same bound JDBC connection.
@@ -1102,8 +1103,18 @@ class DiscoveryVerificationRepository(private val jdbc: JdbcTemplate) {
         if (duplicate > 0) return VerificationAttemptReservation(deferred = VerificationBudgetReason.DUPLICATE_REQUEST)
         // Apollo quotas are enforced by the provider (429/Retry-After). Legacy quota
         // arguments remain compatible with existing callers/configuration, but do not cap Apollo.
-        if (request.provider != VerificationProvider.APOLLO && item.requestCount >= maxRequestsPerItem)
-            return VerificationAttemptReservation(deferred = VerificationBudgetReason.ITEM_LIMIT)
+        // Non-Apollo 429 RATE_LIMIT retries do not burn per-item request budget, subject to maxRateLimitAttempts.
+        if (request.provider != VerificationProvider.APOLLO) {
+            val rateLimited = jdbc.queryForObject(
+                """SELECT COUNT(*) FROM discovery_verification_attempt
+                   WHERE item_id=? AND provider=? AND http_status=429 AND result_code='RATE_LIMIT'""",
+                Long::class.java, itemId, request.provider.name
+            )!!
+            if (item.requestCount - rateLimited >= maxRequestsPerItem)
+                return VerificationAttemptReservation(deferred = VerificationBudgetReason.ITEM_LIMIT)
+            if (rateLimited >= maxRateLimitAttempts)
+                return VerificationAttemptReservation(deferred = VerificationBudgetReason.ITEM_LIMIT)
+        }
         if (request.provider == VerificationProvider.APOLLO && request.queryKind == VerificationQueryKind.DETAIL) {
             val retryAt = detailCreditsRetryAt()
             if (retryAt != null && now < retryAt)
@@ -1460,6 +1471,24 @@ class DiscoveryVerificationRepository(private val jdbc: JdbcTemplate) {
         }
         return found
     }
+
+    /** Returns expert_doc_id values whose latest verification item completed PENDING and admission is still NEEDS_REVIEW. */
+    fun findLatestPendingDocIds(sourceName: String? = null, verificationReason: String? = null): List<String> {
+        val clauses = mutableListOf("i.state='COMPLETED'", "i.outcome='PENDING'", "a.decision='NEEDS_REVIEW'")
+        val args = mutableListOf<Any>()
+        sourceName?.let { clauses += "i.source_name=?"; args += it }
+        verificationReason?.let { clauses += "JSON_CONTAINS(COALESCE(i.reasons_json,'[]'), JSON_QUOTE(?))"; args += it }
+        return jdbc.queryForList(
+            """SELECT i.expert_doc_id
+               FROM (SELECT expert_doc_id, MAX(id) AS max_id FROM discovery_verification_item GROUP BY expert_doc_id) m
+               JOIN discovery_verification_item i ON i.id=m.max_id
+               JOIN expert_discovery_admission a ON a.expert_doc_id=i.expert_doc_id
+               WHERE ${clauses.joinToString(" AND ")}
+               ORDER BY i.expert_doc_id""",
+            String::class.java, *args.toTypedArray()
+        )
+    }
+
     private fun identity(input: VerificationReservation) = jdbc.query("SELECT * FROM discovery_verification_item WHERE expert_doc_id=? AND identity_hash=? AND policy_version=? AND review_epoch=0",
         itemMapper, input.expertDocId, input.identityHash, input.policyVersion).singleOrNull()
     private fun checkedIdentity(item: VerificationItem, input: VerificationReservation): VerificationItem {

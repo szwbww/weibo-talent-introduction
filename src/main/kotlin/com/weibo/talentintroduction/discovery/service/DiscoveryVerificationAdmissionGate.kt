@@ -28,7 +28,9 @@ data class VerificationAdmissionEvidence(
     val institutionNormalization: InstitutionNormalization? = null,
     val ruleVersion: Int = 0,
     val executionContext: VerificationExecutionContext? = null,
-    val apolloAccessFailure: String? = null
+    val apolloAccessFailure: String? = null,
+    @get:com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    val resolvedAuthor: ResolvedWorkAuthor? = null
 ) {
     init { require(schemaVersion == 1) }
 }
@@ -73,7 +75,8 @@ class DiscoveryVerificationAdmissionGate(
             val payload = mapper.readValue<VerificationAdmissionEvidence>(requireNotNull(item.evidenceJson))
             rules.evaluate(effectiveSnapshot, payload.evidence, payload.search,
                 institutionNormalization = payload.institutionNormalization, ruleVersion = payload.ruleVersion,
-                evaluatedAt = payload.executionContext?.evaluationAt, apolloAccessFailure = payload.apolloAccessFailure).also {
+                evaluatedAt = payload.executionContext?.evaluationAt, apolloAccessFailure = payload.apolloAccessFailure,
+                resolvedAuthor = payload.resolvedAuthor).also {
                 require(it.outcome == item.outcome && it.qualification == item.qualification && it.route == item.route)
                 require(it.matchedPersonId == item.apolloPersonId)
             }

@@ -12,8 +12,8 @@ import java.time.ZoneOffset
 @Service
 class QualificationEvidenceParser(private val clock: Clock = Clock.systemUTC()) {
     private val mapper = jacksonObjectMapper()
-    fun parse(snapshot: VerificationSnapshot, read: OrcidEvidenceRead): List<VerificationEvidence> {
-        val orcid = snapshot.boundOrcid ?: return emptyList()
+    fun parse(snapshot: VerificationSnapshot, read: OrcidEvidenceRead, orcidOverride: String? = null): List<VerificationEvidence> {
+        val orcid = (if (orcidOverride != null) normalizeOrcid(orcidOverride) else snapshot.boundOrcid) ?: return emptyList()
         val facts = ArrayList<VerificationEvidence>()
         val today = LocalDate.now(clock)
         read.documents.forEach { document ->
@@ -84,9 +84,9 @@ class QualificationEvidenceParser(private val clock: Clock = Clock.systemUTC()) 
 
     /** Replace only facts whose exact endpoint can be recovered; unrelated or uncached evidence survives. */
     fun rebuild(snapshot: VerificationSnapshot, documents: List<OrcidEvidenceDocument>,
-        existingEvidence: List<VerificationEvidence>): List<VerificationEvidence> {
+        existingEvidence: List<VerificationEvidence>, orcidOverride: String? = null): List<VerificationEvidence> {
         require(existingEvidence.all { it.identityHash == snapshot.identityHash && it.factFingerprint == snapshot.factFingerprint })
-        val orcid = snapshot.boundOrcid ?: return existingEvidence
+        val orcid = (if (orcidOverride != null) normalizeOrcid(orcidOverride) else snapshot.boundOrcid) ?: return existingEvidence
         documents.forEach { document ->
             require(document.endpoint.matches(Regex("person|employments|educations|employment/[0-9]+|education/[0-9]+")))
             val identifier = document.body.path("orcid-identifier").path("path")
@@ -98,7 +98,7 @@ class QualificationEvidenceParser(private val clock: Clock = Clock.systemUTC()) 
         val retained = existingEvidence.filterNot {
             it.provider == "ORCID" && it.sourceUrl in urls && it.field in setOf("name", "otherName", "employment", "education")
         }
-        return (retained + documents.flatMap { parse(snapshot, OrcidEvidenceRead(listOf(it), true, emptyList())) }).distinct()
+        return (retained + documents.flatMap { parse(snapshot, OrcidEvidenceRead(listOf(it), true, emptyList()), orcidOverride) }).distinct()
     }
 
     private fun isPublic(node: JsonNode): Boolean =

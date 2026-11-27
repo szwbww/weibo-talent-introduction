@@ -5,19 +5,19 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Weibo Talent Introduction Console — 人才引进系统</title>
-    <script src="console-theme.js?v=20261127-contacts-slide-polish"></script>
+    <script src="console-theme.js?v=20261127-verification-recheck"></script>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="styles.css?v=20261127-contacts-slide-polish">
-    <link rel="stylesheet" href="expert-materials.css?v=20261127-contacts-slide-polish">
-    <link rel="stylesheet" href="mailbox-chat.css?v=20261127-contacts-slide-polish">
-    <link rel="stylesheet" href="meeting-confirmation.css?v=20261127-contacts-slide-polish">
-    <link rel="stylesheet" href="world-clock.css?v=20261127-contacts-slide-polish">
-<link rel="stylesheet" href="meeting-records.css?v=20261127-contacts-slide-polish">
-<link rel="stylesheet" href="contact-details.css?v=20261127-contacts-slide-polish">
-    <link rel="stylesheet" href="console-shell.css?v=20261127-contacts-slide-polish">
-    <link rel="stylesheet" href="console-theme.css?v=20261127-contacts-slide-polish">
+    <link rel="stylesheet" href="styles.css?v=20261127-verification-recheck">
+    <link rel="stylesheet" href="expert-materials.css?v=20261127-verification-recheck">
+    <link rel="stylesheet" href="mailbox-chat.css?v=20261127-verification-recheck">
+    <link rel="stylesheet" href="meeting-confirmation.css?v=20261127-verification-recheck">
+    <link rel="stylesheet" href="world-clock.css?v=20261127-verification-recheck">
+<link rel="stylesheet" href="meeting-records.css?v=20261127-verification-recheck">
+<link rel="stylesheet" href="contact-details.css?v=20261127-verification-recheck">
+    <link rel="stylesheet" href="console-shell.css?v=20261127-verification-recheck">
+    <link rel="stylesheet" href="console-theme.css?v=20261127-verification-recheck">
 </head>
 <body class="console-ui console-nav-collapsed">
 <!-- Login Overlay -->
@@ -1329,7 +1329,7 @@
   <dialog class="rr-dialog rr-config" data-rr="config" aria-labelledby="recheckConfigTitle">
     <header class="rr-head"><h3 class="rr-title" id="recheckConfigTitle">批量重新审核</h3><button class="button secondary" type="button" data-rr="close-config">关闭</button></header>
     <div class="rr-content">
-      <fieldset class="rr-field"><legend>名单范围</legend><label class="rr-option"><input type="radio" name="rr-scope" value="ALL_PENDING" checked>全部待审核专家<small>服务端固定待审核范围；无需先加载列表，不受当前页和搜索条件限制。</small></label><label class="rr-option"><input type="radio" name="rr-scope" value="IDS">所选专家 <span data-rr="selected-count">0</span> 人</label><label class="rr-option"><input type="radio" name="rr-scope" value="ALL_MATCHING">当前筛选的全部页<small data-rr="filter-summary"></small></label></fieldset>
+      <fieldset class="rr-field"><legend>名单范围</legend><label class="rr-option"><input type="radio" name="rr-scope" value="ALL_PENDING" checked>全部待审核专家<small>服务端固定待审核范围；无需先加载列表，不受当前页和搜索条件限制。</small></label><div class="rr-row" data-rr="pending-filters"><select name="rr-pending-source" data-rr="pending-source" aria-label="限定待核验来源"><option value="">全部来源</option><option value="ARXIV">仅 ARXIV</option><option value="OPENALEX">仅 OPENALEX</option><option value="ORCID">仅 ORCID</option><option value="CROSSREF">仅 CROSSREF</option></select><select name="rr-pending-reason" data-rr="pending-reason" aria-label="限定待核验原因"><option value="">全部待核验原因</option><option value="ITEM_REQUEST_LIMIT">ORCID 限流中断 (ITEM_REQUEST_LIMIT)</option><option value="APOLLO_API_INACCESSIBLE">Apollo 不可达 (APOLLO_API_INACCESSIBLE)</option><option value="SEARCH_INCOMPLETE">检索未完成 (SEARCH_INCOMPLETE)</option><option value="IDENTITY_AMBIGUOUS">同名歧义 (IDENTITY_AMBIGUOUS)</option><option value="APOLLO_NO_MATCH">Apollo 无命中 (APOLLO_NO_MATCH)</option></select></div><label class="rr-option"><input type="radio" name="rr-scope" value="IDS">所选专家 <span data-rr="selected-count">0</span> 人</label><label class="rr-option"><input type="radio" name="rr-scope" value="ALL_MATCHING">当前筛选的全部页<small data-rr="filter-summary"></small></label></fieldset>
       <fieldset class="rr-field"><legend>执行模式</legend><label class="rr-option"><input type="radio" name="rr-mode" value="AUDIT" checked>仅对照验证<small>记录新结论；不改变当前准入和候选层。</small></label><label class="rr-option"><input type="radio" name="rr-mode" value="ENFORCE">重审并应用结果<small>按现有规则提交可准入者；人工和联系保护仍有效。</small></label></fieldset>
       <fieldset class="rr-field"><legend>证据来源</legend><label class="rr-option"><input type="radio" name="rr-evidence" value="REUSE" checked>复用留存证据<small>不请求外部服务；缺失证据会明确标注。</small></label><label class="rr-option"><input type="radio" name="rr-evidence" value="REFRESH">刷新外部证据<small>按已保存的免费／付费配置调用；外部数据变化单列。</small></label></fieldset>
       <p class="rr-muted" data-rr="apollo-config"></p><p class="rr-status" data-rr="prepare-status" role="status" aria-live="polite"></p>
@@ -2575,21 +2575,21 @@
 <dialog id="meetingEditor" class="cr-dialog cr-meeting-dialog"><form id="meetingForm"><header class="cr-dialoghead"><div><span class="cr-eyebrow">会议记录</span><h2 id="meetingEditorTitle">添加会议记录</h2></div><button class="button cr-iconbtn" type="button" data-close="meetingEditor" aria-label="关闭会议编辑">×</button></header><div class="cr-dialogbody"><div class="cr-editor-expert" id="meetingExpert"></div><div class="cr-formgrid"><label class="cr-full">会议主题 <span class="cr-required">*</span><input name="title" placeholder="例如：企业技术对接会" maxlength="200" required></label><label>会议时间 <span class="cr-labelhint">北京时间</span><input type="datetime-local" name="time"></label><label>参会人<input name="participants" placeholder="填写姓名，多人用逗号分隔" maxlength="500"></label><label class="cr-full">会议纪要<textarea name="minutes" rows="7" placeholder="讨论事项：&#10;会议结论：&#10;后续行动：" maxlength="10000"></textarea></label></div><div class="cr-fileheading"><h3>会议视频 <span id="fileCount" class="cr-count"></span></h3><button class="button cr-btn" id="pickVideo" type="button">＋ 添加视频</button><input id="videoInput" type="file" accept=".mp4,.mov,.webm" multiple hidden></div><p class="cr-hint">MP4 / MOV / WebM · 单个最大 1 GiB · 名称可修改，扩展名固定</p><div id="fileQueue" class="cr-filequeue"></div><p id="meetingError" class="cr-error" role="alert" hidden></p></div><footer class="cr-dialogfoot"><span class="cr-muted cr-footnote">先保存会议记录，再逐个上传视频。</span><button class="button cr-btn" type="button" data-close="meetingEditor">取消</button><button class="button cr-btn primary cr-primary" type="submit">保存并上传</button></footer></form></dialog>
 <dialog id="playerDialog" class="cr-dialog cr-player-dialog"><header class="cr-dialoghead"><h2 id="playerTitle">会议视频</h2><button class="button cr-iconbtn" type="button" data-close="playerDialog" aria-label="关闭视频">×</button></header><video id="player" controls preload="metadata"></video><p class="cr-hint" id="playerHint">若浏览器不支持该编码，可下载原视频观看。</p></dialog>
 <!-- App Core controller -->
-<script src="console-shell.js?v=20261127-contacts-slide-polish"></script>
+<script src="console-shell.js?v=20261127-verification-recheck"></script>
 <script src="task-modal-runtime.js"></script>
-<script src="trust-reply-workbench.js?v=20261127-contacts-slide-polish"></script>
-<script src="expert-materials.js?v=20261127-contacts-slide-polish"></script>
-<script src="meeting-confirmation.js?v=20261127-contacts-slide-polish"></script>
-<script src="expert-mail-settings.js?v=20261127-contacts-slide-polish"></script>
-<script src="mailbox-chat.js?v=20261127-contacts-slide-polish"></script>
-<script src="contact-history.js?v=20261127-contacts-slide-polish"></script>
-<script src="meeting-records.js?v=20261127-contacts-slide-polish"></script>
-<script src="contact-details.js?v=20261127-contacts-slide-polish"></script>
-<script src="discovery-paper-reprocess.js?v=20261127-contacts-slide-polish"></script>
-<script src="discovery-papers.js?v=20261127-contacts-slide-polish"></script>
-<script src="discovery-recheck.js?v=20261127-contacts-slide-polish"></script>
-<script src="mailbox-readonly.js?v=20261127-contacts-slide-polish"></script>
-<script src="app.js?v=20261127-contacts-slide-polish"></script>
-<script src="world-clock.js?v=20261127-contacts-slide-polish"></script>
+<script src="trust-reply-workbench.js?v=20261127-verification-recheck"></script>
+<script src="expert-materials.js?v=20261127-verification-recheck"></script>
+<script src="meeting-confirmation.js?v=20261127-verification-recheck"></script>
+<script src="expert-mail-settings.js?v=20261127-verification-recheck"></script>
+<script src="mailbox-chat.js?v=20261127-verification-recheck"></script>
+<script src="contact-history.js?v=20261127-verification-recheck"></script>
+<script src="meeting-records.js?v=20261127-verification-recheck"></script>
+<script src="contact-details.js?v=20261127-verification-recheck"></script>
+<script src="discovery-paper-reprocess.js?v=20261127-verification-recheck"></script>
+<script src="discovery-papers.js?v=20261127-verification-recheck"></script>
+<script src="discovery-recheck.js?v=20261127-verification-recheck"></script>
+<script src="mailbox-readonly.js?v=20261127-verification-recheck"></script>
+<script src="app.js?v=20261127-verification-recheck"></script>
+<script src="world-clock.js?v=20261127-verification-recheck"></script>
 </body>
 </html>

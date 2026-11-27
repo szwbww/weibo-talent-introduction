@@ -64,8 +64,10 @@ class OrcidVerificationEvidenceClient(private val properties: DiscoveryVerificat
     fun read(snapshot: VerificationSnapshot, completed: List<OrcidEndpointCompletion>,
         onResponse: (String, RequestPermit, OrcidEvidenceDocument?, VerificationHttpResult<*>) -> Unit,
         beforeDispatch: (() -> Unit)? = null,
+        orcidOverride: String? = null,
         reserve: (String) -> RequestPermit?): OrcidEvidenceRead {
-        val orcid = snapshot.boundOrcid ?: return OrcidEvidenceRead(emptyList(), false, listOf("IDENTITY_EVIDENCE_MISSING"))
+        val orcid = if (orcidOverride != null) normalizeOrcid(orcidOverride) else snapshot.boundOrcid
+        if (orcid == null) return OrcidEvidenceRead(emptyList(), false, listOf("IDENTITY_EVIDENCE_MISSING"))
         val documents = ArrayList<OrcidEvidenceDocument>()
         val endpoints = java.util.ArrayDeque(listOf("person", "employments", "educations"))
         require(completed.map { it.endpoint }.distinct().size == completed.size)
@@ -81,7 +83,7 @@ class OrcidVerificationEvidenceClient(private val properties: DiscoveryVerificat
                 doc = cached.document
             } else {
                 if (requests + completed.size >= minOf(12, properties.maxRequestsPerItem))
-                    return OrcidEvidenceRead(documents, false, listOf("EVIDENCE_INCOMPLETE"))
+                    return OrcidEvidenceRead(documents, false, listOf("EVIDENCE_INCOMPLETE", "ITEM_REQUEST_LIMIT"))
                 val path = "/$orcid/$endpoint"
                 val permit = reserve(path) ?: return OrcidEvidenceRead(documents, false, listOf("EVIDENCE_INCOMPLETE"))
                 val headers = mutableMapOf("Accept" to "application/json")

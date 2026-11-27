@@ -32,8 +32,10 @@
         const unfinished = candidate => candidate && ["PREPARING", "READY", "RUNNING", "CANCELLING"].includes(candidate.phase);
         function controls() {
             const locked = restoring || restoreFailed || submitting || unfinished(prepared);
+            const pendingScope = (root.querySelector('input[name="rr-scope"]:checked')?.value || "ALL_PENDING") === "ALL_PENDING";
             find("prepare").disabled = !!locked;
             root.querySelectorAll('input[name^="rr-"]').forEach(input => { input.disabled = !!locked; });
+            [find("pending-source"), find("pending-reason")].filter(Boolean).forEach(select => { select.disabled = !!locked || !pendingScope; });
             const cancel = find("cancel-preparation");
             if (cancel) cancel.disabled = !unfinished(run);
         }
@@ -44,8 +46,15 @@
                 for (const [name, selected] of [["scope", saved.scope], ["mode", saved.mode], ["evidence", saved.evidenceMode]]) {
                     root.querySelectorAll('input[name="rr-' + name + '"]').forEach(input => { input.checked = input.value === selected; });
                 }
+                const sourceSelect = find("pending-source");
+                const reasonSelect = find("pending-reason");
+                if (sourceSelect) sourceSelect.value = saved.filter?.sourceName || "";
+                if (reasonSelect) reasonSelect.value = saved.filter?.verificationReason || "";
+                const pendingParts = [saved.filter?.sourceName, saved.filter?.verificationReason].filter(Boolean);
                 preparedSpec = null;
-                text("filter-summary", saved.scope === "ALL_PENDING" ? "全部待审核专家；不受当前页及搜索条件限制" : value(saved.filter));
+                text("filter-summary", saved.scope === "ALL_PENDING"
+                    ? (pendingParts.length ? "全部待审核专家（限定 " + pendingParts.join(" / ") + "）" : "全部待审核专家；不受当前页及搜索条件限制")
+                    : value(saved.filter));
                 text("selected-count", saved.docIds?.length || 0);
             } else if (prepared?.runId === saved.runId) prepared = saved;
             renderRun(); renderPrepared(); controls(); schedule();
@@ -110,8 +119,12 @@
         function currentSpec() {
             const checked = name => root.querySelector('input[name="rr-' + name + '"]:checked')?.value;
             const scope = checked("scope") || "ALL_PENDING";
+            const sourceName = find("pending-source")?.value || "";
+            const verificationReason = find("pending-reason")?.value || "";
             return { scope, docIds: scope === "IDS" ? [...getSelectedDocIds()].map(String).sort() : [],
-                filter: scope === "ALL_PENDING" ? { decision: "NEEDS_REVIEW" } : { ...getFilter() },
+                filter: scope === "ALL_PENDING"
+                    ? { decision: "NEEDS_REVIEW", ...(sourceName ? { sourceName } : {}), ...(verificationReason ? { verificationReason } : {}) }
+                    : { ...getFilter() },
                 mode: checked("mode") || "AUDIT", evidenceMode: checked("evidence") || "REUSE" };
         }
         function signature() { return JSON.stringify(currentSpec()); }
@@ -143,10 +156,15 @@
             const token = epoch;
             submitting = true; controls(); status("prepare-status", "正在固定名单… 尚不可启动。");
             try {
+                const filterKeys = spec.scope === "ALL_PENDING"
+                    ? ["decision", "sourceName", "verificationReason"]
+                    : ["q", "issue", "decision", "emailRouting"];
                 const filter = Object.fromEntries(Object.entries(spec.filter).filter(([key, entry]) =>
-                    ["q", "issue", "decision", "emailRouting"].includes(key) && entry != null && entry !== ""));
+                    filterKeys.includes(key) && entry != null && entry !== ""));
+                const includeFilter = spec.scope === "ALL_MATCHING" ||
+                    (spec.scope === "ALL_PENDING" && !!(spec.filter.sourceName || spec.filter.verificationReason));
                 const wire = { scope: spec.scope, docIds: spec.scope === "IDS" ? spec.docIds : [],
-                    ...(spec.scope === "ALL_MATCHING" ? { filter } : {}), mode: spec.mode, evidenceMode: spec.evidenceMode };
+                    ...(includeFilter ? { filter } : {}), mode: spec.mode, evidenceMode: spec.evidenceMode };
                 const wireSpec = JSON.stringify(wire);
                 if (requestSpec !== wireSpec || !requestKey) { requestKey = global.crypto.randomUUID(); requestSpec = wireSpec; }
                 run = await post("run", "/prepare", { ...wire, requestKey });
@@ -402,9 +420,9 @@
             mounted = true; reviewMounted = restore; invalidate();
             if (!run) find("run").hidden = true;
             listen(root, "click", click);
-            listen(root, "change", event => { if (event.target.matches('input[name^="rr-"]')) {
+            listen(root, "change", event => { if (event.target.matches('input[name^="rr-"]') || event.target === find("pending-source") || event.target === find("pending-reason")) {
                 if (unfinished(prepared)) { adoptRun(prepared); return; }
-                invalidate(); invalidatePrepared(); schedule();
+                controls(); invalidate(); invalidatePrepared(); schedule();
             } });
             listen(doc, "visibilitychange", () => { invalidate(); if (!doc.hidden && run) poll(); });
             Object.entries(dialogs).forEach(([name, dialog]) => {
