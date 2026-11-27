@@ -83,6 +83,32 @@ Qingfei Tech Talent Team
 
 ---
 
+### 范例 4：已收到专家 CV 后的确认与推进回复（两分支标准话术）
+
+**场景 A（专家仅发来 CV，无其他问题或特殊要求）**：直接简短确认收到 CV + 标准三段推进话术。
+
+```text
+Dear Dr [Last Name],
+
+Thank you very much for sending your CV. I confirm that we have received it.
+
+We will identify suitable companies based on your expertise and research interests.
+
+The next application window is expected to open in March 2027. We expect to send you information about potential companies and preliminary collaboration proposals around December.
+
+Thank you for your patience, and please keep an eye on your inbox for our emails.
+
+Please feel free to reach out if you have any other questions.
+
+Best regards,
+[Sender Name]
+Qingfei Tech Talent Team
+```
+
+**场景 B（专家发来 CV 同时提出其他问题或要求，如隐私授权要求）**：先逐条回应专家的其他内容，再无缝衔接上述三段标准推进话术（见 Devis Montroni 2026-11-26 确认定稿）。
+
+---
+
 ## 二、历史纠偏对照表（严禁重犯）
 
 | 序号 | 曾出现的错误写法（反例） | 人工纠正后的标准做法（正例） | 原因说明 |
