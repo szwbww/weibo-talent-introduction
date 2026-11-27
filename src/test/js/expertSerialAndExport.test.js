@@ -29,6 +29,10 @@ function makeDomNode(tagName, ownerDoc) {
         disabled: false,
         hidden: false,
         open: false,
+        style: {
+            setProperty(k, v) { this[k] = String(v); },
+            getPropertyValue(k) { return this[k] || ""; }
+        },
         classList: {
             toggle() {},
             add() {},
@@ -65,6 +69,10 @@ function makeDomNode(tagName, ownerDoc) {
             if (idx >= 0) this.children.splice(idx, 0, child);
             else this.children.push(child);
             return child;
+        },
+        before(sibling) {
+            if (!this.parentNode) return;
+            this.parentNode.insertBefore(sibling, this);
         },
         after(sibling) {
             if (!this.parentNode) return;
@@ -655,5 +663,115 @@ describe("expert serial number, cross-page select-all & batch export UI", () => 
         sandbox.scrollBackToContactsList();
         assert.ok(classes.has("is-detail-hidden"), "back button should return to full-width list-only mode");
         assert.ok(!classes.has("is-list-collapsed"));
+    });
+
+    it("hides unassigned serial pill on CANDIDATE experts, shows it on APPLICATION+INVITED, and supports horizontal push-slide & drag resizer", async () => {
+        assert.ok(CONTACT_DETAILS_CSS.includes("margin-left:-100%"), "detail-only state must horizontally push list off-screen left");
+        assert.ok(CONTACT_DETAILS_CSS.includes("--fp-split-left"), "split state must bind horizontal flex-basis to --fp-split-left");
+        assert.ok(CONTACT_DETAILS_CSS.includes("#view-contacts .fp-profile>.ec-section>.ec-heading{display:none}"), "duplicate inner section header must be hidden");
+        assert.ok(CONTACT_DETAILS_JS.includes("data-fp-nav-edit"), "unified profile nav must expose proxy edit button");
+
+        const doc = makeDomNode("document", null);
+        doc.body = makeDomNode("body", doc);
+        doc.appendChild(doc.body);
+        doc.createElement = (tag) => makeDomNode(tag, doc);
+        const classes = new Set();
+        const layout = makeDomNode("div", doc);
+        layout.className = "split-layout contacts-layout";
+        layout.getBoundingClientRect = () => ({ left: 0, width: 1200 });
+        layout.classList = {
+            add: (c) => classes.add(c),
+            remove: (c) => classes.delete(c),
+            contains: (c) => classes.has(c),
+            toggle: (c, force) => {
+                const next = force === undefined ? !classes.has(c) : Boolean(force);
+                if (next) classes.add(c); else classes.delete(c);
+                return next;
+            }
+        };
+        const resizer = makeDomNode("div", doc);
+        resizer.id = "contactsLayoutResizer";
+        layout.appendChild(resizer);
+        doc.body.appendChild(layout);
+
+        const buildDetailHost = () => {
+            const detailRoot = makeDomNode("div", doc);
+            const header = makeDomNode("div", doc);
+            header.className = "expert-profile-header";
+            const info = makeDomNode("div", doc);
+            info.className = "expert-header-info";
+            const h2 = makeDomNode("h2", doc);
+            h2.textContent = "Test Expert";
+            info.appendChild(h2);
+            header.appendChild(info);
+            detailRoot.appendChild(header);
+            doc.body.appendChild(detailRoot);
+            return detailRoot;
+        };
+
+        doc.getElementById = (id) => (id === "contactsLayoutResizer" ? resizer : null);
+        doc.querySelector = (sel) => (sel.includes(".contacts-layout") ? layout : doc.body.querySelector(sel));
+        doc.querySelectorAll = (sel) => doc.body.querySelectorAll(sel);
+
+        const sliceStart = CONTACT_DETAILS_JS.indexOf("// 序号徽章");
+        const sliceEnd = CONTACT_DETAILS_JS.lastIndexOf("}");
+        const exportSlice = CONTACT_DETAILS_JS.slice(sliceStart, sliceEnd);
+
+        let currentSession = null;
+        const sandbox = {
+            document: doc,
+            window: { innerWidth: 1440 },
+            localStorage: { getItem: () => "440" },
+            URLSearchParams,
+            state: {
+                contacts: [
+                    { orcidId: "0000-cand", indexLevel: "CANDIDATE", operatorStatus: "" },
+                    { orcidId: "0000-inv", contactId: 77, indexLevel: "APPLICATION", operatorStatus: "INVITED" }
+                ],
+                contactsTotalHits: 2,
+                selectedExpertOrcid: null
+            },
+            escapeHtml: (s) => String(s == null ? "" : s),
+            showStatus: () => {},
+            expertTypeActiveValues: () => [],
+            renderContactListItems: () => {},
+            mountExpertManualProfile: () => currentSession,
+            loadContactDetail: async () => {},
+            showExpertDetail: async () => {},
+            beginContactDetailPresentation: () => 1,
+            api: async (url) => {
+                if (url === "/api/experts/serial-numbers/batch-query") {
+                    return { serialNumbers: {} };
+                }
+                return {};
+            }
+        };
+
+        vm.runInNewContext(exportSlice, sandbox);
+        assert.strictEqual(layout.style["--fp-split-left"], "440px", "initial --fp-split-left should load saved width");
+
+        // Dragging resizer updates --fp-split-left with .is-resizing class
+        resizer.dispatchEvent({ type: "pointerdown" });
+        assert.ok(classes.has("is-resizing"), "pointerdown must disable transition lag via is-resizing");
+        resizer.dispatchEvent({ type: "pointermove", clientX: 520 });
+        assert.strictEqual(layout.style["--fp-split-left"], "520px", "pointermove must update --fp-split-left live");
+        resizer.dispatchEvent({ type: "pointerup" });
+        assert.ok(!classes.has("is-resizing"), "pointerup must restore smooth transitions");
+
+        // CANDIDATE expert without serial must hide pill
+        const candRoot = buildDetailHost();
+        currentSession = { host: candRoot, delegated: false, expertId: "0000-cand", level: "CANDIDATE", contactId: "", isStale: () => false };
+        sandbox.mountExpertManualProfile(candRoot, {});
+        await new Promise((r) => setImmediate(r));
+        const candPill = candRoot.querySelector('[data-role="fp-serial-bar"]');
+        assert.ok(candPill && candPill.hidden === true, "CANDIDATE expert without serial must hide serial pill");
+
+        // APPLICATION + INVITED expert without serial must show unassigned pill
+        const invRoot = buildDetailHost();
+        currentSession = { host: invRoot, delegated: false, expertId: "0000-inv", level: "APPLICATION", contactId: "77", isStale: () => false };
+        sandbox.mountExpertManualProfile(invRoot, {});
+        await new Promise((r) => setImmediate(r));
+        const invPill = invRoot.querySelector('[data-role="fp-serial-bar"]');
+        assert.ok(invPill && invPill.hidden === false, "APPLICATION+INVITED expert must show editable serial pill");
     });
 });

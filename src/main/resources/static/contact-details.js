@@ -13,7 +13,7 @@ function initContactDetailsLayout() {
   if(context?.delegated)return nativeShell(context);
   const groups=EXPERT_MANUAL_PROFILE_GROUPS, matching=groups.find(g=>g.key==='matching'),other=groups.filter(g=>g.key!=='matching');
   return expertContactSharedNoteSectionTemplate()+originalSection(matching)+
-   `<section class="ec-section fp-profile"><nav class="ec-nav" aria-label="联系详情分组"><h3>专家资料</h3>${other.map(g=>`<button type="button" class="button ${g.key==='identity'?'secondary':''}" aria-pressed="${g.key==='identity'}" data-ec-jump="${g.key}">${g.label}</button>`).join('')}<button class="button" type="button" data-ec-jump="contact-info" aria-pressed="false">联系信息</button><button class="button fp-meeting-jump" type="button" data-meeting-jump>会议记录 ↓</button></nav>${other.map(g=>originalSection(g).replace('<section ',`<section ${g.key==='identity'?'':'hidden '}`)).join('')}<section class="fp-contact-info" data-fp-info hidden><div class="metadata-grid"></div></section></section>`+
+   `<section class="ec-section fp-profile"><nav class="ec-nav" aria-label="联系详情分组"><h3>专家资料</h3><div class="fp-pill-nav">${other.map(g=>`<button type="button" class="button fp-pill-btn ${g.key==='identity'?'secondary':''}" aria-pressed="${g.key==='identity'}" data-ec-jump="${g.key}">${g.label}</button>`).join('')}<button class="button fp-pill-btn" type="button" data-ec-jump="contact-info" aria-pressed="false">联系信息</button></div><button class="button small fp-meeting-jump" type="button" data-meeting-jump>会议记录 ↓</button><button class="button small fp-nav-edit" type="button" data-fp-nav-edit>编辑</button></nav>${other.map(g=>originalSection(g).replace('<section ',`<section ${g.key==='identity'?'':'hidden '}`)).join('')}<section class="fp-contact-info" data-fp-info hidden><div class="metadata-grid"></div></section></section>`+
    '<div data-meeting-records></div>'+groups.map(expertManualProfileEditorTemplate).join('');
  };
  expertManualProfileJump=function(session,key){
@@ -21,6 +21,7 @@ function initContactDetailsLayout() {
   if(key==='matching')return session.editors.get(key)?.section.scrollIntoView({block:'nearest'});
   const info=session.host.querySelector('[data-fp-info]');if(info)info.hidden=key!=='contact-info';
   const infoButton=session.host.querySelector('[data-ec-jump="contact-info"]');infoButton?.classList.toggle('secondary',key==='contact-info');infoButton?.setAttribute('aria-pressed',String(key==='contact-info'));
+  const navEdit=session.host.querySelector('[data-fp-nav-edit]');if(navEdit)navEdit.hidden=key==='contact-info';
   for(const g of EXPERT_MANUAL_PROFILE_GROUPS.filter(g=>g.key!=='matching')){
    const section=session.editors.get(g.key)?.section;if(section)section.hidden=g.key!==key;
    const button=session.host.querySelector(`[data-ec-jump="${g.key}"]`);button?.classList.toggle('secondary',g.key===key);button?.setAttribute('aria-pressed',String(g.key===key));
@@ -56,7 +57,22 @@ function initContactDetailsLayout() {
   const back=root.querySelector('.back-to-list'),header=detail.querySelector('.expert-profile-header');
   if(back&&header){back.textContent='‹ 返回';header.prepend(back);}
   const note=session.host.querySelector('[data-role="expert-shared-note"]');
-  if(note&&header){note.classList.add('fp-header-note');header.after(note);}
+  if(note&&header){
+   note.classList.add('fp-header-note');
+   const subP=header.querySelector('.expert-header-info p');
+   if(subP){
+    let metaRow=header.querySelector('.fp-sub-meta-row');
+    if(!metaRow&&subP.parentNode){
+     metaRow=document.createElement('div');
+     metaRow.className='fp-sub-meta-row';
+     subP.parentNode.insertBefore(metaRow,subP);
+     metaRow.appendChild(subP);
+    }
+    if(metaRow)metaRow.appendChild(note);
+   }else{
+    header.after(note);
+   }
+  }
   const workflow=document.createElement('details');workflow.className='fp-workflow';
   const workflowSummary=document.createElement('summary');workflowSummary.textContent='流程状态与日志';workflow.append(workflowSummary);
   for(const child of [...panels.followup.children])workflow.append(child);
@@ -79,6 +95,10 @@ function initContactDetailsLayout() {
   reorganizeContactPanel(root,session);
   ExpertMeetingRecords.mount(session);
   session.host.querySelector('[data-meeting-jump]')?.addEventListener('click',()=>session.host.querySelector('[data-meeting-records]').scrollIntoView({block:'start',behavior:'smooth'}));
+  session.host.querySelector('[data-fp-nav-edit]')?.addEventListener('click',()=>{
+   const activeEdit=session.host.querySelector('.fp-profile>.ec-section:not([hidden]) [data-ec-edit]');
+   if(activeEdit)activeEdit.click();
+  });
   return session;
  };
  const nativeUnmount=unmountExpertManualProfileSession;
@@ -187,7 +207,7 @@ function initContactDetailsLayout() {
  const nativeRenderProfile=expertManualProfileRenderValues;
  expertManualProfileRenderValues=function(session){nativeRenderProfile(session);if(session.profile){listProfiles.set(String(session.expertId),Promise.resolve(session.profile));const contact=(state.contacts||[]).find(c=>String(c.orcidId)===String(session.expertId));for(const row of document.querySelectorAll('#contactList .expert-list-item'))if(row.dataset.orcid===String(session.expertId)&&row.querySelector('[data-list-research]'))updateRowProfile(row,session.profile,contact);}};
  const nativeRenderNote=expertContactSharedNoteRender;
- expertContactSharedNoteRender=function(session){nativeRenderNote(session);const note=expertContactSharedNoteState(session);if(note&&!note.loading&&!note.error){listNotes.set(String(session.contactId),Promise.resolve({note:note.content}));for(const row of document.querySelectorAll('#contactList .expert-list-item'))if(row.dataset.contactId===String(session.contactId))updateRowNote(row,note.content);}};
+ expertContactSharedNoteRender=function(session){nativeRenderNote(session);const note=expertContactSharedNoteState(session);const rootEl=session?.root||session?.host;const noteEl=rootEl?.querySelector('[data-role="expert-shared-note"]');if(noteEl)noteEl.classList.toggle('has-custom-note',Boolean(note&&!note.loading&&!note.error&&String(note.content||'').trim()));if(note&&!note.loading&&!note.error){listNotes.set(String(session.contactId),Promise.resolve({note:note.content}));for(const row of document.querySelectorAll('#contactList .expert-list-item'))if(row.dataset.contactId===String(session.contactId))updateRowNote(row,note.content);}};
  const quick=document.createElement('button');quick.type='button';quick.id='fpInvitedQuick';quick.className='button secondary';quick.textContent='有效 · 已邀约';quick.title='一键设置层级为有效、状态为已邀约；保留其他筛选条件';
  document.getElementById('filterToggleBtn').after(quick);
  function syncQuick(){const active=document.getElementById('expertIndexLevel').value==='APPLICATION'&&document.getElementById('contactStatusFilter').value==='INVITED';quick.classList.toggle('secondary',active);quick.setAttribute('aria-pressed',String(active));}
@@ -433,10 +453,26 @@ function initContactDetailsLayout() {
 
  const SERIAL_EDIT_SVG='<svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>';
 
+ function isExpertSerialEligible(session,serialCode){
+  if(serialCode)return true;
+  if(!session||!session.expertId)return false;
+  const headLevelEl=document.getElementById('indexLevelSelect');
+  const headStatusEl=document.getElementById('operatorStatusSelect');
+  const matchesHeadContact=Boolean(session.contactId&&headStatusEl&&String(headStatusEl.dataset?.contactId||'')===String(session.contactId));
+  const rowItem=(typeof state==='object'&&Array.isArray(state?.contacts))
+   ?state.contacts.find(c=>String(c.orcidId)===String(session.expertId)||(session.contactId&&String(c.contactId??c.id)===String(session.contactId)))
+   :null;
+  const level=String((matchesHeadContact&&headLevelEl?.value)||session.level||rowItem?.indexLevel||rowItem?.currentIndexLevel||'').trim().toUpperCase();
+  const opStatus=String((matchesHeadContact&&headStatusEl?.value)||rowItem?.operatorStatus||'').trim().toUpperCase();
+  return level==='APPLICATION'&&opStatus==='INVITED';
+ }
+
  function renderDetailSerialBar(session,serialCode){
   const hostRoot=session.root||session.host;
   const bar=hostRoot?.querySelector('[data-role="fp-serial-bar"]')||session.host?.querySelector('[data-role="fp-serial-bar"]');
   if(!bar)return;
+  const eligible=isExpertSerialEligible(session,serialCode);
+  bar.hidden=!eligible;
   bar.classList.toggle('is-assigned',Boolean(serialCode));
   const label=bar.querySelector('[data-serial-label]');
   if(label){
@@ -759,27 +795,33 @@ function initContactDetailsLayout() {
   attachCountrySearchPickers(session);
   if(session.delegated||!session.expertId)return session;
   const detailScope=root||session.host;
+  session.root=detailScope;
   const headerInfo=detailScope?.querySelector('.expert-profile-header .expert-header-info');
   const existingPill=detailScope?.querySelector('[data-role="fp-serial-bar"]');
   if(!existingPill){
+   const cachedCode=serialCache.get(String(session.expertId))||null;
+   session.serialCode=cachedCode;
+   const initiallyEligible=isExpertSerialEligible(session,cachedCode);
    const pill=document.createElement('button');
    pill.type='button';
    pill.className='fp-serial-inline';
+   pill.hidden=!initiallyEligible;
    pill.setAttribute('data-role','fp-serial-bar');
    pill.setAttribute('data-serial-edit','');
    pill.title='点击编辑专家序号';
-   pill.innerHTML=`<span data-serial-label>序号：加载中…</span>${SERIAL_EDIT_SVG}`;
+   pill.innerHTML=`<span data-serial-label>${cachedCode?escapeHtml(cachedCode):'序号：未分配'}</span>${SERIAL_EDIT_SVG}`;
+   pill.classList.toggle('is-assigned',Boolean(cachedCode));
    pill.addEventListener('click',()=>openSerialEditDialog(session,session.serialCode||null));
    const h2=headerInfo?.querySelector('h2');
    if(headerInfo&&h2){
     let nameRow=headerInfo.querySelector('.fp-name-row');
-    if(!nameRow){
+    if(!nameRow&&h2.parentNode){
      nameRow=document.createElement('div');
      nameRow.className='fp-name-row';
-     h2.before(nameRow);
+     h2.parentNode.insertBefore(nameRow,h2);
      nameRow.appendChild(h2);
     }
-    nameRow.appendChild(pill);
+    if(nameRow)nameRow.appendChild(pill);
    }else{
     const profileSec=session.host?.querySelector('.fp-profile');
     if(profileSec){
@@ -787,17 +829,22 @@ function initContactDetailsLayout() {
      if(nav)nav.after(pill); else profileSec.prepend(pill);
     }
    }
+   const headActionsEl=document.getElementById('contactHeadActions');
+   headActionsEl?.addEventListener('change',()=>{
+    if(!session.isStale())renderDetailSerialBar(session,session.serialCode||null);
+   });
    api('/api/experts/serial-numbers/batch-query',{
     method:'POST',
     body:JSON.stringify({expertIds:[session.expertId]})
    }).then(resp=>{
     if(session.isStale())return;
     const code=(resp&&resp.serialNumbers&&resp.serialNumbers[session.expertId])||null;
+    if(code)serialCache.set(String(session.expertId),code);
     session.serialCode=code;
     renderDetailSerialBar(session,code);
    }).catch(()=>{
     if(session.isStale())return;
-    renderDetailSerialBar(session,null);
+    renderDetailSerialBar(session,session.serialCode||null);
    });
   }
   return session;
@@ -948,13 +995,29 @@ function initContactDetailsLayout() {
 
  ensureExportBar();
 
- // 桌面三态布局：默认全宽仅列表 → 点击专家默认展开右侧详情 → 图标切换单侧/分栏；点「‹ 返回」回全宽列表。
+ // 桌面三态左右横拉布局：默认全宽仅列表 ⇄ 展开右侧详情 ⇄ 左右分栏（支持拖拽中缝横拉调宽）。
  const ICON_TO_SPLIT='<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="9" y1="4" x2="9" y2="20"/></svg>';
  const ICON_TO_SINGLE='<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="9" y1="4" x2="9" y2="20"/><polyline points="15 9 12 12 15 15"/></svg>';
  let contactsPaneToggleBtn=null;
+ let detailHideTimer=null;
 
  function getContactsLayoutEl(){
   return document.querySelector('#view-contacts .contacts-layout')||document.querySelector('.contacts-layout');
+ }
+
+ function syncSplitLeftVar(layout,explicitPx){
+  if(!layout||!layout.style||typeof layout.style.setProperty!=='function')return;
+  let width=Number(explicitPx);
+  if(!Number.isFinite(width)||width<=0){
+   const cols=String(layout.style.gridTemplateColumns||'');
+   const m=cols.match(/^(\d+(?:\.\d+)?)px/);
+   if(m)width=Number(m[1]);
+  }
+  if(!Number.isFinite(width)||width<=0){
+   const saved=typeof localStorage!=='undefined'?Number(localStorage.getItem('contacts-list-width')):NaN;
+   width=Number.isFinite(saved)&&saved>=200?saved:500;
+  }
+  layout.style.setProperty('--fp-split-left',`${Math.round(width)}px`);
  }
 
  function syncContactsPaneIcon(){
@@ -964,7 +1027,7 @@ function initContactDetailsLayout() {
   const collapsed=layout.classList.contains('is-list-collapsed');
   btn.classList.add('fp-layout-icon-btn');
   btn.innerHTML=collapsed?ICON_TO_SPLIT:ICON_TO_SINGLE;
-  btn.title=collapsed?'切换为分栏展示（同时显示左侧列表）':'仅展示右侧详情（收起左侧列表）';
+  btn.title=collapsed?'切换为分栏展示（向右拉出左侧列表）':'仅展示右侧详情（向左收起列表）';
   btn.setAttribute('aria-label',collapsed?'切换为分栏展示':'仅展示右侧详情');
   btn.setAttribute('aria-expanded',String(!collapsed));
  }
@@ -977,14 +1040,25 @@ function initContactDetailsLayout() {
   layout.classList.remove('is-list-collapsed');
   if(typeof state==='object'&&state)state.selectedExpertOrcid=null;
   document.querySelectorAll('#contactList .list-item.active').forEach(el=>el.classList.remove('active'));
-  const headActions=document.getElementById('contactHeadActions');
-  if(headActions)headActions.hidden=true;
+  if(detailHideTimer&&typeof clearTimeout==='function')clearTimeout(detailHideTimer);
+  const hideHead=()=>{
+   if(layout.classList.contains('is-detail-hidden')){
+    const headActions=document.getElementById('contactHeadActions');
+    if(headActions)headActions.hidden=true;
+   }
+  };
+  if(typeof setTimeout==='function')detailHideTimer=setTimeout(hideHead,320);
+  else hideHead();
   syncContactsPaneIcon();
  }
 
  function enterContactsDetailMode(){
   const layout=getContactsLayoutEl();
   if(!layout)return;
+  if(detailHideTimer&&typeof clearTimeout==='function'){
+   clearTimeout(detailHideTimer);
+   detailHideTimer=null;
+  }
   if(layout.classList.contains('is-detail-hidden')){
    layout.classList.remove('is-detail-hidden');
    layout.classList.add('is-list-collapsed');
@@ -994,6 +1068,7 @@ function initContactDetailsLayout() {
 
  function setupContactsPaneToggle(){
   const layout=getContactsLayoutEl();
+  if(layout)syncSplitLeftVar(layout);
   const rawBtn=document.getElementById('toggleContactsListBtn');
   if(rawBtn){
    const btn=typeof rawBtn.cloneNode==='function'&&typeof rawBtn.replaceWith==='function'?rawBtn.cloneNode(false):rawBtn;
@@ -1013,14 +1088,47 @@ function initContactDetailsLayout() {
     if(typeof window!=='undefined'&&window.innerWidth<=1024)return;
     const cur=getContactsLayoutEl();
     if(!cur)return;
+    syncSplitLeftVar(cur);
     cur.classList.remove('is-detail-hidden');
     cur.classList.toggle('is-list-collapsed');
     syncContactsPaneIcon();
    });
   }
+  const resizer=document.getElementById('contactsLayoutResizer');
+  if(resizer&&layout&&resizer.dataset?.fpSlideBound!=='1'){
+   if(resizer.dataset)resizer.dataset.fpSlideBound='1';
+   resizer.addEventListener('pointerdown',()=>{
+    if(typeof window!=='undefined'&&window.innerWidth<=1024)return;
+    layout.classList.add('is-resizing');
+   });
+   resizer.addEventListener('pointermove',e=>{
+    if(!layout.classList.contains('is-resizing'))return;
+    syncSplitLeftVar(layout);
+    if(e&&typeof e.clientX==='number'&&typeof layout.getBoundingClientRect==='function'){
+     const rect=layout.getBoundingClientRect();
+     if(rect&&rect.width>0){
+      const maxW=Math.min(800,(typeof window!=='undefined'&&window.innerWidth?window.innerWidth:1440)*0.6);
+      const clamped=Math.max(200,Math.min(maxW,e.clientX-rect.left));
+      syncSplitLeftVar(layout,clamped);
+     }
+    }
+   });
+   const stopResize=()=>{layout.classList.remove('is-resizing');syncSplitLeftVar(layout);};
+   resizer.addEventListener('pointerup',stopResize);
+   resizer.addEventListener('pointercancel',stopResize);
+   resizer.addEventListener('dblclick',()=>syncSplitLeftVar(layout,500));
+  }
+  ['btnLayoutDefault','btnLayoutWideList','btnLayoutSplit'].forEach(id=>{
+   document.getElementById(id)?.addEventListener('click',()=>{if(layout)syncSplitLeftVar(layout);});
+  });
   if(layout&&!(typeof state==='object'&&state&&state.selectedExpertOrcid)){
+   layout.classList.add('is-booting');
    layout.classList.add('is-detail-hidden');
    layout.classList.remove('is-list-collapsed');
+   const clearBoot=()=>layout.classList.remove('is-booting');
+   if(typeof requestAnimationFrame==='function')requestAnimationFrame(()=>requestAnimationFrame(clearBoot));
+   else if(typeof setTimeout==='function')setTimeout(clearBoot,0);
+   else clearBoot();
   }
   syncContactsPaneIcon();
  }
