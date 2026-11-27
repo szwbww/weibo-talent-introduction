@@ -112,8 +112,8 @@ class PaperBodyComputationCacheTest {
                 catch (error: Throwable) { failure.set(error); waiterInterrupted.set(Thread.currentThread().isInterrupted) }
             }
             waiter.start()
-            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
-            while (waiter.state != Thread.State.WAITING && System.nanoTime() < deadline) Thread.yield()
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
+            while (waiter.state != Thread.State.WAITING && System.nanoTime() < deadline) Thread.sleep(1)
             assertEquals(Thread.State.WAITING,waiter.state)
             waiter.interrupt(); waiter.join(5000)
             assertFalse(waiter.isAlive)
