@@ -187,12 +187,28 @@
     #view-contacts .is-list-collapsed .cr-meet-side{border-left:0;border-top:1px solid var(--line);padding:12px 0 0}
     #view-contacts .is-list-collapsed .cr-meetings .button{white-space:nowrap}
 }
-/* Serial number badge/editor and batch export controls (opaque modal surface). */
-#view-contacts .fp-export-bar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;padding:8px 12px;border-bottom:1px solid var(--line);background:#f8fafc}
-#view-contacts .fp-export-select-group,#view-contacts .fp-export-action-group{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
-#view-contacts .fp-export-check{display:inline-flex;align-items:center;gap:5px;font-size:12px;color:var(--text-main);cursor:pointer;user-select:none}
+/* Serial number badge/editor, top-bar batch export controls, and searchable country picker. */
+#view-contacts .contacts-toolbar{justify-content:flex-start;align-items:center;gap:6px 8px}
+#view-contacts .contacts-toolbar .toolbar-filters{order:99}
+#view-contacts .contacts-toolbar .toolbar-actions{margin-left:auto;flex-shrink:0}
+#view-contacts .contacts-toolbar .contact-quick-search-wrap{flex:0 1 230px;min-width:170px;max-width:250px}
+#view-contacts .fp-export-bar{display:inline-flex;flex-wrap:wrap;align-items:center;gap:6px;padding:0 0 0 8px;margin-left:2px;border:0;border-left:1px solid var(--line);background:transparent}
+#view-contacts .fp-export-select-group,#view-contacts .fp-export-action-group{display:inline-flex;flex-wrap:nowrap;align-items:center;gap:6px}
+#view-contacts .fp-export-check{display:inline-flex;align-items:center;gap:5px;font-size:12px;color:var(--text-main);cursor:pointer;user-select:none;white-space:nowrap;margin:0}
 #view-contacts .fp-export-check input{width:15px;height:15px;accent-color:var(--primary);cursor:pointer}
-#view-contacts .fp-export-count{font-size:12px;color:var(--text-secondary);font-variant-numeric:tabular-nums}
+#view-contacts .fp-export-bar .button{white-space:nowrap}
+#view-contacts .fp-export-count{font-size:12px;color:var(--text-secondary);font-variant-numeric:tabular-nums;white-space:nowrap}
+@media(max-width:1180px){#view-contacts .fp-export-bar{border-left:0;padding-left:0;margin-left:0}}
+.fp-country-combo{position:relative;display:flex;align-items:center;width:100%}
+.fp-country-combo input{width:100%;padding-right:30px}
+.fp-country-toggle{position:absolute;right:4px;top:50%;transform:translateY(-50%);width:24px;height:24px;border:0;border-radius:4px;background:transparent;color:var(--text-secondary);cursor:pointer;display:inline-flex;align-items:center;justify-content:center;font-size:12px;padding:0}
+.fp-country-toggle:hover{background:rgba(15,23,42,.06);color:var(--text-main)}
+.fp-country-dropdown{position:absolute;top:calc(100% + 4px);left:0;right:0;z-index:80;background:#fff;border:1px solid #cbd5e1;border-radius:8px;box-shadow:0 12px 28px rgba(15,23,42,.16);max-height:220px;overflow:auto;padding:4px}
+.fp-country-option{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;padding:7px 9px;border:0;border-radius:6px;background:transparent;color:#1e293b;font-size:12px;text-align:left;cursor:pointer}
+.fp-country-option:hover,.fp-country-option.active{background:#eef4ff;color:#1e40af}
+.fp-country-code{font-size:11px;color:#64748b;flex-shrink:0}
+.fp-country-empty{padding:8px 10px;font-size:12px;color:#64748b}
+:root[data-console-theme=dark] .fp-country-dropdown{background:#e9ebee;color:#1e293b;border-color:#cbd1da}
 .fp-serial-badge{display:inline-flex;align-items:center;padding:1px 7px;margin-right:6px;border-radius:999px;background:rgba(37,72,194,.1);color:var(--primary);font-size:11px;font-weight:700;letter-spacing:.3px;font-variant-numeric:tabular-nums;vertical-align:middle}
 .fp-serial-empty{font-size:12px;color:var(--text-muted)}
 #view-contacts .fp-serial-bar{display:flex;align-items:center;gap:10px;padding:8px 10px;margin:4px 0 6px;border:1px solid var(--line);border-radius:var(--radius-sm);background:#f8fafc}

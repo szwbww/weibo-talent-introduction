@@ -56,6 +56,16 @@ function makeDomNode(tagName, ownerDoc) {
             this.children.push(child);
             return child;
         },
+        insertBefore(child, ref) {
+            if (child.parentNode) {
+                child.parentNode.children = child.parentNode.children.filter((c) => c !== child);
+            }
+            child.parentNode = this;
+            const idx = ref ? this.children.indexOf(ref) : -1;
+            if (idx >= 0) this.children.splice(idx, 0, child);
+            else this.children.push(child);
+            return child;
+        },
         after(sibling) {
             if (!this.parentNode) return;
             const idx = this.parentNode.children.indexOf(this);
@@ -78,8 +88,7 @@ function makeDomNode(tagName, ownerDoc) {
         closest(sel) {
             let cur = this;
             while (cur) {
-                if (sel.startsWith(".") && cur.className.split(/\s+/).includes(sel.slice(1))) return cur;
-                if (sel.startsWith("#") && cur.id === sel.slice(1)) return cur;
+                if (matchesSimple(cur, sel)) return cur;
                 cur = cur.parentNode;
             }
             return null;
@@ -223,6 +232,17 @@ describe("expert serial number, cross-page select-all & batch export UI", () => 
         };
         doc.querySelectorAll = (sel) => doc.body.querySelectorAll(sel);
 
+        const viewContacts = makeDomNode("section", doc);
+        viewContacts.id = "view-contacts";
+        const toolbar = makeDomNode("div", doc);
+        toolbar.className = "toolbar contacts-toolbar";
+        const clearBtn = makeDomNode("button", doc);
+        clearBtn.id = "contactClearFiltersBtn";
+        const actionsGroup = makeDomNode("div", doc);
+        actionsGroup.className = "toolbar-group toolbar-actions";
+        toolbar.appendChild(clearBtn);
+        toolbar.appendChild(actionsGroup);
+
         const listPanel = makeDomNode("section", doc);
         listPanel.id = "contactsListPanel";
         const countInfo = makeDomNode("div", doc);
@@ -241,8 +261,11 @@ describe("expert serial number, cross-page select-all & batch export UI", () => 
         filterGroup.appendChild(statusEl);
         listPanel.appendChild(countInfo);
         listPanel.appendChild(contactList);
-        doc.body.appendChild(filterGroup);
-        doc.body.appendChild(listPanel);
+        viewContacts.appendChild(toolbar);
+        viewContacts.appendChild(filterGroup);
+        viewContacts.appendChild(listPanel);
+        doc.body.appendChild(viewContacts);
+        doc.querySelector = (sel) => doc.body.querySelector(sel);
 
         const apiCalls = [];
         const statusMessages = [];
@@ -334,6 +357,7 @@ describe("expert serial number, cross-page select-all & batch export UI", () => 
         await flush();
 
         assert.ok(doc.getElementById("fpExportBar"), "export bar must mount");
+        assert.strictEqual(doc.getElementById("fpExportBar").parentNode, toolbar, "export bar must mount inside top contacts toolbar");
         assert.strictEqual(doc.getElementById("fpSelectAllMatchingBtn").textContent, "全选全部 (60)");
 
         const badge = contactList.children[0].querySelector("[data-list-serial]");
@@ -360,5 +384,191 @@ describe("expert serial number, cross-page select-all & batch export UI", () => 
 
         filterGroup.dispatchEvent({ type: "change", target: statusEl });
         assert.strictEqual(doc.getElementById("fpExportSelectedCount").textContent, "已选 0 人");
+    });
+
+    it("quick search filters by email/serial and opens cross-page CandidateResponse by contactId", async () => {
+        assert.ok(APP_JS.includes('data-email="${escapeHtml(contact.email || "")}"'), "list row must carry data-email");
+        assert.ok(APP_JS.includes("const cid = item.contactId ?? item.id"), "dropdown must read item.contactId");
+        assert.ok(APP_JS.includes("/api/experts/serial-numbers/lookup?serialCode="), "quick search must support cross-page serial lookup");
+
+        const fnStart = APP_JS.indexOf("let contactQuickSearchTimer = null;");
+        const fnEnd = APP_JS.indexOf("function renderTagPieChart(");
+        const searchSlice = APP_JS.slice(fnStart, fnEnd);
+
+        const doc = makeDomNode("document", null);
+        doc.body = makeDomNode("body", doc);
+        doc.appendChild(doc.body);
+        const wrap = makeDomNode("div", doc);
+        wrap.className = "contact-quick-search-wrap";
+        const input = makeDomNode("input", doc);
+        input.id = "contactQuickSearch";
+        const dropdown = makeDomNode("div", doc);
+        dropdown.id = "contactQuickSearchDropdown";
+        dropdown.hidden = true;
+        wrap.appendChild(input);
+        wrap.appendChild(dropdown);
+        const countInfo = makeDomNode("div", doc);
+        countInfo.id = "contactCountInfo";
+        const contactList = makeDomNode("div", doc);
+        contactList.id = "contactList";
+
+        const row1 = makeDomNode("div", doc);
+        row1.className = "list-item expert-list-item";
+        row1.setAttribute("data-orcid", "0000-0001");
+        row1.setAttribute("data-contact-id", "11");
+        row1.setAttribute("data-email", "alice@uni.de");
+        row1.setAttribute("data-serial", "E2016");
+        row1.textContent = "Alice Smith";
+        const row2 = makeDomNode("div", doc);
+        row2.className = "list-item expert-list-item";
+        row2.setAttribute("data-orcid", "0000-0002");
+        row2.setAttribute("data-contact-id", "22");
+        row2.setAttribute("data-email", "bob@mit.edu");
+        row2.setAttribute("data-serial", "N2000");
+        row2.textContent = "Bob Tan";
+        contactList.appendChild(row1);
+        contactList.appendChild(row2);
+        doc.body.appendChild(wrap);
+        doc.body.appendChild(countInfo);
+        doc.body.appendChild(contactList);
+
+        const openedContacts = [];
+        let scheduledFn = null;
+        const sandbox = {
+            document: doc,
+            window: {
+                setTimeout: (fn) => { scheduledFn = fn; return 1; },
+                clearTimeout: () => {}
+            },
+            CSS: { escape: (s) => s },
+            $: (sel) => {
+                if (sel.startsWith("#")) {
+                    const target = sel.slice(1);
+                    const stack = [...doc.body.children];
+                    while (stack.length) {
+                        const n = stack.shift();
+                        if (n.id === target) return n;
+                        stack.push(...n.children);
+                    }
+                    return null;
+                }
+                return doc.body.querySelector(sel);
+            },
+            state: {
+                contacts: [
+                    { orcidId: "0000-0001", contactId: 11, displayName: "Alice Smith", email: "alice@uni.de" },
+                    { orcidId: "0000-0002", contactId: 22, displayName: "Bob Tan", email: "bob@mit.edu" }
+                ],
+                contactsTotalHits: 2
+            },
+            escapeHtml: (s) => String(s == null ? "" : s),
+            showStatus: () => {},
+            loadContacts: async () => {},
+            openContactInList: async (cid) => { openedContacts.push(cid); },
+            showExpertDetail: () => {},
+            beginContactDetailPresentation: () => 1,
+            api: async (url) => {
+                if (url.includes("/api/mail/unmatched-inbound/search-contacts")) {
+                    return [{ contactId: 99, orcidId: "0000-0099", expertName: "Cross Page", expertEmail: "cross@example.org" }];
+                }
+                return null;
+            }
+        };
+
+        vm.runInNewContext(searchSlice, sandbox);
+        sandbox.bindContactQuickSearch(() => {});
+
+        input.value = "alice@uni.de";
+        input.dispatchEvent({ type: "input" });
+        assert.strictEqual(row1.hidden, false);
+        assert.strictEqual(row2.hidden, true);
+
+        input.value = "N2000";
+        input.dispatchEvent({ type: "input" });
+        assert.strictEqual(row1.hidden, true);
+        assert.strictEqual(row2.hidden, false);
+
+        assert.ok(typeof scheduledFn === "function");
+        await scheduledFn();
+        assert.strictEqual(dropdown.hidden, false);
+        const dropBtn = dropdown.querySelector(".contact-quick-search-item");
+        assert.ok(dropBtn, "cross-page dropdown item should render");
+        assert.strictEqual(dropBtn.getAttribute("data-quick-contact-id"), "99");
+        dropdown.dispatchEvent({ type: "click", target: dropBtn });
+        assert.deepStrictEqual(openedContacts, [99]);
+    });
+
+    it("attaches searchable country comboboxes for sourceCountry and nationality inside identity editor", async () => {
+        const doc = makeDomNode("document", null);
+        doc.body = makeDomNode("body", doc);
+        doc.appendChild(doc.body);
+        doc.createElement = (tag) => makeDomNode(tag, doc);
+        doc.getElementById = () => null;
+        doc.querySelector = (sel) => doc.body.querySelector(sel);
+        doc.querySelectorAll = (sel) => doc.body.querySelectorAll(sel);
+
+        const host = makeDomNode("div", doc);
+        const dialog = makeDomNode("dialog", doc);
+        dialog.className = "em-upload-dialog ec-editor";
+        dialog.setAttribute("data-ec-editor", "identity");
+        const scLabel = makeDomNode("label", doc);
+        const scInput = makeDomNode("input", doc);
+        scInput.setAttribute("name", "sourceCountry");
+        scLabel.appendChild(scInput);
+        const natLabel = makeDomNode("label", doc);
+        const natInput = makeDomNode("input", doc);
+        natInput.setAttribute("name", "nationality");
+        natLabel.appendChild(natInput);
+        dialog.appendChild(scLabel);
+        dialog.appendChild(natLabel);
+        host.appendChild(dialog);
+        doc.body.appendChild(host);
+
+        const sliceStart = CONTACT_DETAILS_JS.indexOf("// 序号徽章");
+        const sliceEnd = CONTACT_DETAILS_JS.lastIndexOf("}");
+        const exportSlice = CONTACT_DETAILS_JS.slice(sliceStart, sliceEnd);
+
+        const sandbox = {
+            document: doc,
+            Event: function (type) { this.type = type; },
+            URLSearchParams,
+            state: { contacts: [], contactsTotalHits: 0 },
+            escapeHtml: (s) => String(s == null ? "" : s),
+            showStatus: () => {},
+            expertTypeActiveValues: () => [],
+            renderContactListItems: () => {},
+            mountExpertManualProfile: () => ({ host, delegated: true, expertId: "0000-0001", isStale: () => false }),
+            loadContactDetail: async () => {},
+            showExpertDetail: async () => {},
+            beginContactDetailPresentation: () => 1,
+            api: async (url) => {
+                if (url === "/api/mail/contact-locations/countries") {
+                    return { countries: [{ code: "DE", labelZh: "德国" }, { code: "TR", labelZh: "土耳其" }] };
+                }
+                return {};
+            }
+        };
+
+        vm.runInNewContext(exportSlice, sandbox);
+        sandbox.mountExpertManualProfile(host, {});
+
+        scInput.value = "turkey";
+        scInput.dispatchEvent({ type: "input" });
+        await new Promise((r) => setImmediate(r));
+        const scDropdown = scLabel.querySelector(".fp-country-dropdown");
+        assert.ok(scDropdown && scDropdown.hidden === false, "sourceCountry dropdown must open on search");
+        assert.ok(scDropdown.innerHTML.includes("土耳其（伊斯坦布尔欧洲侧）"), "sourceCountry must offer Turkish Europe option");
+
+        const optBtn = scDropdown.querySelectorAll(".fp-country-option").find((b) => scDropdown.innerHTML.includes("土耳其（伊斯坦布尔欧洲侧）") && b.getAttribute("data-country-idx") === "1");
+        assert.ok(optBtn, "Europe option button must exist");
+        scDropdown.dispatchEvent({ type: "click", target: optBtn });
+        assert.strictEqual(scInput.value, "土耳其（伊斯坦布尔欧洲侧）");
+        assert.strictEqual(scDropdown.hidden, true);
+
+        natInput.value = "DE";
+        natInput.dispatchEvent({ type: "input" });
+        await new Promise((r) => setImmediate(r));
+        const natDropdown = natLabel.querySelector(".fp-country-dropdown");
+        assert.ok(natDropdown && natDropdown.hidden === false && natDropdown.innerHTML.includes("德国"), "nationality must filter by ISO code DE -> 德国");
     });
 });

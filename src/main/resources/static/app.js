@@ -9810,7 +9810,7 @@ function renderContactListItems() {
             contact.keyword || ""
         ].filter(Boolean).join("\n");
         return `
-        <div class="list-item expert-list-item ${needsAttentionClass} ${state.selectedExpertOrcid === contact.orcidId ? "active" : ""}" data-action="select-expert" data-orcid="${escapeHtml(contact.orcidId)}" data-contact-id="${contact.contactId || ""}" ${hoverInfo ? `title="${escapeHtml(hoverInfo)}"` : ""}>
+        <div class="list-item expert-list-item ${needsAttentionClass} ${state.selectedExpertOrcid === contact.orcidId ? "active" : ""}" data-action="select-expert" data-orcid="${escapeHtml(contact.orcidId)}" data-contact-id="${contact.contactId || ""}" data-email="${escapeHtml(contact.email || "")}" ${hoverInfo ? `title="${escapeHtml(hoverInfo)}"` : ""}>
             <label class="expert-checkbox" onclick="event.stopPropagation()">
                 <input type="checkbox" class="expert-select-cb" data-orcid="${escapeHtml(contact.orcidId || "")}" data-contact-id="${contact.contactId || ""}" ${!contact.orcidId ? 'disabled' : ''}>
             </label>
@@ -9840,6 +9840,9 @@ function renderContactListItems() {
     }).join("");
     // Stagger list-item entrance animation
     staggerListItems("#contactList .list-item");
+    if (typeof filterRenderedContactList === "function") {
+        filterRenderedContactList();
+    }
 }
 
 function staggerListItems(selector, maxDelay) {
@@ -23326,6 +23329,11 @@ function filterRenderedContactList() {
     if (!list || typeof list.querySelectorAll !== "function") return;
     const rows = Array.from(list.querySelectorAll(".expert-list-item"));
     if (!rows.length) return;
+    const contactByOrcid = new Map(
+        (Array.isArray(state.contacts) ? state.contacts : [])
+            .filter((c) => c && c.orcidId)
+            .map((c) => [String(c.orcidId), c])
+    );
     let visible = 0;
     rows.forEach((row) => {
         if (!query) {
@@ -23333,9 +23341,18 @@ function filterRenderedContactList() {
             visible += 1;
             return;
         }
+        const orcid = row.dataset.orcid || "";
+        const contact = contactByOrcid.get(orcid);
         const hay = [
-            row.dataset.orcid || "",
+            orcid,
             row.dataset.contactId || "",
+            row.dataset.email || "",
+            row.dataset.serial || "",
+            contact?.displayName || "",
+            contact?.email || "",
+            contact?.country || "",
+            contact?.employment || "",
+            contact?.keyword || "",
             row.textContent || ""
         ].join(" ").toLowerCase();
         const match = hay.includes(query);
@@ -23393,7 +23410,7 @@ function bindContactQuickSearch(onQueryChange) {
     const input = $("#contactQuickSearch");
     const dropdown = $("#contactQuickSearchDropdown");
     if (!input || !dropdown) return;
-    input.addEventListener("input", () => {
+    const handleInput = () => {
         filterRenderedContactList();
         if (typeof onQueryChange === "function") onQueryChange();
         const query = input.value.trim();
@@ -23405,38 +23422,94 @@ function bindContactQuickSearch(onQueryChange) {
         const seq = ++contactQuickSearchSeq;
         contactQuickSearchTimer = window.setTimeout(async () => {
             try {
-                const results = await api(`/api/mail/unmatched-inbound/search-contacts?query=${encodeURIComponent(query)}`);
+                const looksLikeSerial = /^[A-Za-z][A-Za-z0-9_-]{1,31}$/.test(query);
+                const [results, serialRecord] = await Promise.all([
+                    api(`/api/mail/unmatched-inbound/search-contacts?query=${encodeURIComponent(query)}`).catch(() => []),
+                    looksLikeSerial
+                        ? api(`/api/experts/serial-numbers/lookup?serialCode=${encodeURIComponent(query.toUpperCase())}`).catch(() => null)
+                        : Promise.resolve(null)
+                ]);
                 if (seq !== contactQuickSearchSeq) return;
                 const items = Array.isArray(results) ? results.slice(0, 8) : [];
-                if (!items.length) {
+                let serialItem = null;
+                if (serialRecord && serialRecord.expertKey) {
+                    const keyLower = String(serialRecord.expertKey).toLowerCase();
+                    const existing = items.find((it) => String(it.orcidId || "").toLowerCase() === keyLower);
+                    if (existing) {
+                        existing._serialCode = serialRecord.serialCode;
+                    } else {
+                        const lookup = await api(`/api/mail/unmatched-inbound/search-contacts?query=${encodeURIComponent(serialRecord.expertKey)}`).catch(() => []);
+                        if (seq !== contactQuickSearchSeq) return;
+                        const matched = Array.isArray(lookup)
+                            ? lookup.find((it) => String(it.orcidId || "").toLowerCase() === keyLower) || lookup[0]
+                            : null;
+                        if (matched) {
+                            matched._serialCode = serialRecord.serialCode;
+                            serialItem = matched;
+                        } else {
+                            serialItem = {
+                                contactId: null,
+                                orcidId: serialRecord.expertKey,
+                                expertName: serialRecord.expertKey,
+                                expertEmail: "",
+                                _serialCode: serialRecord.serialCode
+                            };
+                        }
+                    }
+                }
+                const combined = serialItem ? [serialItem, ...items].slice(0, 8) : items;
+                if (!combined.length) {
                     dropdown.innerHTML = `<div class="contact-quick-search-empty">未在联系库中找到跨页匹配专家</div>`;
                     dropdown.hidden = false;
                     return;
                 }
-                dropdown.innerHTML = items.map((item) => `
-                    <button type="button" class="contact-quick-search-item" data-quick-contact-id="${escapeHtml(item.id)}">
-                        <strong>${escapeHtml(item.expertName || item.expertEmail || item.orcidId || "")}</strong>
+                dropdown.innerHTML = combined.map((item) => {
+                    const cid = item.contactId ?? item.id ?? "";
+                    const serialPrefix = item._serialCode ? `[${escapeHtml(item._serialCode)}] ` : "";
+                    return `
+                    <button type="button" class="contact-quick-search-item" data-quick-contact-id="${escapeHtml(cid)}" data-quick-orcid="${escapeHtml(item.orcidId || "")}">
+                        <strong>${serialPrefix}${escapeHtml(item.expertName || item.expertEmail || item.orcidId || "")}</strong>
                         <span>${escapeHtml(item.expertEmail || "")}${item.orcidId ? ` · ${escapeHtml(item.orcidId)}` : ""}</span>
                     </button>
-                `).join("");
+                `;
+                }).join("");
                 dropdown.hidden = false;
             } catch {
                 if (seq === contactQuickSearchSeq) closeContactQuickSearchDropdown();
             }
         }, 260);
-    });
+    };
+    input.addEventListener("input", handleInput);
+    input.addEventListener("search", handleInput);
     input.addEventListener("keydown", (event) => {
         if (event.key === "Escape") {
             closeContactQuickSearchDropdown();
+        } else if (event.key === "Enter") {
+            const firstDrop = !dropdown.hidden ? dropdown.querySelector(".contact-quick-search-item") : null;
+            if (firstDrop) {
+                event.preventDefault();
+                firstDrop.click();
+                return;
+            }
+            const firstVisible = $("#contactList")?.querySelector(".expert-list-item:not([hidden])");
+            if (firstVisible) {
+                event.preventDefault();
+                firstVisible.click();
+            }
         }
     });
     dropdown.addEventListener("click", (event) => {
         const btn = event.target.closest("[data-quick-contact-id]");
         if (!btn) return;
         const contactId = Number(btn.dataset.quickContactId);
+        const orcid = btn.dataset.quickOrcid || "";
         closeContactQuickSearchDropdown();
         if (contactId) {
             openContactInList(contactId).catch((err) => showStatus(err.message, "error"));
+        } else if (orcid) {
+            const row = $("#contactList")?.querySelector(`.expert-list-item[data-orcid="${CSS.escape ? CSS.escape(orcid) : orcid}"]`);
+            if (row) row.click();
+            else showExpertDetail({ orcidId: orcid, displayName: orcid, indexLevel: $("#expertIndexLevel")?.value || "APPLICATION" }, beginContactDetailPresentation());
         }
     });
     document.addEventListener("click", (event) => {

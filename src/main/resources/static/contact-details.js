@@ -135,10 +135,19 @@ function initContactDetailsLayout() {
  let serialBatchSeq=0;
  const serialCache=new Map();
 
+ function getVisiblePageCheckboxes(){
+  return [...document.querySelectorAll('#contactList .expert-list-item')]
+   .filter(row=>!row.hidden)
+   .map(row=>row.querySelector('.expert-select-cb:not(:disabled)'))
+   .filter(Boolean);
+ }
+
  function ensureExportBar(){
-  const listPanel=document.getElementById('contactsListPanel');
+  const toolbar=document.querySelector('#view-contacts .contacts-toolbar');
+  const clearBtn=document.getElementById('contactClearFiltersBtn');
+  const actionsGroup=toolbar?toolbar.querySelector('.toolbar-actions'):null;
   const countInfo=document.getElementById('contactCountInfo');
-  if(!listPanel||!countInfo)return null;
+  if(!toolbar&&!countInfo)return null;
   let bar=document.getElementById('fpExportBar');
   if(bar)return bar;
   bar=document.createElement('div');
@@ -155,11 +164,14 @@ function initContactDetailsLayout() {
    +'<button type="button" class="button small primary" id="fpExportExcelBtn">导出 Excel</button>'
    +'<button type="button" class="button small" id="fpExportCvBtn">导出脱敏简历</button>'
    +'</div>';
-  countInfo.after(bar);
+  if(clearBtn&&toolbar&&clearBtn.parentNode===toolbar)clearBtn.after(bar);
+  else if(actionsGroup&&toolbar&&typeof toolbar.insertBefore==='function')toolbar.insertBefore(bar,actionsGroup);
+  else if(toolbar)toolbar.appendChild(bar);
+  else countInfo.after(bar);
 
   document.getElementById('fpSelectPageCb').addEventListener('change',e=>{
    const checked=e.target.checked;
-   document.querySelectorAll('#contactList .expert-select-cb:not(:disabled)').forEach(cb=>{
+   getVisiblePageCheckboxes().forEach(cb=>{
     cb.checked=checked;
     const orcid=cb.dataset.orcid;
     if(!orcid)return;
@@ -187,7 +199,7 @@ function initContactDetailsLayout() {
  function syncExportSelectionUi(){
   const bar=ensureExportBar();
   if(!bar)return;
-  const pageCbs=[...document.querySelectorAll('#contactList .expert-select-cb:not(:disabled)')];
+  const pageCbs=getVisiblePageCheckboxes();
   pageCbs.forEach(cb=>{
    const orcid=cb.dataset.orcid;
    if(orcid)cb.checked=selectedExperts.has(orcid);
@@ -268,6 +280,8 @@ function initContactDetailsLayout() {
 
  function applyRowSerialBadge(row,serialCode){
   if(!row||!row.isConnected)return;
+  if(serialCode)row.dataset.serial=serialCode;
+  else if(row.dataset)delete row.dataset.serial;
   const title=row.querySelector('.expert-title');
   if(!title)return;
   let badge=title.querySelector('[data-list-serial]');
@@ -304,6 +318,10 @@ function initContactDetailsLayout() {
     else serialCache.delete(id);
     applyRowSerialBadge(row,code);
    });
+   if(typeof filterRenderedContactList==='function'&&(document.getElementById('contactQuickSearch')?.value||'').trim()){
+    filterRenderedContactList();
+    syncExportSelectionUi();
+   }
   }catch(_e){
    // 列表序号徽章读取失败不阻断列表展示
   }
@@ -421,10 +439,256 @@ function initContactDetailsLayout() {
   dialog.showModal();
  }
 
+ const COUNTRY_FALLBACK=[
+  {code:'CN',label:'中国',aliases:'china cn'},
+  {code:'US',label:'美国',aliases:'usa united states america us'},
+  {code:'GB',label:'英国',aliases:'uk united kingdom britain england gb'},
+  {code:'DE',label:'德国',aliases:'germany deutschland de'},
+  {code:'FR',label:'法国',aliases:'france fr'},
+  {code:'IT',label:'意大利',aliases:'italy italia it'},
+  {code:'ES',label:'西班牙',aliases:'spain espana es'},
+  {code:'NL',label:'荷兰',aliases:'netherlands holland nl'},
+  {code:'CH',label:'瑞士',aliases:'switzerland ch'},
+  {code:'SE',label:'瑞典',aliases:'sweden se'},
+  {code:'AT',label:'奥地利',aliases:'austria at'},
+  {code:'BE',label:'比利时',aliases:'belgium be'},
+  {code:'PT',label:'葡萄牙',aliases:'portugal pt'},
+  {code:'HU',label:'匈牙利',aliases:'hungary hu'},
+  {code:'RO',label:'罗马尼亚',aliases:'romania ro'},
+  {code:'RS',label:'塞尔维亚',aliases:'serbia rs'},
+  {code:'PL',label:'波兰',aliases:'poland pl'},
+  {code:'RU',label:'俄罗斯',aliases:'russia ru'},
+  {code:'CA',label:'加拿大',aliases:'canada ca'},
+  {code:'AU',label:'澳大利亚',aliases:'australia au'},
+  {code:'NZ',label:'新西兰',aliases:'new zealand nz'},
+  {code:'JP',label:'日本',aliases:'japan jp'},
+  {code:'KR',label:'韩国',aliases:'south korea korea kr'},
+  {code:'SG',label:'新加坡',aliases:'singapore sg'},
+  {code:'MY',label:'马来西亚',aliases:'malaysia my'},
+  {code:'ID',label:'印度尼西亚',aliases:'indonesia id'},
+  {code:'IN',label:'印度',aliases:'india in'},
+  {code:'PK',label:'巴基斯坦',aliases:'pakistan pk'},
+  {code:'IL',label:'以色列',aliases:'israel il'},
+  {code:'IR',label:'伊朗',aliases:'iran ir'},
+  {code:'SA',label:'沙特阿拉伯',aliases:'saudi arabia sa'},
+  {code:'AE',label:'阿联酋',aliases:'uae united arab emirates ae'},
+  {code:'YE',label:'也门',aliases:'yemen ye'},
+  {code:'TR',label:'土耳其',aliases:'turkey turkiye tr'},
+  {code:'BR',label:'巴西',aliases:'brazil brasil br'},
+  {code:'AR',label:'阿根廷',aliases:'argentina ar'},
+  {code:'CL',label:'智利',aliases:'chile cl'},
+  {code:'CO',label:'哥伦比亚',aliases:'colombia co'},
+  {code:'MX',label:'墨西哥',aliases:'mexico mx'},
+  {code:'EG',label:'埃及',aliases:'egypt eg'},
+  {code:'NG',label:'尼日利亚',aliases:'nigeria ng'},
+  {code:'ZA',label:'南非',aliases:'south africa za'},
+  {code:'TN',label:'突尼斯',aliases:'tunisia tn'},
+  {code:'MA',label:'摩洛哥',aliases:'morocco ma'},
+  {code:'HK',label:'中国香港',aliases:'hong kong hk'},
+  {code:'MO',label:'中国澳门',aliases:'macau macao mo'},
+  {code:'TW',label:'中国台湾',aliases:'taiwan tw'}
+ ];
+ const COUNTRY_ALIASES=new Map(COUNTRY_FALLBACK.map(c=>[c.code,c.aliases]));
+ const SOURCE_COUNTRY_EXTRAS=[
+  {code:'TR',label:'土耳其（伊斯坦布尔亚洲侧）',hint:'亚洲 A',aliases:'turkey turkiye asia anatolia 土耳其 亚洲 亚侧 tr'},
+  {code:'TR',label:'土耳其（伊斯坦布尔欧洲侧）',hint:'欧洲 E',aliases:'turkey turkiye europe 土耳其 欧洲 欧侧 tr'}
+ ];
+ let cachedCountryList=null;
+ let countryCatalogPromise=null;
+
+ function loadCountryCatalogOptions(){
+  if(cachedCountryList)return Promise.resolve(cachedCountryList);
+  if(!countryCatalogPromise){
+   countryCatalogPromise=(typeof api==='function'?api('/api/mail/contact-locations/countries'):Promise.reject())
+    .then(data=>{
+     const rows=Array.isArray(data?.countries)?data.countries:[];
+     if(!rows.length){cachedCountryList=COUNTRY_FALLBACK;return cachedCountryList;}
+     const seen=new Set();
+     const merged=[];
+     rows.forEach(c=>{
+      const label=String(c?.labelZh||'').trim();
+      const code=String(c?.code||'').trim().toUpperCase();
+      if(!label||seen.has(label))return;
+      seen.add(label);
+      const aliases=[code.toLowerCase(),COUNTRY_ALIASES.get(code)||''].filter(Boolean).join(' ');
+      merged.push({code,label,aliases});
+     });
+     COUNTRY_FALLBACK.forEach(fb=>{
+      if(!seen.has(fb.label)){seen.add(fb.label);merged.push(fb);}
+     });
+     cachedCountryList=merged;
+     return cachedCountryList;
+    })
+    .catch(()=>{
+     cachedCountryList=COUNTRY_FALLBACK;
+     return cachedCountryList;
+    });
+  }
+  return countryCatalogPromise;
+ }
+
+ function attachCountrySearchCombobox(input,dialog,fieldName){
+  if(!input||input.dataset?.fpCountryBound==='1')return;
+  if(input.dataset)input.dataset.fpCountryBound='1';
+  input.setAttribute('autocomplete','off');
+  if(!input.getAttribute('placeholder')){
+   input.setAttribute('placeholder',fieldName==='sourceCountry'?'搜索选择国家（可手动补充备注）':'搜索选择国籍（可手动输入）');
+  }
+  const wrap=document.createElement('div');
+  wrap.className='fp-country-combo';
+  const toggleBtn=document.createElement('button');
+  toggleBtn.type='button';
+  toggleBtn.className='fp-country-toggle';
+  toggleBtn.setAttribute('aria-label','展开国家列表');
+  toggleBtn.textContent='▾';
+  const dropdown=document.createElement('div');
+  dropdown.className='fp-country-dropdown';
+  dropdown.hidden=true;
+  if(input.parentNode&&typeof input.parentNode.insertBefore==='function'){
+   input.parentNode.insertBefore(wrap,input);
+   wrap.appendChild(input);
+   wrap.appendChild(toggleBtn);
+   wrap.appendChild(dropdown);
+  }else{
+   return;
+  }
+
+  let activeIdx=-1;
+  let currentMatches=[];
+
+  function positionDropdown(){
+   if(typeof input.getBoundingClientRect!=='function'||typeof window==='undefined')return;
+   const rect=input.getBoundingClientRect();
+   if(!rect||rect.width===0)return;
+   const vh=window.innerHeight||800;
+   const spaceBelow=vh-rect.bottom;
+   dropdown.style.position='fixed';
+   dropdown.style.left=`${Math.max(8,rect.left)}px`;
+   dropdown.style.width=`${Math.max(200,rect.width)}px`;
+   if(spaceBelow<220&&rect.top>spaceBelow){
+    dropdown.style.top='auto';
+    dropdown.style.bottom=`${Math.max(8,vh-rect.top+4)}px`;
+   }else{
+    dropdown.style.bottom='auto';
+    dropdown.style.top=`${rect.bottom+4}px`;
+   }
+  }
+
+  function closeDropdown(){
+   dropdown.hidden=true;
+   activeIdx=-1;
+  }
+
+  function selectOption(opt){
+   if(!opt)return;
+   input.value=opt.label;
+   input.dispatchEvent(new Event('input',{bubbles:true}));
+   closeDropdown();
+  }
+
+  function renderOptions(list,rawQuery){
+   const q=String(rawQuery||'').trim().toLowerCase();
+   const base=fieldName==='sourceCountry'?[...SOURCE_COUNTRY_EXTRAS,...list]:list;
+   const matches=q
+    ?base.filter(item=>{
+     const hay=`${item.label} ${item.code||''} ${item.aliases||''} ${item.hint||''}`.toLowerCase();
+     return hay.includes(q);
+    })
+    :base;
+   currentMatches=matches.slice(0,40);
+   activeIdx=currentMatches.length?0:-1;
+   if(!currentMatches.length){
+    dropdown.innerHTML='<div class="fp-country-empty">无预设匹配项，可直接保留当前输入并保存</div>';
+   }else{
+    dropdown.innerHTML=currentMatches.map((opt,idx)=>
+     `<button type="button" class="fp-country-option${idx===activeIdx?' active':''}" data-country-idx="${idx}">`
+     +`<span class="fp-country-name">${escapeHtml(opt.label)}</span>`
+     +`<span class="fp-country-code">${escapeHtml(opt.hint||opt.code||'')}</span>`
+     +'</button>'
+    ).join('');
+   }
+   positionDropdown();
+   dropdown.hidden=false;
+  }
+
+  function openAndFilter(showAll){
+   const q=showAll?'':input.value;
+   if(cachedCountryList){
+    renderOptions(cachedCountryList,q);
+   }else{
+    renderOptions(COUNTRY_FALLBACK,q);
+    loadCountryCatalogOptions().then(list=>{
+     if(!dropdown.hidden)renderOptions(list,showAll?'':input.value);
+    });
+   }
+  }
+
+  input.addEventListener('focus',()=>openAndFilter(false));
+  input.addEventListener('input',()=>openAndFilter(false));
+  input.addEventListener('keydown',e=>{
+   if(dropdown.hidden){
+    if(e.key==='ArrowDown'){e.preventDefault();openAndFilter(false);}
+    return;
+   }
+   if(e.key==='ArrowDown'){
+    e.preventDefault();
+    if(currentMatches.length){
+     activeIdx=(activeIdx+1)%currentMatches.length;
+     dropdown.querySelectorAll('.fp-country-option').forEach((el,i)=>el.classList.toggle('active',i===activeIdx));
+    }
+   }else if(e.key==='ArrowUp'){
+    e.preventDefault();
+    if(currentMatches.length){
+     activeIdx=(activeIdx-1+currentMatches.length)%currentMatches.length;
+     dropdown.querySelectorAll('.fp-country-option').forEach((el,i)=>el.classList.toggle('active',i===activeIdx));
+    }
+   }else if(e.key==='Enter'&&activeIdx>=0&&currentMatches[activeIdx]){
+    e.preventDefault();
+    e.stopPropagation();
+    selectOption(currentMatches[activeIdx]);
+   }else if(e.key==='Escape'){
+    e.preventDefault();
+    e.stopPropagation();
+    closeDropdown();
+   }
+  });
+  toggleBtn.addEventListener('click',e=>{
+   e.preventDefault();
+   e.stopPropagation();
+   if(!dropdown.hidden){closeDropdown();return;}
+   if(typeof input.focus==='function')input.focus();
+   openAndFilter(true);
+  });
+  dropdown.addEventListener('mousedown',e=>{
+   e.preventDefault();
+  });
+  dropdown.addEventListener('click',e=>{
+   const btn=e.target.closest('[data-country-idx]');
+   if(!btn)return;
+   const opt=currentMatches[Number(btn.dataset.countryIdx)];
+   selectOption(opt);
+  });
+  if(dialog){
+   dialog.addEventListener('click',e=>{
+    if(!dropdown.hidden&&!e.target.closest('.fp-country-combo'))closeDropdown();
+   });
+   dialog.addEventListener('close',closeDropdown);
+  }
+ }
+
+ function attachCountrySearchPickers(session){
+  const dialog=session?.host?.querySelector('.ec-editor[data-ec-editor="identity"]');
+  if(!dialog)return;
+  attachCountrySearchCombobox(dialog.querySelector('[name="sourceCountry"]'),dialog,'sourceCountry');
+  attachCountrySearchCombobox(dialog.querySelector('[name="nationality"]'),dialog,'nationality');
+ }
+
  const afterExportMountProfile=mountExpertManualProfile;
  mountExpertManualProfile=function(root,context){
   const session=afterExportMountProfile(root,context);
-  if(!session||session.delegated||!session.expertId)return session;
+  if(!session)return session;
+  attachCountrySearchPickers(session);
+  if(session.delegated||!session.expertId)return session;
   const profileSec=session.host?.querySelector('.fp-profile');
   if(profileSec&&!profileSec.querySelector('[data-role="fp-serial-bar"]')){
    const bar=document.createElement('div');
