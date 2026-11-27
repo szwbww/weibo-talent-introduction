@@ -147,14 +147,11 @@
 #view-contacts .contact-list-toggle.fp-layout-icon-btn{width:30px;min-width:30px;height:28px;min-height:28px;padding:0;display:inline-flex;align-items:center;justify-content:center}
 #view-contacts .fp-wide-summary,#view-contacts .fp-wide-zh-name,#view-contacts .fp-wide-email{display:none}
 @media(min-width:1025px){
-    .console-ui #view-contacts.active{overflow:hidden;transition:gap 260ms cubic-bezier(.22,1,.36,1)}
-    .console-ui #view-contacts.active:has(.contacts-layout.is-list-collapsed){gap:0}
-    #view-contacts .contacts-toolbar{max-height:140px;opacity:1;overflow:visible;transition:max-height 260ms cubic-bezier(.22,1,.36,1),padding 260ms cubic-bezier(.22,1,.36,1),margin 260ms cubic-bezier(.22,1,.36,1),opacity 180ms ease,border-width 200ms ease}
-    #view-contacts:has(.contacts-layout.is-list-collapsed) .contacts-toolbar{max-height:0!important;min-height:0!important;padding-top:0!important;padding-bottom:0!important;margin:0!important;border-width:0!important;opacity:0;overflow:hidden!important;pointer-events:none}
-    #view-contacts .contacts-layout{--fp-split-left:500px;--fp-slide-dur:300ms;--fp-slide-ease:cubic-bezier(.22,1,.36,1);display:flex!important;flex-direction:row;flex-wrap:nowrap;align-items:stretch;gap:0;overflow:hidden;min-height:0}
+    .console-ui #view-contacts.active{overflow:hidden}
+    #view-contacts .contacts-layout{--fp-split-left:500px;--fp-slide-dur:560ms;--fp-slide-ease:cubic-bezier(.22,1,.36,1);display:flex!important;flex-direction:row;flex-wrap:nowrap;align-items:stretch;gap:0;overflow:hidden;min-height:0}
     #view-contacts .contacts-layout>.contacts-list-panel,
     #view-contacts .contacts-layout>.layout-resizer,
-    #view-contacts .contacts-layout>.contact-detail-panel{transition:margin-left var(--fp-slide-dur) var(--fp-slide-ease),flex-basis var(--fp-slide-dur) var(--fp-slide-ease),width var(--fp-slide-dur) var(--fp-slide-ease),opacity 220ms ease;will-change:margin-left,flex-basis}
+    #view-contacts .contacts-layout>.contact-detail-panel{transition:margin-left var(--fp-slide-dur) var(--fp-slide-ease),flex-basis var(--fp-slide-dur) var(--fp-slide-ease),width var(--fp-slide-dur) var(--fp-slide-ease),opacity 380ms ease;will-change:margin-left,flex-basis}
     #view-contacts .contacts-layout.is-resizing>.contacts-list-panel,
     #view-contacts .contacts-layout.is-resizing>.layout-resizer,
     #view-contacts .contacts-layout.is-resizing>.contact-detail-panel,
@@ -170,7 +167,7 @@
     #view-contacts .contacts-layout:not(.is-detail-hidden):not(.is-list-collapsed)>.contacts-list-panel{flex:0 0 calc(0% + var(--fp-split-left,500px));width:calc(0% + var(--fp-split-left,500px));margin-left:0%;opacity:1;pointer-events:auto}
     #view-contacts .contacts-layout:not(.is-detail-hidden):not(.is-list-collapsed)>.layout-resizer{flex:0 0 12px;width:12px;opacity:1;pointer-events:auto}
     #view-contacts .contacts-layout:not(.is-detail-hidden):not(.is-list-collapsed)>.contact-detail-panel{flex:0 0 calc(100% - var(--fp-split-left,500px) - 12px);width:calc(100% - var(--fp-split-left,500px) - 12px);opacity:1;pointer-events:auto}
-    #view-contacts .contacts-layout:not(.is-detail-hidden):not(.is-list-collapsed) #contactDetail>.detail{animation:fp-detail-slide-in 200ms cubic-bezier(.22,1,.36,1)}
+    #view-contacts .contacts-layout:not(.is-detail-hidden):not(.is-list-collapsed) #contactDetail>.detail{animation:fp-detail-slide-in 360ms cubic-bezier(.22,1,.36,1)}
     #view-contacts .contacts-layout.is-detail-hidden .expert-content-wrapper{display:grid;grid-template-columns:minmax(280px,1fr) minmax(380px,1.4fr);gap:16px;align-items:start}
     #view-contacts .contacts-layout.is-detail-hidden .fp-row-left{min-width:0}
     #view-contacts .contacts-layout.is-detail-hidden .fp-wide-zh-name{display:inline;margin-left:6px;font-weight:500;font-size:12px;color:var(--text-secondary)}
@@ -181,7 +178,7 @@
     #view-contacts .contacts-layout.is-detail-hidden .fp-wide-cell-val{font-size:12px;color:var(--text-main);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
     #view-contacts .contacts-layout.is-detail-hidden .fp-wide-cell-val.is-missing{color:#b45309;font-weight:500}
 }
-@keyframes fp-detail-slide-in{from{opacity:.55;transform:translateX(14px)}to{opacity:1;transform:translateX(0)}}
+@keyframes fp-detail-slide-in{from{opacity:.5;transform:translateX(22px)}to{opacity:1;transform:translateX(0)}}
 @media(max-width:1024px){#view-contacts .contact-list-toggle{display:none}}
 
 /* Focused detail: balanced single-row topbar, inline serial pill, compact 3-col profile grid. */
@@ -256,15 +253,18 @@
 :root[data-console-theme=dark] #view-contacts :is(.fp-profile>.ec-nav,.fp-profile .metadata-card,[data-ec-group="matching"]>.ec-heading,[data-ec-group="matching"] .metadata-card,.cr-meetings>.ec-heading){border-bottom-color:#dfe4ec}
 :root[data-console-theme=dark] #view-contacts .is-list-collapsed [data-ec-group="matching"] .metadata-card:nth-child(-n+2) .metadata-card-value{background:#e5eaf2;color:#334155}
 /* Serial number badge/editor, top-bar batch export controls, and searchable country picker. */
-#view-contacts .contacts-toolbar{justify-content:flex-start;align-items:center;gap:6px 8px}
+#view-contacts .contacts-toolbar{justify-content:flex-start;align-items:center;gap:6px 8px;padding:8px 12px}
 #view-contacts .contacts-toolbar .toolbar-filters{order:99}
-#view-contacts .contacts-toolbar .toolbar-actions{margin-left:auto;flex-shrink:0}
-#view-contacts .contacts-toolbar .contact-quick-search-wrap{flex:0 1 230px;min-width:170px;max-width:250px}
-#view-contacts .fp-export-bar{display:inline-flex;flex-wrap:wrap;align-items:center;gap:6px;padding:0 0 0 8px;margin-left:2px;border:0;border-left:1px solid var(--line);background:transparent}
+#view-contacts .contacts-toolbar .toolbar-actions{margin-left:auto;flex-shrink:0;gap:6px}
+#view-contacts .contacts-toolbar .button{height:30px;min-height:30px;padding:0 10px;font-size:12px;white-space:nowrap}
+#view-contacts .contacts-toolbar .split-arrow{padding:0 7px}
+#view-contacts .contacts-toolbar .contact-quick-search-wrap{flex:0 1 195px;min-width:150px;max-width:220px}
+#view-contacts .contacts-toolbar .contact-quick-search{width:100%;min-width:0;height:30px;min-height:30px;padding:4px 10px;font-size:12px}
+#view-contacts .fp-export-bar{display:inline-flex;flex-wrap:wrap;align-items:center;gap:6px 8px;padding:0 0 0 10px;margin-left:2px;border:0;border-left:1px solid var(--line);background:transparent}
 #view-contacts .fp-export-select-group,#view-contacts .fp-export-action-group{display:inline-flex;flex-wrap:nowrap;align-items:center;gap:6px}
-#view-contacts .fp-export-check{display:inline-flex;align-items:center;gap:5px;font-size:12px;color:var(--text-main);cursor:pointer;user-select:none;white-space:nowrap;margin:0}
-#view-contacts .fp-export-check input{width:15px;height:15px;accent-color:var(--primary);cursor:pointer}
-#view-contacts .fp-export-bar .button{white-space:nowrap}
+#view-contacts .fp-export-check{display:inline-flex;flex-direction:row;align-items:center;gap:5px;font-size:12px;font-weight:500;color:var(--text-main);cursor:pointer;user-select:none;white-space:nowrap;margin:0;padding:0;text-transform:none;letter-spacing:0}
+#view-contacts .fp-export-check input[type="checkbox"]{width:15px;height:15px;min-width:15px;min-height:15px;padding:0;margin:0;flex:none;accent-color:var(--primary);cursor:pointer}
+#view-contacts .fp-export-bar .button{white-space:nowrap;height:30px;min-height:30px;padding:0 10px;font-size:12px}
 #view-contacts .fp-export-count{font-size:12px;color:var(--text-secondary);font-variant-numeric:tabular-nums;white-space:nowrap}
 @media(max-width:1180px){#view-contacts .fp-export-bar{border-left:0;padding-left:0;margin-left:0}}
 .fp-country-combo{position:relative;display:flex;align-items:center;width:100%}

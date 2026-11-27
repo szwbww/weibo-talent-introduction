@@ -668,6 +668,10 @@ describe("expert serial number, cross-page select-all & batch export UI", () => 
     it("hides unassigned serial pill on CANDIDATE experts, shows it on APPLICATION+INVITED, and supports horizontal push-slide & drag resizer", async () => {
         assert.ok(CONTACT_DETAILS_CSS.includes("margin-left:-100%"), "detail-only state must horizontally push list off-screen left");
         assert.ok(CONTACT_DETAILS_CSS.includes("--fp-split-left"), "split state must bind horizontal flex-basis to --fp-split-left");
+        assert.ok(CONTACT_DETAILS_CSS.includes("--fp-slide-dur:560ms"), "horizontal slide duration should be slowed to 560ms");
+        assert.ok(!CONTACT_DETAILS_CSS.includes(".contacts-layout.is-list-collapsed) .contacts-toolbar"), "top contacts toolbar must stay visible while sliding horizontally");
+        assert.ok(CONTACT_DETAILS_CSS.includes("#view-contacts .fp-export-check{display:inline-flex;flex-direction:row;"), "select-page checkbox label must stay horizontal");
+        assert.ok(CONTACT_DETAILS_CSS.includes('#view-contacts .fp-export-check input[type="checkbox"]{width:15px;height:15px;min-width:15px;min-height:15px'), "toolbar checkbox must override .toolbar input 120px/32px sizing");
         assert.ok(CONTACT_DETAILS_CSS.includes("#view-contacts .fp-profile>.ec-section>.ec-heading{display:none}"), "duplicate inner section header must be hidden");
         assert.ok(CONTACT_DETAILS_JS.includes("data-fp-nav-edit"), "unified profile nav must expose proxy edit button");
 

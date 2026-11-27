@@ -1047,7 +1047,7 @@ function initContactDetailsLayout() {
     if(headActions)headActions.hidden=true;
    }
   };
-  if(typeof setTimeout==='function')detailHideTimer=setTimeout(hideHead,320);
+  if(typeof setTimeout==='function')detailHideTimer=setTimeout(hideHead,580);
   else hideHead();
   syncContactsPaneIcon();
  }
