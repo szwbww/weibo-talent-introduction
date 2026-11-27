@@ -431,13 +431,16 @@ function initContactDetailsLayout() {
   refreshListSerialBadges();
  };
 
+ const SERIAL_EDIT_SVG='<svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>';
+
  function renderDetailSerialBar(session,serialCode){
-  const bar=session.host?.querySelector('[data-role="fp-serial-bar"]');
+  const hostRoot=session.root||session.host;
+  const bar=hostRoot?.querySelector('[data-role="fp-serial-bar"]')||session.host?.querySelector('[data-role="fp-serial-bar"]');
   if(!bar)return;
+  bar.classList.toggle('is-assigned',Boolean(serialCode));
   const label=bar.querySelector('[data-serial-label]');
   if(label){
-   label.textContent=serialCode?serialCode:'未分配';
-   label.className=serialCode?'fp-serial-badge':'fp-serial-empty';
+   label.textContent=serialCode?serialCode:'序号：未分配';
   }
  }
 
@@ -755,15 +758,35 @@ function initContactDetailsLayout() {
   if(!session)return session;
   attachCountrySearchPickers(session);
   if(session.delegated||!session.expertId)return session;
-  const profileSec=session.host?.querySelector('.fp-profile');
-  if(profileSec&&!profileSec.querySelector('[data-role="fp-serial-bar"]')){
-   const bar=document.createElement('div');
-   bar.className='fp-serial-bar';
-   bar.setAttribute('data-role','fp-serial-bar');
-   bar.innerHTML='<span class="fp-serial-label">专家序号</span><span data-serial-label class="fp-serial-empty">加载中…</span><button type="button" class="button small" data-serial-edit>编辑序号</button>';
-   const nav=profileSec.querySelector('.ec-nav');
-   if(nav)nav.after(bar); else profileSec.prepend(bar);
-   bar.querySelector('[data-serial-edit]').addEventListener('click',()=>openSerialEditDialog(session,session.serialCode||null));
+  const detailScope=root||session.host;
+  const headerInfo=detailScope?.querySelector('.expert-profile-header .expert-header-info');
+  const existingPill=detailScope?.querySelector('[data-role="fp-serial-bar"]');
+  if(!existingPill){
+   const pill=document.createElement('button');
+   pill.type='button';
+   pill.className='fp-serial-inline';
+   pill.setAttribute('data-role','fp-serial-bar');
+   pill.setAttribute('data-serial-edit','');
+   pill.title='点击编辑专家序号';
+   pill.innerHTML=`<span data-serial-label>序号：加载中…</span>${SERIAL_EDIT_SVG}`;
+   pill.addEventListener('click',()=>openSerialEditDialog(session,session.serialCode||null));
+   const h2=headerInfo?.querySelector('h2');
+   if(headerInfo&&h2){
+    let nameRow=headerInfo.querySelector('.fp-name-row');
+    if(!nameRow){
+     nameRow=document.createElement('div');
+     nameRow.className='fp-name-row';
+     h2.before(nameRow);
+     nameRow.appendChild(h2);
+    }
+    nameRow.appendChild(pill);
+   }else{
+    const profileSec=session.host?.querySelector('.fp-profile');
+    if(profileSec){
+     const nav=profileSec.querySelector('.ec-nav');
+     if(nav)nav.after(pill); else profileSec.prepend(pill);
+    }
+   }
    api('/api/experts/serial-numbers/batch-query',{
     method:'POST',
     body:JSON.stringify({expertIds:[session.expertId]})
@@ -976,6 +999,16 @@ function initContactDetailsLayout() {
    const btn=typeof rawBtn.cloneNode==='function'&&typeof rawBtn.replaceWith==='function'?rawBtn.cloneNode(false):rawBtn;
    if(btn!==rawBtn)rawBtn.replaceWith(btn);
    contactsPaneToggleBtn=btn;
+   if(!document.getElementById('fpDetailBackBtn')&&btn.parentNode&&typeof btn.parentNode.insertBefore==='function'){
+    const backBtn=document.createElement('button');
+    backBtn.type='button';
+    backBtn.id='fpDetailBackBtn';
+    backBtn.className='button small fp-detail-back-btn';
+    backBtn.textContent='‹ 返回列表';
+    backBtn.title='返回全宽专家列表';
+    backBtn.addEventListener('click',()=>enterContactsListOnlyMode());
+    btn.parentNode.insertBefore(backBtn,btn);
+   }
    btn.addEventListener('click',()=>{
     if(typeof window!=='undefined'&&window.innerWidth<=1024)return;
     const cur=getContactsLayoutEl();
