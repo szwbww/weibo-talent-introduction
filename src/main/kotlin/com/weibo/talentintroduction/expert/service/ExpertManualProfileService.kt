@@ -333,6 +333,7 @@ class ExpertManualProfileService(
 
         private val SELECT_SQL = """
             SELECT expert_key, talent_code, chinese_name, birth_date_text, document_number, source_country,
+                   nationality, keyword,
                    graduated_school, school_ranking, pre_china_organization, organization_ranking,
                    postdoc_organization, postdoc_period, professional_title, administrative_titles,
                    industry, technical_expertise, program_categories,
@@ -349,6 +350,8 @@ class ExpertManualProfileService(
                    birth_date_text=:birthDateText,
                    document_number=:documentNumber,
                    source_country=:sourceCountry,
+                   nationality=:nationality,
+                   keyword=:keyword,
                    version=version+1,
                    updated_by=:updatedBy,
                    updated_at=:updatedAt
@@ -396,6 +399,7 @@ class ExpertManualProfileService(
         private val INSERT_SQL = """
             INSERT INTO expert_manual_profile (
                 expert_key, talent_code, chinese_name, birth_date_text, document_number, source_country,
+                nationality, keyword,
                 graduated_school, school_ranking, pre_china_organization, organization_ranking,
                 postdoc_organization, postdoc_period, professional_title, administrative_titles,
                 industry, technical_expertise, program_categories,
@@ -403,6 +407,7 @@ class ExpertManualProfileService(
                 version, updated_by, updated_at
             ) VALUES (
                 :expertKey, :talentCode, :chineseName, :birthDateText, :documentNumber, :sourceCountry,
+                :nationality, :keyword,
                 :graduatedSchool, :schoolRanking, :preChinaOrganization, :organizationRanking,
                 :postdocOrganization, :postdocPeriod, :professionalTitle, :administrativeTitles,
                 :industry, :technicalExpertise, :programCategories,
@@ -420,7 +425,9 @@ class ExpertManualProfileService(
                     chineseName = rs.getString("chinese_name"),
                     birthDateText = rs.getString("birth_date_text"),
                     documentNumber = rs.getString("document_number"),
-                    sourceCountry = rs.getString("source_country")
+                    sourceCountry = rs.getString("source_country"),
+                    nationality = rs.getString("nationality"),
+                    keyword = rs.getString("keyword")
                 ),
                 education = ExpertManualProfileDto.Education(
                     graduatedSchool = rs.getString("graduated_school"),

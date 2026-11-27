@@ -77,7 +77,7 @@ class ExpertManualProfileControllerTest {
     private val fullDto = ExpertManualProfileDto(
         expertId = "0000-0001",
         version = 3,
-        identity = ExpertManualProfileDto.Identity("G0007", "测试译名", "1980", "TEST001234", "法国"),
+        identity = ExpertManualProfileDto.Identity("G0007", "测试译名", "1980", "TEST001234", "法国", "法国籍", "储能, 材料"),
         education = ExpertManualProfileDto.Education(
             "测试大学甲\n测试大学乙", "QS 100 / 学科前列", "测试历史单位", "世界500强",
             "测试博士后单位", "2018–2020", "副教授", "主任\n学会委员"
@@ -91,7 +91,7 @@ class ExpertManualProfileControllerTest {
     private val fullJson = """
         {"expertId":"0000-0001","version":3,
          "identity":{"talentCode":"G0007","chineseName":"测试译名","birthDateText":"1980",
-                     "documentNumber":"TEST001234","sourceCountry":"法国"},
+                     "documentNumber":"TEST001234","sourceCountry":"法国","nationality":"法国籍","keyword":"储能, 材料"},
          "education":{"graduatedSchool":"测试大学甲\n测试大学乙","schoolRanking":"QS 100 / 学科前列",
                       "preChinaOrganization":"测试历史单位","organizationRanking":"世界500强",
                       "postdocOrganization":"测试博士后单位","postdocPeriod":"2018–2020",
@@ -109,7 +109,7 @@ class ExpertManualProfileControllerTest {
     private fun identityBody(extra: String = ""): String =
         """{"expertId":"0000-0001","level":"RAW","group":"identity","expectedVersion":2,
             "values":{"talentCode":"G0007","chineseName":null,"birthDateText":null,
-                      "documentNumber":null,"sourceCountry":null}$extra}"""
+                      "documentNumber":null,"sourceCountry":null,"nationality":null,"keyword":null}$extra}"""
 
     private fun identityCommand(expectedVersion: Long = 2) = ExpertManualProfilePatch(
         expertId = "0000-0001",
@@ -117,7 +117,7 @@ class ExpertManualProfileControllerTest {
         group = ExpertManualProfileGroup.IDENTITY,
         expectedVersion = expectedVersion,
         values = mapOf("talentCode" to "G0007", "chineseName" to null, "birthDateText" to null,
-            "documentNumber" to null, "sourceCountry" to null)
+            "documentNumber" to null, "sourceCountry" to null, "nationality" to null, "keyword" to null)
     )
 
     @Test
@@ -142,7 +142,7 @@ class ExpertManualProfileControllerTest {
             ExpertManualProfileFields.ALL.map { it.apiName }.toSet(),
             actualByGroup.values.flatten().toSet()
         )
-        assertEquals(19, actualByGroup.values.flatten().size)
+        assertEquals(21, actualByGroup.values.flatten().size)
         assertEquals(
             setOf("expertId", "version", "identity", "education", "technology", "matching", "updatedBy", "updatedAt"),
             tree.fieldNames().asSequence().toSet()

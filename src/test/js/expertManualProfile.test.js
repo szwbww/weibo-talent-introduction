@@ -45,7 +45,7 @@ const HOST_SELECTOR = '[data-role="expert-manual-profile"]';
 // 01 字段契约（docs/plans/2026-10-11/contact-profile-01-storage.md §1 表格）。
 const GROUP_FIELDS = {
     matching: ["researchAbility", "companyMatchStatus", "matchedCompanies"],
-    identity: ["talentCode", "chineseName", "birthDateText", "documentNumber", "sourceCountry"],
+    identity: ["talentCode", "chineseName", "birthDateText", "documentNumber", "sourceCountry", "nationality", "keyword"],
     education: [
         "graduatedSchool", "schoolRanking", "preChinaOrganization", "organizationRanking",
         "postdocOrganization", "postdocPeriod", "professionalTitle", "administrativeTitles"
@@ -61,6 +61,7 @@ const GROUP_LABELS = {
 };
 const FIELD_LIMITS = {
     talentCode: 64, chineseName: 200, birthDateText: 10, documentNumber: 100, sourceCountry: 100,
+    nationality: 200, keyword: 1000,
     graduatedSchool: 2000, schoolRanking: 500, preChinaOrganization: 2000, organizationRanking: 500,
     postdocOrganization: 2000, postdocPeriod: 200, professionalTitle: 200, administrativeTitles: 4000,
     industry: 500, technicalExpertise: 4000, programCategories: 500,
@@ -74,7 +75,7 @@ const SELECT_OPTIONS = {
     researchAbility: { "": "未评估", VERY_STRONG: "很强", STRONG: "强", ABOVE_AVERAGE: "中上", AVERAGE: "中等", FAIR: "一般", LOW: "低" },
     companyMatchStatus: { NOT_MATCHED: "未匹配", MATCHING: "匹配中", MATCHED: "匹配上" }
 };
-const READONLY_FIELDS = ["expertName", "nationality", "keyword"];
+const READONLY_FIELDS = ["expertName"];
 const ALL_FIELDS = GROUP_ORDER.reduce((all, group) => all.concat(GROUP_FIELDS[group]), []);
 const CONTRACT_TAGS = new Set([
     "NAV", "SECTION", "DIV", "H3", "SPAN", "BUTTON", "DIALOG", "FORM", "HEADER", "FOOTER",
@@ -701,7 +702,8 @@ function profileDto(overrides = {}) {
         expertId: "0000-0000-1111-2222",
         version: 3,
         identity: {
-            talentCode: null, chineseName: null, birthDateText: null, documentNumber: null, sourceCountry: null
+            talentCode: null, chineseName: null, birthDateText: null, documentNumber: null, sourceCountry: null,
+            nationality: null, keyword: null
         },
         education: {
             graduatedSchool: null, schoolRanking: null, preChinaOrganization: null, organizationRanking: null,
@@ -1667,6 +1669,47 @@ describe("contact profile 02 — I-4 字段、凭证与输入边界", () => {
         assert.strictEqual(profileOf(harness).querySelectorAll("i").length, 0);
         assert.strictEqual(cellOf(harness, "talentCode").childNodes.length, 1, "the value must be a single text node");
         assertContractMarkup(profileOf(harness), "profile with hostile values");
+    });
+
+    it("人工国籍/关键词为空时回退 ES 原值，编辑保存后以人工值为准且空值清空回退", async () => {
+        const harness = createHarness();
+        let stored = profileDto();
+        harness.router.route("GET", "/api/experts/manual-profile", () => ({ status: 200, body: stored }));
+        harness.router.route("PATCH", "/api/experts/manual-profile", (record) => {
+            stored = mergeProfile(stored, JSON.parse(record.body));
+            return { status: 200, body: stored };
+        });
+        const session = harness.mount({
+            expertId: "0000-0000-1111-2222",
+            name: "Dr. Raw",
+            nationality: "加拿大",
+            keyword: "AI, Energy",
+            generation: 1
+        });
+        await session.ready;
+
+        assert.strictEqual(cellOf(harness, "nationality").textContent, "加拿大");
+        assert.strictEqual(cellOf(harness, "keyword").textContent, "AI, Energy");
+
+        const editor = openEditor(session, "identity");
+        assert.strictEqual(editor.dialog.querySelector('[name="nationality"]').value, "加拿大");
+        assert.strictEqual(editor.dialog.querySelector('[name="keyword"]').value, "AI, Energy");
+        setField(editor, "nationality", "新加坡");
+        setField(editor, "keyword", "材料, 半导体");
+        submitEditor(editor);
+        await flush();
+
+        assert.strictEqual(lastPatchPayload(harness).values.nationality, "新加坡");
+        assert.strictEqual(lastPatchPayload(harness).values.keyword, "材料, 半导体");
+        assert.strictEqual(cellOf(harness, "nationality").textContent, "新加坡");
+        assert.strictEqual(cellOf(harness, "keyword").textContent, "材料, 半导体");
+
+        const editor2 = openEditor(session, "identity");
+        setField(editor2, "nationality", "");
+        submitEditor(editor2);
+        await flush();
+        assert.strictEqual(lastPatchPayload(harness).values.nationality, null);
+        assert.strictEqual(cellOf(harness, "nationality").textContent, "加拿大", "清空人工值后回退 ES 国籍");
     });
 
     it("只读字段不参与 PATCH；country 不顶替缺失的 nationality；空值显示未填写/未评估/未匹配", async () => {

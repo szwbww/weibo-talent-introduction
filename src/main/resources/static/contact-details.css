@@ -187,3 +187,24 @@
     #view-contacts .is-list-collapsed .cr-meet-side{border-left:0;border-top:1px solid var(--line);padding:12px 0 0}
     #view-contacts .is-list-collapsed .cr-meetings .button{white-space:nowrap}
 }
+/* Serial number badge/editor and batch export controls (opaque modal surface). */
+#view-contacts .fp-export-bar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;padding:8px 12px;border-bottom:1px solid var(--line);background:#f8fafc}
+#view-contacts .fp-export-select-group,#view-contacts .fp-export-action-group{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
+#view-contacts .fp-export-check{display:inline-flex;align-items:center;gap:5px;font-size:12px;color:var(--text-main);cursor:pointer;user-select:none}
+#view-contacts .fp-export-check input{width:15px;height:15px;accent-color:var(--primary);cursor:pointer}
+#view-contacts .fp-export-count{font-size:12px;color:var(--text-secondary);font-variant-numeric:tabular-nums}
+.fp-serial-badge{display:inline-flex;align-items:center;padding:1px 7px;margin-right:6px;border-radius:999px;background:rgba(37,72,194,.1);color:var(--primary);font-size:11px;font-weight:700;letter-spacing:.3px;font-variant-numeric:tabular-nums;vertical-align:middle}
+.fp-serial-empty{font-size:12px;color:var(--text-muted)}
+#view-contacts .fp-serial-bar{display:flex;align-items:center;gap:10px;padding:8px 10px;margin:4px 0 6px;border:1px solid var(--line);border-radius:var(--radius-sm);background:#f8fafc}
+#view-contacts .fp-serial-label{font-size:12px;font-weight:600;color:var(--text-secondary)}
+#view-contacts .fp-serial-bar [data-serial-edit]{margin-left:auto}
+.fp-serial-dialog,.fp-export-dialog{background:#fff;border:1px solid var(--panel-border);border-radius:12px;color:var(--text-main);max-width:560px;width:min(560px,92vw);padding:0}
+.fp-serial-dialog::backdrop,.fp-export-dialog::backdrop{background:rgba(15,23,42,.45)}
+.fp-serial-dialog .em-upload-body label{display:flex;flex-direction:column;gap:6px;font-size:12px;color:var(--text-secondary)}
+.fp-serial-dialog input{background:#fff}
+.fp-dialog-hint{margin:8px 0 0;font-size:12px;color:var(--text-muted)}
+.fp-export-missing-list{display:flex;flex-direction:column;gap:8px;max-height:320px;overflow:auto}
+.fp-export-missing-row{display:flex;align-items:center;gap:10px;padding:8px 10px;border:1px solid var(--line);border-radius:var(--radius-sm);background:#f8fafc}
+.fp-export-missing-main{display:flex;flex-direction:column;gap:2px;min-width:130px}
+.fp-export-missing-main small{color:var(--text-muted);font-size:11px}
+.fp-export-missing-reason{flex:1;font-size:12px;color:#b45309}

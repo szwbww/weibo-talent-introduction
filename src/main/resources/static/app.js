@@ -9812,7 +9812,7 @@ function renderContactListItems() {
         return `
         <div class="list-item expert-list-item ${needsAttentionClass} ${state.selectedExpertOrcid === contact.orcidId ? "active" : ""}" data-action="select-expert" data-orcid="${escapeHtml(contact.orcidId)}" data-contact-id="${contact.contactId || ""}" ${hoverInfo ? `title="${escapeHtml(hoverInfo)}"` : ""}>
             <label class="expert-checkbox" onclick="event.stopPropagation()">
-                <input type="checkbox" class="expert-select-cb" data-contact-id="${contact.contactId || ""}" ${!contact.contactId ? 'disabled' : ''}>
+                <input type="checkbox" class="expert-select-cb" data-orcid="${escapeHtml(contact.orcidId || "")}" data-contact-id="${contact.contactId || ""}" ${!contact.orcidId ? 'disabled' : ''}>
             </label>
             <div class="expert-content-wrapper">
                 <div class="expert-row-main">
@@ -11838,12 +11838,10 @@ const EXPERT_MANUAL_PROFILE_RETRY_TEXT = "重试";
 
 // 只读复用字段（I-4）：姓名/国籍/关键词沿用现有专家响应，绝不进入 PATCH 白名单。
 const EXPERT_MANUAL_PROFILE_READONLY_FIELDS = [
-    { name: "expertName", label: "姓名" },
-    { name: "nationality", label: "国籍" },
-    { name: "keyword", label: "关键词" }
+    { name: "expertName", label: "姓名" }
 ];
 
-// 19 项人工资料：组顺序即 S-1 nav 顺序，字段顺序即展示顺序；maxLength 与枚举来自 01 字段契约。
+// 21 项人工资料：组顺序即 S-1 nav 顺序，字段顺序即展示顺序；maxLength 与枚举来自 01 字段契约。
 const EXPERT_MANUAL_PROFILE_GROUPS = [
     {
         key: "matching",
@@ -11898,7 +11896,9 @@ const EXPERT_MANUAL_PROFILE_GROUPS = [
             { name: "chineseName", label: "中文译名", maxLength: 200 },
             { name: "birthDateText", label: "出生日期 / 年份", maxLength: 10, placeholder: "YYYY 或 YYYY-MM-DD" },
             { name: "documentNumber", label: "护照 / 证件号", maxLength: 100 },
-            { name: "sourceCountry", label: "来源国家", maxLength: 100 }
+            { name: "sourceCountry", label: "来源国家", maxLength: 100 },
+            { name: "nationality", label: "国籍", maxLength: 200 },
+            { name: "keyword", label: "关键词", maxLength: 1000 }
         ]
     },
     {
@@ -12244,6 +12244,9 @@ function expertManualProfileRenderValues(session) {
                 text = entry
                     ? expertManualProfileFieldDisplay(entry, session.profile)
                     : EXPERT_MANUAL_PROFILE_UNKNOWN_TEXT;
+                if ((name === "nationality" || name === "keyword") && text === EXPERT_MANUAL_PROFILE_EMPTY_TEXT) {
+                    text = expertManualProfileReadonlyValue(session, name);
+                }
             }
         }
         cell.textContent = text;
@@ -12350,7 +12353,10 @@ function expertManualProfileFillEditor(session, editor) {
             control.value = expertManualProfileCompanyList(raw).join("\n");
             return;
         }
-        const text = raw == null ? "" : String(raw).trim();
+        const fallbackFact = raw == null && (field.name === "nationality" || field.name === "keyword") && session.facts
+            ? String(session.facts[field.name] == null ? "" : session.facts[field.name]).trim()
+            : "";
+        const text = raw == null ? fallbackFact : String(raw).trim();
         if (field.control === "select") {
             const known = (field.options || []).some((option) => option.value === text);
             control.value = known ? text : (field.emptyOption ? "" : (field.defaultValue || ""));

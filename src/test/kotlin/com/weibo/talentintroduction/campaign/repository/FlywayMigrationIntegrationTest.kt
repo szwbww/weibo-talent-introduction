@@ -200,11 +200,11 @@ class FlywayMigrationIntegrationTest {
     }
 
     @Test
-    fun `fresh empty database reaches V179 and creates the reprocess tables without seeded rows`() {
+    fun `fresh empty database reaches V180 and creates serial tables without seeded expert serial rows`() {
         val flyway = flyway()
         flyway.clean()
         val result = flyway.migrate()
-        assertEquals("179", result.targetSchemaVersion)
+        assertEquals("180", result.targetSchemaVersion)
         connection().use { c ->
             assertTrue(c.tableExists("discovery_registration_conflict"))
             assertTrue(c.tableExists("expert_material_file"))
@@ -212,6 +212,12 @@ class FlywayMigrationIntegrationTest {
             assertTrue(c.tableExists("delayed_manual_reply"))
             assertTrue(c.tableExists("discovery_paper_reprocess_run"))
             assertTrue(c.tableExists("discovery_paper_reprocess_item"))
+            assertTrue(c.tableExists("expert_serial_sequence"))
+            assertTrue(c.tableExists("expert_serial_number"))
+            assertTrue(c.columnExists("expert_manual_profile", "nationality"))
+            assertTrue(c.columnExists("expert_manual_profile", "keyword"))
+            assertEquals(6L, c.queryLong("SELECT COUNT(*) FROM expert_serial_sequence WHERE next_seq=2000"))
+            assertEquals(0L, c.queryLong("SELECT COUNT(*) FROM expert_serial_number"))
             assertTrue(c.columnExists("inbound_mail_processing", "pending_owner_username"))
             assertTrue(c.indexExists("inbound_mail_processing", "idx_inbound_pending_owner"))
             assertTrue(c.indexExists("discovery_paper_archive_record", "idx_paper_protected"))
@@ -228,6 +234,37 @@ class FlywayMigrationIntegrationTest {
             assertEquals(0L, c.queryLong("SELECT COUNT(*) FROM discovery_paper_reprocess_run"))
             assertEquals(0L, c.queryLong("SELECT COUNT(*) FROM discovery_paper_reprocess_item"))
             assertEquals("admin", c.queryString("SELECT COLUMN_DEFAULT FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='inbound_mail_processing' AND column_name='pending_owner_username'"))
+        }
+    }
+
+    @Test
+    fun `V180 conditionally backfills matching historical 44 experts and advances continent sequences`() {
+        migrateToV23AndSeedBase()
+        assertEquals("179", flyway(MigrationVersion.fromVersion("179")).migrate().targetSchemaVersion)
+        connection().use { c ->
+            assertFalse(c.tableExists("expert_serial_number"))
+            assertFalse(c.tableExists("expert_serial_sequence"))
+            assertFalse(c.columnExists("expert_manual_profile", "nationality"))
+            c.execute(
+                "INSERT INTO expert_contact (campaign_id, orcid_id, expert_email, current_status, current_index_level, operator_status) " +
+                    "VALUES (1, '0000-0003-2829-3645', 'a2000@example.com', 'MEETING_INVITATION_SENT', 'APPLICATION', 'INVITED')"
+            )
+            c.execute(
+                "INSERT INTO expert_contact (campaign_id, orcid_id, expert_email, current_status, current_index_level, operator_status) " +
+                    "VALUES (1, 'EMAIL-a9d259221440f1d9a20', 'o2000@example.com', 'MEETING_INVITATION_SENT', 'APPLICATION', 'INVITED')"
+            )
+        }
+        val result = flyway().migrate()
+        assertEquals("180", result.targetSchemaVersion)
+        assertEquals(1, result.migrationsExecuted)
+        connection().use { c ->
+            assertEquals("A2000", c.queryString("SELECT serial_code FROM expert_serial_number WHERE expert_key='0000-0003-2829-3645'"))
+            assertEquals("O2000", c.queryString("SELECT serial_code FROM expert_serial_number WHERE expert_key='EMAIL-a9d259221440f1d9a20'"))
+            assertEquals(2L, c.queryLong("SELECT COUNT(*) FROM expert_serial_number"))
+            assertEquals(2001L, c.queryLong("SELECT next_seq FROM expert_serial_sequence WHERE continent_prefix='A'"))
+            assertEquals(2001L, c.queryLong("SELECT next_seq FROM expert_serial_sequence WHERE continent_prefix='O'"))
+            assertEquals(2000L, c.queryLong("SELECT next_seq FROM expert_serial_sequence WHERE continent_prefix='E'"))
+            assertTrue(c.indexExists("expert_serial_number", "uk_expert_serial_code"))
         }
     }
 
@@ -488,14 +525,14 @@ class FlywayMigrationIntegrationTest {
         flyway().migrate()
         connection().use { c ->
             assertTrue(c.tableExists("expert_manual_profile"))
-            // 迁移本身不写业务数据；19 项全部是真实独立列，且与白名单逐列一致。
+            // 迁移本身不写业务数据；21 项全部是真实独立列，且与白名单逐列一致。
             assertEquals(0L, c.queryLong("SELECT COUNT(*) FROM expert_manual_profile"))
-            assertEquals(19, ExpertManualProfileFields.ALL.size)
+            assertEquals(21, ExpertManualProfileFields.ALL.size)
             ExpertManualProfileFields.ALL.forEach { field ->
                 assertTrue(c.columnExists("expert_manual_profile", field.column), "缺少列 ${field.column}")
             }
             assertEquals(
-                23L,
+                25L,
                 c.queryLong(
                     "SELECT COUNT(*) FROM information_schema.columns " +
                         "WHERE table_schema=DATABASE() AND table_name='expert_manual_profile'"
@@ -522,7 +559,8 @@ class FlywayMigrationIntegrationTest {
             }
             mapOf(
                 "talent_code" to 64L, "chinese_name" to 200L, "birth_date_text" to 10L, "document_number" to 100L,
-                "source_country" to 100L, "school_ranking" to 500L, "organization_ranking" to 500L,
+                "source_country" to 100L, "nationality" to 200L, "keyword" to 1000L,
+                "school_ranking" to 500L, "organization_ranking" to 500L,
                 "postdoc_period" to 200L, "professional_title" to 200L, "industry" to 500L,
                 "program_categories" to 500L, "research_ability" to 16L
             ).forEach { (column, limit) ->
@@ -602,7 +640,8 @@ class FlywayMigrationIntegrationTest {
                 "0000-0001", ExpertIndexLevel.RAW, ExpertManualProfileGroup.IDENTITY, 0,
                 mapOf(
                     "talentCode" to "G0007", "chineseName" to "测试译名", "birthDateText" to "1980",
-                    "documentNumber" to "00001234", "sourceCountry" to "法国"
+                    "documentNumber" to "00001234", "sourceCountry" to "法国",
+                    "nationality" to "法国籍", "keyword" to "新能源"
                 )
             ),
             "admin"
@@ -691,7 +730,8 @@ class FlywayMigrationIntegrationTest {
                 "0000-0001", ExpertIndexLevel.RAW, ExpertManualProfileGroup.IDENTITY, beforeMultiCampaign.version,
                 mapOf(
                     "talentCode" to "MULTI", "chineseName" to null, "birthDateText" to null,
-                    "documentNumber" to null, "sourceCountry" to null
+                    "documentNumber" to null, "sourceCountry" to null,
+                    "nationality" to null, "keyword" to null
                 )
             ),
             "admin"
@@ -711,7 +751,8 @@ class FlywayMigrationIntegrationTest {
                     "0000-0001", ExpertIndexLevel.RAW, ExpertManualProfileGroup.IDENTITY, beforeRollback.version,
                     mapOf(
                         "talentCode" to "ROLLBACK", "chineseName" to null, "birthDateText" to null,
-                        "documentNumber" to null, "sourceCountry" to null
+                        "documentNumber" to null, "sourceCountry" to null,
+                        "nationality" to null, "keyword" to null
                     )
                 ),
                 "admin"
@@ -736,7 +777,8 @@ class FlywayMigrationIntegrationTest {
         val tx = TransactionTemplate(DataSourceTransactionManager(dataSource))
         fun identityValues(talentCode: String) = mapOf(
             "talentCode" to talentCode, "chineseName" to null, "birthDateText" to null,
-            "documentNumber" to null, "sourceCountry" to null
+            "documentNumber" to null, "sourceCountry" to null,
+            "nationality" to null, "keyword" to null
         )
 
         val pool = Executors.newFixedThreadPool(2)

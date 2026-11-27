@@ -32,7 +32,9 @@ enum class ExpertManualProfileGroup(val wire: String, val fields: List<ExpertMan
             ExpertManualProfileFields.CHINESE_NAME,
             ExpertManualProfileFields.BIRTH_DATE_TEXT,
             ExpertManualProfileFields.DOCUMENT_NUMBER,
-            ExpertManualProfileFields.SOURCE_COUNTRY
+            ExpertManualProfileFields.SOURCE_COUNTRY,
+            ExpertManualProfileFields.NATIONALITY,
+            ExpertManualProfileFields.KEYWORD
         )
     ),
     EDUCATION(
@@ -95,6 +97,8 @@ object ExpertManualProfileFields {
     val BIRTH_DATE_TEXT = ExpertManualProfileField("birthDateText", "birth_date_text", 10, multiline = false)
     val DOCUMENT_NUMBER = ExpertManualProfileField("documentNumber", "document_number", 100, multiline = false)
     val SOURCE_COUNTRY = ExpertManualProfileField("sourceCountry", "source_country", 100, multiline = false)
+    val NATIONALITY = ExpertManualProfileField("nationality", "nationality", 200, multiline = false)
+    val KEYWORD = ExpertManualProfileField("keyword", "keyword", 1000, multiline = false)
     val GRADUATED_SCHOOL = ExpertManualProfileField("graduatedSchool", "graduated_school", 2000, multiline = true)
     val SCHOOL_RANKING = ExpertManualProfileField("schoolRanking", "school_ranking", 500, multiline = false)
     val PRE_CHINA_ORGANIZATION =
@@ -118,6 +122,7 @@ object ExpertManualProfileFields {
 
     val ALL: List<ExpertManualProfileField> = listOf(
         TALENT_CODE, CHINESE_NAME, BIRTH_DATE_TEXT, DOCUMENT_NUMBER, SOURCE_COUNTRY,
+        NATIONALITY, KEYWORD,
         GRADUATED_SCHOOL, SCHOOL_RANKING, PRE_CHINA_ORGANIZATION, ORGANIZATION_RANKING,
         POSTDOC_ORGANIZATION, POSTDOC_PERIOD, PROFESSIONAL_TITLE, ADMINISTRATIVE_TITLES,
         INDUSTRY, TECHNICAL_EXPERTISE, PROGRAM_CATEGORIES,
@@ -174,7 +179,9 @@ data class ExpertManualProfileDto(
         val chineseName: String?,
         val birthDateText: String?,
         val documentNumber: String?,
-        val sourceCountry: String?
+        val sourceCountry: String?,
+        val nationality: String? = null,
+        val keyword: String? = null
     )
 
     data class Education(
@@ -210,7 +217,9 @@ data class ExpertManualProfileDto(
                 chineseName = null,
                 birthDateText = null,
                 documentNumber = null,
-                sourceCountry = null
+                sourceCountry = null,
+                nationality = null,
+                keyword = null
             ),
             education = Education(
                 graduatedSchool = null,

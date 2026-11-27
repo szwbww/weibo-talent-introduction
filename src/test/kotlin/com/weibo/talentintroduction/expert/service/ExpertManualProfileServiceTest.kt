@@ -203,7 +203,8 @@ class ExpertManualProfileServiceTest {
         val samples = mapOf<ExpertManualProfileGroup, Map<String, Any?>>(
             ExpertManualProfileGroup.IDENTITY to mapOf(
                 "talentCode" to "0007", "chineseName" to "测试译名", "birthDateText" to "1980",
-                "documentNumber" to "00001234", "sourceCountry" to "法国"
+                "documentNumber" to "00001234", "sourceCountry" to "法国",
+                "nationality" to "法国籍", "keyword" to "储能"
             ),
             ExpertManualProfileGroup.EDUCATION to mapOf(
                 "graduatedSchool" to "学校甲", "schoolRanking" to "QS 100", "preChinaOrganization" to "历史单位",
@@ -253,12 +254,12 @@ class ExpertManualProfileServiceTest {
             assertNull(insertCall())
             assertEquals(listOf("update", "query"), Mockito.mockingDetails(jdbc).invocations.map { it.method.name })
         }
-        // 四组 SET 逐字覆盖 19 列，一列不多一列不少。
+        // 四组 SET 逐字覆盖 21 列，一列不多一列不少。
         val covered = ExpertManualProfileFields.ALL.filter { field ->
             requested.values.any { it.contains(field.column) }
         }
         assertEquals(ExpertManualProfileFields.ALL.size, covered.size)
-        assertEquals(19, covered.size)
+        assertEquals(21, covered.size)
     }
 
     @Test
@@ -278,6 +279,7 @@ class ExpertManualProfileServiceTest {
         assertEquals(
             listOf(
                 "expert_key", "talent_code", "chinese_name", "birth_date_text", "document_number", "source_country",
+                "nationality", "keyword",
                 "graduated_school", "school_ranking", "pre_china_organization", "organization_ranking",
                 "postdoc_organization", "postdoc_period", "professional_title", "administrative_titles",
                 "industry", "technical_expertise", "program_categories",
@@ -365,6 +367,8 @@ class ExpertManualProfileServiceTest {
             "birthDateText" to (ExpertManualProfileGroup.IDENTITY to "1980"),
             "documentNumber" to (ExpertManualProfileGroup.IDENTITY to "00001234"),
             "sourceCountry" to (ExpertManualProfileGroup.IDENTITY to "法国"),
+            "nationality" to (ExpertManualProfileGroup.IDENTITY to "法国籍"),
+            "keyword" to (ExpertManualProfileGroup.IDENTITY to "储能"),
             "graduatedSchool" to (ExpertManualProfileGroup.EDUCATION to "学校甲\n学校乙"),
             "schoolRanking" to (ExpertManualProfileGroup.EDUCATION to "QS 100"),
             "preChinaOrganization" to (ExpertManualProfileGroup.EDUCATION to "历史单位"),
@@ -422,7 +426,7 @@ class ExpertManualProfileServiceTest {
                 it == ExpertManualProfileFields.COMPANY_MATCH_STATUS ||
                 it == ExpertManualProfileFields.MATCHED_COMPANIES
         }
-        assertEquals(15, textFields.size)
+        assertEquals(17, textFields.size)
         textFields.forEach { field ->
             val group = groupOf(field)
             val atLimit = "中".repeat(field.maxCodePoints)
@@ -741,7 +745,8 @@ class ExpertManualProfileServiceTest {
         val dto = service.patch(
             ExpertManualProfilePatch(" email-ABC@x.com ", ExpertIndexLevel.RAW, ExpertManualProfileGroup.IDENTITY, 3,
                 mapOf("talentCode" to null, "chineseName" to null, "birthDateText" to null,
-                    "documentNumber" to null, "sourceCountry" to null)),
+                    "documentNumber" to null, "sourceCountry" to null,
+                    "nationality" to null, "keyword" to null)),
             "admin"
         )
         assertEquals("EMAIL-abc@x.com", dto.expertId)
