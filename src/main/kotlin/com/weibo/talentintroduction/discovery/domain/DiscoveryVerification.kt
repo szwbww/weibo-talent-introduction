@@ -213,3 +213,25 @@ data class VerificationStep(
         }
     }
 }
+
+/** Bound author resolution obtained deterministically from a canonical arXiv DOI via OpenAlex. */
+data class ResolvedWorkAuthor(
+    val identityHash: String,
+    val factFingerprint: String,
+    val arxivDoi: String,
+    val orcid: String,
+    val openAlexAuthorId: String? = null,
+    val institution: String? = null,
+    val country: String? = null,
+    val responseSha256: String,
+    val fetchedAt: Instant,
+    val schemaVersion: Int = 1
+) {
+    init {
+        require(schemaVersion == 1)
+        verificationHash(identityHash); verificationHash(factFingerprint)
+        verificationHash(responseSha256)
+        require(arxivDoi.matches(Regex("10\\.48550/arXiv\\.[0-9]{4}\\.[0-9]{4,5}")))
+        require(orcid.matches(Regex("[0-9]{4}-[0-9]{4}-[0-9]{4}-[0-9]{3}[0-9X]")))
+    }
+}

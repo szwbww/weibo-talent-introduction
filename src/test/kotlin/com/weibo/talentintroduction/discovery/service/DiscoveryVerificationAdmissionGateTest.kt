@@ -287,4 +287,55 @@ class DiscoveryVerificationAdmissionGateTest {
         val invalidStage = stage.copy(evidenceJson = "{}")
         assertFalse(f.policy.evaluate(f.docId, f.profile, VerificationAdmissionContext(f.docId, f.profile, listOf(invalidStage))).eligible)
     }
+
+    @Test fun `gate admits arXiv profile backed by ResolvedWorkAuthor and rejects tampered DOI or fingerprint`() {
+        val f = AdmissionGateFixture()
+        val arxivProfile = f.profile.copy(
+            orcidId = "EMAIL-ada-2611",
+            dataSource = "ARXIV",
+            externalIds = """{"doi":"arXiv:2611.09522v1"}""",
+            identityVerification = com.weibo.talentintroduction.expert.domain.DiscoveryIdentity.verified(
+                f.profile.email!!, f.profile.givenNames, f.profile.familyNames, "SOURCE_SHA256:" + "a".repeat(64), null, null
+            )
+        )
+        val snapshot = DiscoveryVerificationAdmissionGate.snapshot(f.docId, arxivProfile, f.config)
+        val resolvedOrcid = "0000-0002-1825-0097"
+        val resolved = ResolvedWorkAuthor(
+            identityHash = snapshot.identityHash,
+            factFingerprint = snapshot.factFingerprint,
+            arxivDoi = "10.48550/arXiv.2611.09522",
+            orcid = resolvedOrcid,
+            openAlexAuthorId = "https://openalex.org/A5001",
+            institution = "Example University",
+            country = "GB",
+            responseSha256 = "f".repeat(64),
+            fetchedAt = ruleClock.instant()
+        )
+        val facts = listOf(ruleJob("Professor")).map {
+            it.copy(
+                identityHash = snapshot.identityHash,
+                factFingerprint = snapshot.factFingerprint,
+                sourceUrl = "https://pub.orcid.org/v3.0/$resolvedOrcid/employments"
+            )
+        }
+        val decision = f.rules.evaluate(snapshot, facts, ruleVersion = 4, resolvedAuthor = resolved)
+        assertEquals(VerificationOutcome.DIRECT_CLEAR, decision.outcome)
+        val item = f.item(arxivProfile, facts = emptyList()).copy(
+            outcome = decision.outcome,
+            qualification = decision.qualification,
+            route = decision.route,
+            evidenceJson = f.mapper.writeValueAsString(VerificationAdmissionEvidence(facts, ruleVersion = 4, resolvedAuthor = resolved)),
+            reasonsJson = f.mapper.writeValueAsString(decision.reasonCodes)
+        )
+        f.load(item)
+        assertTrue(f.policy.evaluate(f.docId, arxivProfile).eligible)
+
+        val tamperedDoi = resolved.copy(arxivDoi = "10.48550/arXiv.9999.00001")
+        f.load(item.copy(evidenceJson = f.mapper.writeValueAsString(VerificationAdmissionEvidence(facts, ruleVersion = 4, resolvedAuthor = tamperedDoi))))
+        assertFalse(f.policy.evaluate(f.docId, arxivProfile).eligible)
+
+        val tamperedFp = resolved.copy(factFingerprint = "e".repeat(64))
+        f.load(item.copy(evidenceJson = f.mapper.writeValueAsString(VerificationAdmissionEvidence(facts, ruleVersion = 4, resolvedAuthor = tamperedFp))))
+        assertFalse(f.policy.evaluate(f.docId, arxivProfile).eligible)
+    }
 }

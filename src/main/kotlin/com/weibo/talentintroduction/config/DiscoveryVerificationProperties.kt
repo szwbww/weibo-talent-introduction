@@ -32,7 +32,11 @@ class DiscoveryVerificationProperties(
     val httpConnectTimeout: Duration = Duration.ofSeconds(3),
     val httpReadTimeout: Duration = Duration.ofSeconds(15),
     /** Maximum simultaneous verification leases on this process. */
-    val concurrency: Int = 4
+    val concurrency: Int = 4,
+    /** Process-wide minimum delay between ORCID requests (ms); 0 disables sleeping in tests. */
+    val orcidMinIntervalMs: Long = 0L,
+    /** Hard ceiling on HTTP 429 RATE_LIMIT attempts per item so non-progressing items still terminate. */
+    val orcidMaxRateLimitAttempts: Int = 50
 ) {
     init {
         require(requestsPerMinute in 1..100000 && requestsPerDay in 1..10000000)
@@ -42,6 +46,8 @@ class DiscoveryVerificationProperties(
         require(httpConnectTimeout > Duration.ZERO && httpConnectTimeout <= Duration.ofMinutes(1))
         require(httpReadTimeout > Duration.ZERO && httpReadTimeout <= Duration.ofMinutes(5))
         require(concurrency in 1..8)
+        require(orcidMinIntervalMs in 0..60_000L)
+        require(orcidMaxRateLimitAttempts in 1..500)
         require(URI(orcidPublicBaseUrl).let { it.scheme == "https" && it.host != null && it.userInfo == null })
     }
     override fun toString(): String = "DiscoveryVerificationProperties(enabled=$enabled, workerEnabled=$workerEnabled, mode=$mode)"

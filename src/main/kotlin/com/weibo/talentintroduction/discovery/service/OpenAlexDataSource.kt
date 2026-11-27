@@ -42,6 +42,7 @@ class OpenAlexDataSource(
 ) : AcademicDataSource {
 
     private val log = LoggerFactory.getLogger(OpenAlexDataSource::class.java)
+    private val hashMapper = com.fasterxml.jackson.module.kotlin.jacksonObjectMapper()
 
     override val sourceName = "OPENALEX"
     override val emailExtractionMethod = "FULLTEXT_XML"
@@ -324,10 +325,15 @@ class OpenAlexDataSource(
      * `RequestKind.DISCOVERY` + `Operation.SINGLETON`，A10 起 `/works/{id}` 单实体为 0 credit）。
      * API 返回的 `doi` 与请求不一致时抛错（绝不做模糊后备）；查无此篇返回 null。
      */
-    fun fetchWorkByDoi(doi: String): PaperMetadata? {
+    fun fetchWorkByDoi(doi: String): PaperMetadata? = fetchWorkByDoiWithHash(doi)?.paper
+
+    /**
+     * 精确单篇读取 `/works/doi:{doi}` 并附带规范化响应体 SHA-256，供可重放核验绑定来源哈希。
+     */
+    fun fetchWorkByDoiWithHash(doi: String): OpenAlexWorkLookup? {
         val query = doi.trim().removePrefix("https://doi.org/").removePrefix("http://doi.org/").trim()
         if (query.isEmpty()) return null
-        return fetchSingletonWork("doi:$query") { it.doi?.equals(query, ignoreCase = true) == true }
+        return fetchSingletonWorkWithHash("doi:$query") { it.doi?.equals(query, ignoreCase = true) == true }
     }
 
     /**
@@ -343,7 +349,10 @@ class OpenAlexDataSource(
      * I-1：单实体读取的公共收口 —— 声明 `Operation.SINGLETON`，校验返回的来源 ID 与请求一致。
      * 404/空体视为「查无此篇」（null）；返回了别的来源 ID 抛错（调用方据此报 SOURCE_IDENTITY_CONFLICT）。
      */
-    private fun fetchSingletonWork(locator: String, matches: (PaperMetadata) -> Boolean): PaperMetadata? {
+    private fun fetchSingletonWork(locator: String, matches: (PaperMetadata) -> Boolean): PaperMetadata? =
+        fetchSingletonWorkWithHash(locator, matches)?.paper
+
+    private fun fetchSingletonWorkWithHash(locator: String, matches: (PaperMetadata) -> Boolean): OpenAlexWorkLookup? {
         val url = "${properties.baseUrl}/works/$locator" + mailtoSuffix()
         val response = try {
             if (properties.requestDelayMs > 0) Thread.sleep(properties.requestDelayMs)
@@ -359,7 +368,10 @@ class OpenAlexDataSource(
         }
         val parsed = parseWork(response) ?: return null
         check(matches(parsed)) { "OpenAlex work read for $locator returned a different source id" }
-        return parsed
+        val responseSha256 = com.weibo.talentintroduction.expert.domain.DiscoveryIdentity.hash(
+            hashMapper.writeValueAsString(response)
+        )
+        return OpenAlexWorkLookup(parsed, responseSha256)
     }
 
     /**
@@ -912,6 +924,8 @@ internal const val FULLTEXT_PER_PAPER_DEADLINE_MS = 90_000L
 
 /** c10（I-1）：单篇论文最多尝试的全文**地址（URL）**数 —— 第三个失败后不再访问第四个。 */
 internal const val MAX_FULLTEXT_ADDRESSES = 3
+
+data class OpenAlexWorkLookup(val paper: PaperMetadata, val responseSha256: String)
 
 data class AuthorEnrichment(
     val hIndex: Int?,

@@ -32,7 +32,11 @@ data class VerificationWorkerEvidence(
     val diagnostics: WorkerDiagnostics? = null,
     val executionContext: VerificationExecutionContext? = null,
     @get:com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
-    val apolloAccessFailure: String? = null
+    val apolloAccessFailure: String? = null,
+    @get:com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    val resolvedAuthor: ResolvedWorkAuthor? = null,
+    @get:com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    val arxivLookupAttempted: Boolean? = null
 ) { init { require(schemaVersion == 1) } }
 
 /** One additive payload member. Missing context deliberately retains historical clock semantics. */
@@ -60,7 +64,8 @@ class DiscoveryVerificationWorker(
     private val papers: PaperVerificationEvidenceService? = null,
     private val academic: DiscoveryRecheckAcademicEvidenceService? = null,
     private val retainedIdentity: RetainedPaperIdentityService? = null,
-    private val countryRefresh: DiscoveryCountryRefreshService? = null
+    private val countryRefresh: DiscoveryCountryRefreshService? = null,
+    private val arxivOpenAlexResolver: ArxivOpenAlexResolver? = null
 ) {
     private val mapper = jacksonObjectMapper().findAndRegisterModules().disable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
     private val running = AtomicBoolean()
@@ -69,6 +74,8 @@ class DiscoveryVerificationWorker(
     private val authBlocked = AtomicBoolean()
     private val searchInaccessible = AtomicBoolean()
     private val detailInaccessible = AtomicBoolean()
+    private val orcidCooldownUntil = java.util.concurrent.atomic.AtomicReference<Instant>(Instant.EPOCH)
+    private val orcidNextSlotNanos = java.util.concurrent.atomic.AtomicLong(System.nanoTime())
     private val heartbeat = Executors.newScheduledThreadPool(properties.concurrency) { runnable ->
         Thread(runnable, "discovery-verification-lease").apply { isDaemon = true }
     }
@@ -131,6 +138,40 @@ class DiscoveryVerificationWorker(
     private class BudgetDeferred(val reason: VerificationBudgetReason, val retryAt: Instant? = null) : IllegalStateException()
     private enum class ContextIssue { NONE, PARSER_DRIFT, INVALID_PROTOCOL }
 
+    private fun awaitOrDeferOrcidPacing(ensureDispatchAllowed: () -> Unit) {
+        val now = clock.instant()
+        val cooldown = orcidCooldownUntil.get()
+        if (now < cooldown) throw BudgetDeferred(VerificationBudgetReason.MINUTE_LIMIT, cooldown)
+        val intervalMs = properties.orcidMinIntervalMs
+        if (intervalMs > 0L) {
+            val intervalNanos = intervalMs * 1_000_000L
+            var waitNanos = 0L
+            while (true) {
+                val prev = orcidNextSlotNanos.get()
+                val nowNanos = System.nanoTime()
+                val next = maxOf(prev + intervalNanos, nowNanos)
+                val delta = next - nowNanos
+                if (delta > 2_000_000_000L) {
+                    throw BudgetDeferred(
+                        VerificationBudgetReason.MINUTE_LIMIT,
+                        now.plusMillis((delta + 999_999L) / 1_000_000L)
+                    )
+                }
+                if (orcidNextSlotNanos.compareAndSet(prev, next)) {
+                    waitNanos = delta
+                    break
+                }
+            }
+            if (waitNanos > 0L) {
+                Thread.sleep(waitNanos / 1_000_000L, (waitNanos % 1_000_000L).toInt())
+                ensureDispatchAllowed()
+                val afterSleepNow = clock.instant()
+                val afterCooldown = orcidCooldownUntil.get()
+                if (afterSleepNow < afterCooldown) throw BudgetDeferred(VerificationBudgetReason.MINUTE_LIMIT, afterCooldown)
+            }
+        }
+    }
+
     internal fun scheduleLeaseRenewal(lease: VerificationItem, lost: AtomicBoolean,
         initialDelayMillis: Long = 30_000): ScheduledFuture<*> {
         val token = requireNotNull(lease.leaseToken)
@@ -179,7 +220,7 @@ class DiscoveryVerificationWorker(
             if (saved.version != DiscoveryInstitutionNormalizer.VERSION) return ContextIssue.INVALID_PROTOCOL
             val expected = runCatching {
                 DiscoveryInstitutionNormalizer.build(snapshot.profile.institution,
-                    rules.identityEmployments(snapshot, payload.evidence), payload.search?.candidates)
+                    rules.identityEmployments(snapshot, payload.evidence, snapshot.boundOrcid ?: payload.resolvedAuthor?.orcid), payload.search?.candidates)
             }.getOrElse { return ContextIssue.INVALID_PROTOCOL }
             // Structure and input identity are protocol, not parser output: a mismatch is corruption.
             if (saved.inputs.map { it.source to it.sourceRef } != expected.inputs.map { it.source to it.sourceRef })
@@ -205,16 +246,19 @@ class DiscoveryVerificationWorker(
                     // An unrecognized or corrupted saved protocol is an interface error, not a no-match.
                     ContextIssue.INVALID_PROTOCOL -> throw IllegalArgumentException("Invalid institution normalization context")
                     ContextIssue.PARSER_DRIFT -> return rules.evaluate(snapshot, payload.evidence, payload.search,
-                        ruleVersion = payload.ruleVersion, evaluatedAt = payload.executionContext?.evaluationAt).copy(
+                        ruleVersion = payload.ruleVersion, evaluatedAt = payload.executionContext?.evaluationAt,
+                        resolvedAuthor = payload.resolvedAuthor).copy(
                         qualification = VerificationQualification.UNKNOWN, outcome = VerificationOutcome.PENDING,
                         route = VerificationRoute.NONE, reasonCodes = listOf("EVIDENCE_CONFLICT"), matchedPersonId = null)
                     ContextIssue.NONE -> return rules.evaluate(snapshot, payload.evidence, payload.search,
                         institutionNormalization = normalization, ruleVersion = payload.ruleVersion,
-                        evaluatedAt = payload.executionContext?.evaluationAt, apolloAccessFailure = payload.apolloAccessFailure)
+                        evaluatedAt = payload.executionContext?.evaluationAt, apolloAccessFailure = payload.apolloAccessFailure,
+                        resolvedAuthor = payload.resolvedAuthor)
                 }
             }
             return rules.evaluate(snapshot, payload.evidence, payload.search, ruleVersion = payload.ruleVersion,
-                evaluatedAt = payload.executionContext?.evaluationAt, apolloAccessFailure = payload.apolloAccessFailure)
+                evaluatedAt = payload.executionContext?.evaluationAt, apolloAccessFailure = payload.apolloAccessFailure,
+                resolvedAuthor = payload.resolvedAuthor)
         }
         val parentOwned = repository.isPaperReprocessOwned(lease.ownerExecutionId)
         fun ensureOwned() {
@@ -233,13 +277,17 @@ class DiscoveryVerificationWorker(
         fun reserve(provider: VerificationProvider, kind: VerificationQueryKind, page: Int, request: String): RequestPermit {
             ensureDispatchAllowed()
             if (!properties.workerEnabled) throw BudgetDeferred(VerificationBudgetReason.LOCK_BUSY)
+            if (provider == VerificationProvider.ORCID) {
+                awaitOrDeferOrcidPacing(::ensureDispatchAllowed)
+            }
             val requestKey = "${lease.id}-${UUID.randomUUID()}"
             val requestNode = mapper.readTree(request) as com.fasterxml.jackson.databind.node.ObjectNode
             requestNode.set<com.fasterxml.jackson.databind.JsonNode>("_dispatch", mapper.valueToTree(mapOf(
                 "generation" to lease.generation, "ownerHash" to DiscoveryVerificationRepository.replayHash(token))))
             val reservation = repository.reserveAttemptWithBudget(lease.id, token, lease.generation,
                 VerificationAttemptRequest(requestKey, provider, kind, page, requestNumber + 1, requestNode.toString()),
-                properties.requestsPerMinute, properties.requestsPerDay, properties.maxRequestsPerItem, clock.instant())
+                properties.requestsPerMinute, properties.requestsPerDay, properties.maxRequestsPerItem, clock.instant(),
+                properties.orcidMaxRateLimitAttempts)
             val id = reservation.attemptId ?: throw BudgetDeferred(requireNotNull(reservation.deferred), reservation.retryAt)
             requestNumber++
             requestKeys[id] = requestKey
@@ -455,7 +503,8 @@ class DiscoveryVerificationWorker(
                     val block = cached.apolloAccessFailure ?: baselineId?.takeIf { cached.progress.stage == "APOLLO_SEARCH" }
                         ?.let { legacyApolloAccessFailure(it, lease) }
                     payload = payload.copy(evidence = cached.evidence, search = cached.search, orcidCompleted = cached.orcidCompleted,
-                        institutionNormalization = cached.institutionNormalization, apolloAccessFailure = block)
+                        institutionNormalization = cached.institutionNormalization, apolloAccessFailure = block,
+                        resolvedAuthor = cached.resolvedAuthor, arxivLookupAttempted = cached.arxivLookupAttempted)
                 }
             }
             if (payload.executionContext == null && lease.evidenceJson == null) {
@@ -575,11 +624,32 @@ class DiscoveryVerificationWorker(
                         return
                     }
                 }
-                payload = payload.copy(evidence = parser.rebuild(snapshot, payload.orcidCompleted.mapNotNull { it.document }, payload.evidence))
+                if (recheck?.spec?.evidenceMode != RecheckEvidenceMode.REUSE && snapshot.boundOrcid == null &&
+                    payload.resolvedAuthor == null && payload.arxivLookupAttempted != true && arxivOpenAlexResolver != null) {
+                    ensureDispatchAllowed()
+                    when (val resolution = arxivOpenAlexResolver.resolveForVerification(snapshot)) {
+                        is ArxivOpenAlexResolver.ArxivResolutionOutcome.Retryable -> {
+                            endStep(4, VerificationStepState.INSUFFICIENT, mapOf("retryAt" to resolution.retryAt), listOf(resolution.reason))
+                            repository.reschedule(lease.id, token, lease.generation, maxOf(clock.instant(), resolution.retryAt),
+                                lease.transientAttempts, json(), mapper.writeValueAsString(listOf(resolution.reason)), clock.instant())
+                            return
+                        }
+                        is ArxivOpenAlexResolver.ArxivResolutionOutcome.Resolved -> {
+                            payload = payload.copy(resolvedAuthor = resolution.author, arxivLookupAttempted = true)
+                            save()
+                        }
+                        is ArxivOpenAlexResolver.ArxivResolutionOutcome.NotResolved -> {
+                            payload = payload.copy(arxivLookupAttempted = true)
+                        }
+                    }
+                }
+                val effectiveOrcid = snapshot.boundOrcid ?: payload.resolvedAuthor?.orcid
+                payload = payload.copy(evidence = parser.rebuild(snapshot, payload.orcidCompleted.mapNotNull { it.document }, payload.evidence, effectiveOrcid))
                 fun directStep(decision: VerificationDecision) {
                     endStep(4, if (payload.evidence.isEmpty()) VerificationStepState.INSUFFICIENT else VerificationStepState.SUCCESS,
                         mapOf("evidenceCount" to payload.evidence.size, "academicRef" to "executionContext.academic",
-                            "cacheReasons" to payload.executionContext?.cacheReasons.orEmpty()),
+                            "cacheReasons" to payload.executionContext?.cacheReasons.orEmpty()) +
+                            (payload.resolvedAuthor?.let { mapOf("resolvedOrcid" to it.orcid) } ?: emptyMap()),
                         payload.executionContext?.academic?.reasonCodes.orEmpty())
                     startStep(5)
                     endStep(5, if (decision.outcome == VerificationOutcome.DIRECT_CLEAR) VerificationStepState.SUCCESS else VerificationStepState.INSUFFICIENT,
@@ -615,25 +685,27 @@ class DiscoveryVerificationWorker(
                 val existing = evaluate(snapshot)
                 if (existing.outcome == VerificationOutcome.DIRECT_CLEAR) { directStep(existing); finish(existing); return }
                 val read = orcid.read(snapshot, payload.orcidCompleted, { endpoint, permit, document, result ->
+                    if (result is VerificationHttpResult.RateLimited) {
+                        orcidCooldownUntil.accumulateAndGet(result.retryAt) { a, b -> if (a >= b) a else b }
+                    }
                     if (result is VerificationHttpResult.Success || result is VerificationHttpResult.PermanentFailure && result.code == "EVIDENCE_MISSING") {
                         val completion = OrcidEndpointCompletion(endpoint, document)
                         val saved = payload.orcidCompleted + completion
                         payload = payload.copy(orcidCompleted = saved,
-                            evidence = parser.rebuild(snapshot, saved.mapNotNull { it.document }, payload.evidence))
+                            evidence = parser.rebuild(snapshot, saved.mapNotNull { it.document }, payload.evidence, effectiveOrcid))
                         completed(permit, result, completion)
                     } else completed(permit, result)
-                }, beforeDispatch = { ensureDispatchAllowed() }) { path ->
+                }, beforeDispatch = { ensureDispatchAllowed() }, orcidOverride = effectiveOrcid) { path ->
                     reserve(VerificationProvider.ORCID, VerificationQueryKind.ORCID, 1, mapper.writeValueAsString(mapOf("path" to path)))
                 }
                 val readFailure = read.failure
                 if (readFailure != null) { retry(readFailure); return }
                 payload = payload.copy(evidence = parser.rebuild(snapshot,
-                    (payload.orcidCompleted.mapNotNull { it.document } + read.documents).distinct(), payload.evidence))
+                    (payload.orcidCompleted.mapNotNull { it.document } + read.documents).distinct(), payload.evidence, effectiveOrcid))
                 val local = evaluate(snapshot)
                 directStep(local)
-                if (!read.complete && snapshot.boundOrcid != null) {
-                    val reasons = listOf("EVIDENCE_INCOMPLETE") +
-                        if (requestNumber >= properties.maxRequestsPerItem) listOf("ITEM_REQUEST_LIMIT") else emptyList()
+                if (!read.complete && effectiveOrcid != null) {
+                    val reasons = (listOf("EVIDENCE_INCOMPLETE") + read.reasonCodes).distinct()
                     finish(local.copy(outcome = VerificationOutcome.PENDING,
                         route = VerificationRoute.NONE, reasonCodes = reasons)); return
                 }
@@ -645,7 +717,7 @@ class DiscoveryVerificationWorker(
                 // Only the first Apollo entry creates the derived context, and it is persisted before any HTTP.
                 val normalization = if (entered == null && payload.search == null && payload.institutionNormalization == null)
                     DiscoveryInstitutionNormalizer.build(snapshot.profile.institution,
-                        rules.identityEmployments(snapshot, payload.evidence), emptyList())
+                        rules.identityEmployments(snapshot, payload.evidence, effectiveOrcid), emptyList())
                 else payload.institutionNormalization
                 payload = payload.copy(progress = VerificationProgress(stage = "APOLLO_SEARCH"),
                     search = ApolloSearchEvidence(matchingVersion = matchingVersion,
@@ -839,7 +911,8 @@ class DiscoveryVerificationWorker(
                 }
                 finish(evaluate(snapshot))
             } else if (payload.progress.stage == "DECIDE") {
-                payload = payload.copy(evidence = parser.rebuild(snapshot, payload.orcidCompleted.mapNotNull { it.document }, payload.evidence))
+                payload = payload.copy(evidence = parser.rebuild(snapshot, payload.orcidCompleted.mapNotNull { it.document },
+                    payload.evidence, snapshot.boundOrcid ?: payload.resolvedAuthor?.orcid))
                 finish(evaluate(snapshot))
             }
         } catch (rejected: java.util.ConcurrentModificationException) {

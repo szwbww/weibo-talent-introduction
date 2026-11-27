@@ -355,6 +355,50 @@ class ArxivDataSourceTest {
         assertEquals("NO_DOI", result.failureReason)
     }
 
+    @Test
+    fun `extractAuthorEmails enriches authors via ArxivOpenAlexResolver before PDF extraction`() {
+        val openAlex = Mockito.mock(OpenAlexDataSource::class.java)
+        val oaAuthor = com.weibo.talentintroduction.discovery.domain.PaperAuthor(
+            givenNames = "Ada",
+            familyNames = "Lee",
+            orcidId = "0000-0002-1825-0097",
+            affiliation = null,
+            openAlexAuthorId = "https://openalex.org/A5001",
+            institutionName = "Example University",
+            institutionCountry = "GB",
+            institutionType = "education",
+            institutionSource = com.weibo.talentintroduction.discovery.domain.INSTITUTION_SOURCE_OPENALEX
+        )
+        Mockito.`when`(openAlex.fetchWorkByDoi("10.48550/arXiv.2401.00001")).thenReturn(
+            PaperMetadata(null, null, "10.48550/arXiv.2401.00001", "Test", 2024, null, listOf(oaAuthor), "OPENALEX")
+        )
+        val factory = org.springframework.beans.factory.support.DefaultListableBeanFactory()
+        factory.registerSingleton("openAlexDataSource", openAlex)
+        val resolver = ArxivOpenAlexResolver(
+            factory.getBeanProvider(OpenAlexDataSource::class.java),
+            DiscoveryVerificationRules()
+        )
+        val ds = ArxivDataSource(RestTemplate(), ArxivProperties(enabled = true), pdfExtractor, resolver)
+        val capturedAuthors = mutableListOf<List<com.weibo.talentintroduction.discovery.domain.PaperAuthor>>()
+        Mockito.doAnswer { invocation ->
+            @Suppress("UNCHECKED_CAST")
+            capturedAuthors += invocation.getArgument<List<com.weibo.talentintroduction.discovery.domain.PaperAuthor>>(1)
+            EmailExtractionOutcome(emptyList(), "PDF_PARSE", "NO_EMAIL_IN_TEXT")
+        }.`when`(pdfExtractor).extract(
+            Mockito.anyString(), Mockito.anyList(), Mockito.anyString(), Mockito.any(), Mockito.any()
+        )
+
+        val paper = PaperMetadata(
+            null, null, "arXiv:2401.00001v1", "Test", 2024, null,
+            listOf(com.weibo.talentintroduction.discovery.domain.PaperAuthor("Ada", "Lee", null, null)), "ARXIV"
+        )
+        val result = ds.extractAuthorEmails(paper)
+        assertEquals("NO_EMAIL_IN_TEXT", result.failureReason)
+        assertEquals(1, capturedAuthors.size)
+        assertEquals("0000-0002-1825-0097", capturedAuthors.single().single().orcidId)
+        assertEquals("Example University", capturedAuthors.single().single().institutionName)
+    }
+
     private companion object {
         const val OK_FEED = """<?xml version="1.0" encoding="UTF-8"?>
 <feed xmlns="http://www.w3.org/2005/Atom">

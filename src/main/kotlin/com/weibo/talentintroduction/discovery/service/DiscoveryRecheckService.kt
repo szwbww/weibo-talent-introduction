@@ -30,7 +30,14 @@ import java.util.concurrent.RejectedExecutionException
 
 // This wire contract is deliberately separate from the side-effectful manual-review prepare request.
 enum class RecheckScope { IDS, ALL_MATCHING, ALL_PENDING }
-data class RecheckFilter(val q: String? = null, val issue: String? = null, val decision: String? = null, @get:com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) val emailRouting: String? = null)
+data class RecheckFilter(
+    val q: String? = null,
+    val issue: String? = null,
+    val decision: String? = null,
+    @get:com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) val emailRouting: String? = null,
+    @get:com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) val sourceName: String? = null,
+    @get:com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) val verificationReason: String? = null
+)
 data class RecheckPrepareRequest(val requestKey: String, val scope: RecheckScope = RecheckScope.IDS,
     val docIds: List<String> = emptyList(), val filter: RecheckFilter = RecheckFilter(),
     val mode: VerificationMode = VerificationMode.AUDIT, val evidenceMode: RecheckEvidenceMode = RecheckEvidenceMode.REUSE)
@@ -159,6 +166,13 @@ class DiscoveryRecheckService(
             require(request.filter == RecheckFilter()) { "IDS does not accept a filter" }
         } else require(request.docIds.isEmpty()) { "ALL_MATCHING does not accept docIds" }
         com.weibo.talentintroduction.expert.domain.EmailRouting.normalizeFilter(request.filter.emailRouting)
+        val sourceName = normalizeSourceName(request.filter.sourceName)
+        require(sourceName == null || sourceName.matches(Regex("[A-Z0-9_]{1,32}"))) { "Invalid sourceName" }
+        val verificationReason = normalizeVerificationReason(request.filter.verificationReason)
+        require(verificationReason == null || verificationReason.matches(Regex("[A-Z0-9_]{1,64}"))) { "Invalid verificationReason" }
+        if (request.scope != RecheckScope.ALL_PENDING) {
+            require(sourceName == null && verificationReason == null) { "sourceName and verificationReason require ALL_PENDING scope" }
+        }
         require(request.filter.q == null || request.filter.q.length <= 100)
         require(request.filter.issue == null || request.filter.issue.matches(Regex("[A-Z_0-9]{1,100}")))
         require(request.filter.decision == null || request.filter.decision in setOf("ALL", "UNINITIALIZED", "AUTO_PASSED",
@@ -167,13 +181,24 @@ class DiscoveryRecheckService(
             "docIds" to request.docIds.distinct().sorted(), "filter" to RecheckFilter(
                 request.filter.q?.trim()?.takeIf { it.isNotEmpty() }, request.filter.issue?.takeUnless { it == "ALL" },
                 request.filter.decision?.takeUnless { it == "ALL" },
-                com.weibo.talentintroduction.expert.domain.EmailRouting.normalizeFilter(request.filter.emailRouting)), "mode" to request.mode, "evidenceMode" to request.evidenceMode))
+                com.weibo.talentintroduction.expert.domain.EmailRouting.normalizeFilter(request.filter.emailRouting),
+                sourceName, verificationReason), "mode" to request.mode, "evidenceMode" to request.evidenceMode))
     }
+
+    private fun normalizeSourceName(raw: String?): String? =
+        raw?.trim()?.uppercase()?.takeIf { it.isNotEmpty() && it != "ALL" }
+
+    private fun normalizeVerificationReason(raw: String?): String? =
+        raw?.trim()?.uppercase()?.takeIf { it.isNotEmpty() && it != "ALL" }
 
     private fun normalizedRequest(request: RecheckPrepareRequest): RecheckPrepareRequest =
         if (request.scope == RecheckScope.ALL_PENDING) {
             require(request.docIds.isEmpty())
-            request.copy(filter = RecheckFilter(decision = "NEEDS_REVIEW"))
+            request.copy(filter = RecheckFilter(
+                decision = "NEEDS_REVIEW",
+                sourceName = normalizeSourceName(request.filter.sourceName),
+                verificationReason = normalizeVerificationReason(request.filter.verificationReason)
+            ))
         } else request
 
     fun active(actor: String): List<RecheckRunView> = repository.activeRechecks(actor).map { queries.recheckRun(it.executionId) }
@@ -277,6 +302,19 @@ class DiscoveryRecheckService(
                     Input(doc, writer.discoveryProfile(doc, raw.source), current[doc]?.revision, current[doc]?.decision)
                 }
                 spool(inputs)
+            } else if (request.scope == RecheckScope.ALL_PENDING &&
+                (request.filter.sourceName != null || request.filter.verificationReason != null)) {
+                val docIds = repository.findLatestPendingDocIds(request.filter.sourceName, request.filter.verificationReason)
+                docIds.chunked(200).forEach { chunk ->
+                    ensurePreparing(run.executionId)
+                    val current = admissions.findAdmissions(chunk).associateBy { it.expertDocId }
+                    val inputs = chunk.mapNotNull { doc ->
+                        val raw = writer.readDiscoveryDocument(ExpertIndexLevel.RAW, doc) ?: return@mapNotNull null
+                        if (!DiscoveryIdentity.isDiscoveryMap(raw.source)) return@mapNotNull null
+                        Input(doc, writer.discoveryProfile(doc, raw.source), current[doc]?.revision, current[doc]?.decision)
+                    }
+                    if (inputs.isNotEmpty()) spool(inputs)
+                }
             } else {
                 // The scroll callback only persists the input; paper lookups never hold an ES cursor open.
                 scan.scanAll(DiscoveryReviewScanService.DiscoveryReviewFilter(ExpertIndexLevel.RAW, "discovered",

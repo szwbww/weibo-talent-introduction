@@ -59,7 +59,92 @@ class DiscoveryRecheckServiceTest {
         assertEquals("NEEDS_REVIEW", tree.path("filter").path("decision").asText())
         assertTrue(tree.path("filter").path("q").isNull)
         assertTrue(tree.path("filter").path("issue").isNull)
+        assertTrue(tree.path("filter").path("sourceName").isMissingNode)
+        assertTrue(tree.path("filter").path("verificationReason").isMissingNode)
         assertTrue(tree.path("docIds").isEmpty)
+    }
+
+    @Test fun `all pending targeted sourceName and verificationReason normalize distinctly and reject non-pending scopes`() {
+        val svc = service()
+        val unfiltered = svc.canonicalSpec(RecheckPrepareRequest(key, RecheckScope.ALL_PENDING), "operator")
+        val targeted = svc.canonicalSpec(RecheckPrepareRequest(key, RecheckScope.ALL_PENDING,
+            filter = RecheckFilter(decision = "NEEDS_REVIEW", sourceName = " arxiv ", verificationReason = " item_request_limit ")), "operator")
+        assertNotEquals(unfiltered, targeted)
+        val tree = jacksonObjectMapper().readTree(targeted)
+        assertEquals("NEEDS_REVIEW", tree.path("filter").path("decision").asText())
+        assertEquals("ARXIV", tree.path("filter").path("sourceName").asText())
+        assertEquals("ITEM_REQUEST_LIMIT", tree.path("filter").path("verificationReason").asText())
+
+        // ALL normalizes to null -> byte-for-byte identical to unfiltered ALL_PENDING.
+        assertEquals(unfiltered, svc.canonicalSpec(RecheckPrepareRequest(key, RecheckScope.ALL_PENDING,
+            filter = RecheckFilter(sourceName = "ALL", verificationReason = "all")), "operator"))
+
+        // Non-ALL_PENDING scopes reject sourceName / verificationReason.
+        assertThrows(IllegalArgumentException::class.java) {
+            svc.canonicalSpec(RecheckPrepareRequest(key, RecheckScope.ALL_MATCHING,
+                filter = RecheckFilter(sourceName = "ARXIV")), "operator")
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            svc.canonicalSpec(RecheckPrepareRequest(key, RecheckScope.IDS, docIds = listOf("doc-1"),
+                filter = RecheckFilter(verificationReason = "ITEM_REQUEST_LIMIT")), "operator")
+        }
+    }
+
+    @Test fun `targeted ALL_PENDING freeze reads MySQL pending docIds without full ES scroll scan`() {
+        val scan: DiscoveryReviewScanService = mock()
+        val policy: DiscoveryAdmissionPolicy = mock()
+        val tx: TransactionTemplate = mock()
+        val fixedClock = java.time.Clock.fixed(Instant.EPOCH, java.time.ZoneOffset.UTC)
+        val svc = DiscoveryRecheckService(repository, admissions, writer, scan, policy, mock(),
+            DiscoveryVerificationProperties(), tasks, tx, queries, commits, Executor { it.run() },
+            DefaultListableBeanFactory().getBeanProvider(DiscoveryVerificationWorker::class.java), papers, fixedClock)
+        val run = VerificationRun(55, VerificationMode.AUDIT, VerificationMode.AUDIT.policyVersion, false, "{}", false,
+            1, Instant.EPOCH, Instant.EPOCH, "{}")
+        val recheck = RecheckRun(RecheckSpec("operator", key, "{}", RecheckEvidenceMode.REUSE, Instant.EPOCH, "v", "v"),
+            RecheckControl(RecheckPhase.PREPARING))
+        Mockito.`when`(repository.findRun(55)).thenReturn(run)
+        Mockito.`when`(repository.recheck(run)).thenReturn(recheck)
+        Mockito.`when`(repository.recheckCounts(55)).thenReturn(RecheckCounts(0, 0, 0, 0, 0, 0, 0, 0, 0, 0))
+        Mockito.`when`(policy.currentConfigSnapshot()).thenReturn(AdmissionConfigSnapshot(
+            requireOrcid = false, requireValidEmail = false, requireDoctoralDegree = true,
+            excludeChineseNationality = false, enableAgeFilter = true, maxAgeExclusive = 40,
+            enableHIndexFilter = false, minHIndex = 0, enableCitationFilter = false,
+            minCitationCount = 0, enableActivityFilter = false, recentYearsThreshold = 5
+        ))
+        Mockito.`when`(repository.findLatestPendingDocIds("ARXIV", "ITEM_REQUEST_LIMIT")).thenReturn(listOf("doc-arxiv-1"))
+        Mockito.`when`(admissions.findAdmissions(listOf("doc-arxiv-1"))).thenReturn(emptyList())
+        val profile = ruleSnapshot().profile.copy(esDocId = "doc-arxiv-1", dataSource = "ARXIV", tags = listOf("discovered"))
+        @Suppress("UNCHECKED_CAST")
+        val rawMap = jacksonObjectMapper().findAndRegisterModules().convertValue(profile, Map::class.java) as Map<String, Any?>
+        Mockito.`when`(writer.readDiscoveryDocument(com.weibo.talentintroduction.expert.domain.ExpertIndexLevel.RAW, "doc-arxiv-1"))
+            .thenReturn(com.weibo.talentintroduction.expert.service.ExpertIndexWriterService.DiscoverySnapshot(rawMap, 1L, 1L))
+        Mockito.`when`(writer.discoveryProfile("doc-arxiv-1", rawMap)).thenReturn(profile)
+        Mockito.`when`(repository.preparationInputs(55, "")).thenReturn(emptyList())
+        Mockito.`when`(repository.recheckScopeHash(55)).thenReturn("a".repeat(64))
+        val readyControl = recheck.control.copy(phase = RecheckPhase.READY, scopeHash = "a".repeat(64))
+        Mockito.`when`(repository.compareAndSetRecheckControl(55L, 1L, readyControl, Instant.EPOCH)).thenReturn(true)
+        Mockito.doAnswer { invocation ->
+            invocation.getArgument<java.util.function.Consumer<org.springframework.transaction.TransactionStatus>>(0)
+                .accept(mock())
+            null
+        }.`when`(tx).executeWithoutResult(Mockito.any())
+        Mockito.`when`(tasks.findById(55)).thenReturn(java.util.Optional.of(
+            com.weibo.talentintroduction.task.domain.TaskExecution(id = 55, taskType = "DISCOVERY_RECHECK_PREPARE",
+                triggerType = "MANUAL", status = "RUNNING", requestPayload = null, resultSummary = null,
+                startedAt = java.time.LocalDateTime.now())
+        ))
+
+        val freeze = DiscoveryRecheckService::class.java.getDeclaredMethod("freeze", VerificationRun::class.java, RecheckPrepareRequest::class.java)
+        freeze.isAccessible = true
+        freeze.invoke(svc, run, RecheckPrepareRequest(key, RecheckScope.ALL_PENDING,
+            filter = RecheckFilter(decision = "NEEDS_REVIEW", sourceName = "ARXIV", verificationReason = "ITEM_REQUEST_LIMIT")))
+
+        Mockito.verify(repository).findLatestPendingDocIds("ARXIV", "ITEM_REQUEST_LIMIT")
+        val spooled = Mockito.mockingDetails(repository).invocations.single { it.method.name == "savePreparationInputs" }
+        @Suppress("UNCHECKED_CAST")
+        val pairs = spooled.arguments[1] as List<Pair<String, String>>
+        assertEquals(listOf("doc-arxiv-1"), pairs.map { it.first })
+        Mockito.verifyNoInteractions(scan)
     }
 
     @Test fun `invalid request parameters fail before registration or source reads`() {
