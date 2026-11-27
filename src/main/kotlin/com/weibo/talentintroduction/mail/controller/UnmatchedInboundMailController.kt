@@ -712,14 +712,26 @@ private class GenerationControl(
 
     private fun flushProgress() {
         val snapshot = synchronized(progressStateLock) {
-            progressFlushFuture = null
             if (!isProgressActive()) {
+                progressFlushFuture = null
                 pendingProgress = null
                 null
             } else {
-                pendingProgress.also {
-                    pendingProgress = null
-                    progressSendInFlight = it != null
+                val next = pendingProgress
+                if (next == null) {
+                    progressFlushFuture = null
+                    null
+                } else {
+                    val delay = progressDelayNanos(next)
+                    if (delay > 0L) {
+                        scheduleProgressFlushLocked(delay)
+                        null
+                    } else {
+                        progressFlushFuture = null
+                        pendingProgress = null
+                        progressSendInFlight = true
+                        next
+                    }
                 }
             }
         } ?: return
@@ -744,6 +756,7 @@ private class GenerationControl(
     }
 
     private fun scheduleProgressFlushLocked(delayNanos: Long) {
+        progressFlushFuture?.cancel(false)
         progressFlushFuture = progressScheduler.schedule(
             { flushProgress() }, delayNanos, TimeUnit.NANOSECONDS
         )
