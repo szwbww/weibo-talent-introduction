@@ -1071,6 +1071,12 @@ class DiscoveryVerificationRepositoryIT {
         // Older item was ARXIV PENDING ITEM_REQUEST_LIMIT, newer item on run 1002 completed DIRECT_CLEAR -> must not match.
         seedCompleted(1001, "arxiv-superseded", "ARXIV", VerificationOutcome.PENDING, """["ITEM_REQUEST_LIMIT"]""", "NEEDS_REVIEW", "a".repeat(64))
         seedCompleted(1002, "arxiv-superseded", "ARXIV", VerificationOutcome.DIRECT_CLEAR, """["QUALIFICATION_MET"]""", "NEEDS_REVIEW", "c".repeat(64))
+        // Newer CANCELLED recheck row must NOT mask the latest COMPLETED PENDING ITEM_REQUEST_LIMIT item.
+        jdbc.update("""INSERT INTO discovery_verification_item
+            (owner_execution_id,expert_doc_id,identity_hash,policy_version,review_epoch,source_name,source_item_key,
+             batch_number,snapshot_json,fact_fingerprint,state,outcome,qualification,route,completed_at,created_at,updated_at)
+            VALUES (1002,'arxiv-limit',?,'APV_20261111_V1',1002,'ARXIV','arxiv-limit',1,'{}',?,'CANCELLED',NULL,'NOT_EVALUATED','NONE',?,?,?)""",
+            "a".repeat(64), "b".repeat(64), NOW.verificationUtc(), NOW.verificationUtc(), NOW.verificationUtc())
 
         assertEquals(listOf("arxiv-limit"), repository.findLatestPendingDocIds("ARXIV", "ITEM_REQUEST_LIMIT"))
         assertEquals(listOf("arxiv-limit"), repository.findLatestPendingDocIds("ARXIV", null))

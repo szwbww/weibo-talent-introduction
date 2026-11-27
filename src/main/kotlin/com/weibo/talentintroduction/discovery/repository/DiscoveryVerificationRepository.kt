@@ -739,9 +739,34 @@ class DiscoveryVerificationRepository(private val jdbc: JdbcTemplate) {
         if (control.phase != RecheckPhase.CANCELLING)
             check(compareAndSetRecheckControl(executionId, run.revision, control.copy(phase = RecheckPhase.CANCELLING), now))
         // run -> item is also the commit/lease lock order. Completed receipts are immutable.
-        jdbc.query("""SELECT id FROM discovery_verification_item WHERE owner_execution_id=?
-            AND state IN ('RESERVED','QUEUED','RUNNING','RETRY_WAIT') ORDER BY id""",
-            RowMapper { rs, _ -> rs.getLong(1) }, executionId).forEach { cancelRecheckItem(it, now) }
+        // Batch cancel all unsettled items & steps in a single set-based pass so 50k+ rosters cancel cleanly in seconds.
+        val ts = now.verificationUtc()
+        val stepTs = now.truncatedTo(java.time.temporal.ChronoUnit.MILLIS).verificationUtc()
+        val cancelledItems = jdbc.update("""UPDATE discovery_verification_item
+            SET state='CANCELLED',outcome=NULL,route='NONE',
+                completed_at=?,lease_token=NULL,lease_until=NULL,next_attempt_at=NULL,updated_at=?
+            WHERE owner_execution_id=? AND review_epoch>0
+              AND state IN ('RESERVED','QUEUED','RUNNING','RETRY_WAIT')
+              AND admission_revision IS NULL""", ts, ts, executionId)
+        if (cancelledItems > 0) {
+            jdbc.update("""UPDATE discovery_verification_step s
+                JOIN discovery_verification_item i ON i.id=s.item_id
+                SET s.state='SKIPPED',s.input_hash=?,s.input_json='{}',
+                    s.reason_json='{"codes":["CANCELLED_BEFORE_START"]}',s.started_at=?,s.finished_at=?
+                WHERE i.owner_execution_id=? AND i.state='CANCELLED' AND s.state='NOT_STARTED'""",
+                replayHash("{}"), stepTs, stepTs, executionId)
+            jdbc.update("""UPDATE discovery_verification_step s
+                JOIN discovery_verification_item i ON i.id=s.item_id
+                SET s.state='CANCELLED',s.reason_json='{"codes":["RUN_CANCELLED"]}',finished_at=?
+                WHERE i.owner_execution_id=? AND i.state='CANCELLED' AND s.state='RUNNING'""",
+                stepTs, executionId)
+            jdbc.update("""UPDATE discovery_verification_attempt a
+                JOIN discovery_verification_item i ON i.id=a.item_id
+                SET a.result_code='UNKNOWN_AFTER_CANCEL'
+                WHERE i.owner_execution_id=? AND i.state='CANCELLED' AND a.completed_at IS NULL""",
+                executionId)
+            bump(executionId, now)
+        }
         val current = findRun(executionId)!!
         check(compareAndSetRecheckControl(executionId, current.revision,
             recheck(current).control.copy(phase = RecheckPhase.CANCELLED), now))
@@ -1472,7 +1497,7 @@ class DiscoveryVerificationRepository(private val jdbc: JdbcTemplate) {
         return found
     }
 
-    /** Returns expert_doc_id values whose latest verification item completed PENDING and admission is still NEEDS_REVIEW. */
+    /** Returns expert_doc_id values whose latest completed verification item ended PENDING and admission is still NEEDS_REVIEW. */
     fun findLatestPendingDocIds(sourceName: String? = null, verificationReason: String? = null): List<String> {
         val clauses = mutableListOf("i.state='COMPLETED'", "i.outcome='PENDING'", "a.decision='NEEDS_REVIEW'")
         val args = mutableListOf<Any>()
@@ -1480,7 +1505,10 @@ class DiscoveryVerificationRepository(private val jdbc: JdbcTemplate) {
         verificationReason?.let { clauses += "JSON_CONTAINS(COALESCE(i.reasons_json,'[]'), JSON_QUOTE(?))"; args += it }
         return jdbc.queryForList(
             """SELECT i.expert_doc_id
-               FROM (SELECT expert_doc_id, MAX(id) AS max_id FROM discovery_verification_item GROUP BY expert_doc_id) m
+               FROM (SELECT expert_doc_id, MAX(id) AS max_id
+                     FROM discovery_verification_item
+                     WHERE state='COMPLETED'
+                     GROUP BY expert_doc_id) m
                JOIN discovery_verification_item i ON i.id=m.max_id
                JOIN expert_discovery_admission a ON a.expert_doc_id=i.expert_doc_id
                WHERE ${clauses.joinToString(" AND ")}
