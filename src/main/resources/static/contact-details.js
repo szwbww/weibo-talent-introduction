@@ -87,7 +87,53 @@ function initContactDetailsLayout() {
  function pruneCache(cache,limit=500){while(cache.size>limit)cache.delete(cache.keys().next().value);}
  function cachedRead(cache,key,url){if(!cache.has(key)){const pending=api(url).catch(e=>{if(cache.get(key)===pending)cache.delete(key);throw e});cache.set(key,pending);}return cache.get(key);}
  function matchingText(profile,name){return expertManualProfileFieldDisplay(EXPERT_MANUAL_PROFILE_FIELD_INDEX.get(name),profile);}
- function updateRowProfile(row,profile){row.querySelector('[data-list-research]').textContent=matchingText(profile,'researchAbility');row.querySelector('[data-list-match]').textContent=matchingText(profile,'companyMatchStatus');}
+ function updateRowProfile(row,profile,contact){
+  row.querySelector('[data-list-research]').textContent=matchingText(profile,'researchAbility');
+  row.querySelector('[data-list-match]').textContent=matchingText(profile,'companyMatchStatus');
+  const idg=profile?.identity||{},ed=profile?.education||{},tech=profile?.technology||{},mat=profile?.matching||{};
+  const zhEl=row.querySelector('[data-wide-zh-name]');
+  if(zhEl){
+   const zh=(idg.chineseName||'').trim();
+   const dn=(contact?.displayName||'').trim();
+   zhEl.textContent=(zh&&zh!==dn)?zh:'';
+  }
+  const srcEl=row.querySelector('[data-wide-source]');
+  if(srcEl){
+   const sc=(idg.sourceCountry||'').trim();
+   const nat=(idg.nationality||'').trim();
+   const birth=(idg.birthDateText||'').trim();
+   const parts=[];
+   if(sc)parts.push(sc);
+   if(nat&&nat!==sc)parts.push(`国籍:${nat}`);
+   if(birth)parts.push(birth);
+   const txt=sc?parts.join(' · '):'来源国家未填'+(nat?` · 国籍:${nat}`:'');
+   srcEl.textContent=txt;
+   srcEl.title=txt;
+   srcEl.classList.toggle('is-missing',!sc);
+  }
+  const orgEl=row.querySelector('[data-wide-org]');
+  if(orgEl){
+   const org=(ed.postdocOrganization||ed.preChinaOrganization||contact?.employment||'').trim();
+   const title=(ed.professionalTitle||'').trim();
+   const txt=[org,title].filter(Boolean).join(' · ')||'未填写';
+   orgEl.textContent=txt;
+   orgEl.title=txt;
+   orgEl.classList.toggle('is-missing',!org&&!title);
+  }
+  const indEl=row.querySelector('[data-wide-industry]');
+  if(indEl){
+   const ind=(tech.industry||idg.keyword||contact?.keyword||'').trim()||'未填写';
+   indEl.textContent=ind;
+   indEl.title=ind;
+  }
+  const compEl=row.querySelector('[data-wide-companies]');
+  if(compEl){
+   const comps=Array.isArray(mat.matchedCompanies)?mat.matchedCompanies.filter(Boolean):[];
+   const txt=comps.length?comps.join('、'):'未匹配企业';
+   compEl.textContent=txt;
+   compEl.title=txt;
+  }
+ }
  function updateRowNote(row,text){const target=row.querySelector('[data-list-note]');if(target){target.textContent=text||'暂无备注';target.title=text||'暂无备注';}}
  const nativeRenderRows=renderContactListItems;
  renderContactListItems=function(){
@@ -96,9 +142,29 @@ function initContactDetailsLayout() {
   const listRect=listEl&&typeof listEl.getBoundingClientRect==='function'?listEl.getBoundingClientRect():null;
   const entries=[...document.querySelectorAll('#contactList .expert-list-item')].map((row,index)=>{
    const contact=state.contacts.find(c=>String(c.orcidId)===row.dataset.orcid);if(!contact)return null;
+   const titleEl=row.querySelector('.expert-title');
+   if(titleEl&&!titleEl.querySelector('[data-wide-zh-name]')){
+    const zhSpan=document.createElement('span');zhSpan.className='fp-wide-zh-name';zhSpan.setAttribute('data-wide-zh-name','');titleEl.appendChild(zhSpan);
+   }
+   const nameBlock=row.querySelector('.expert-name-block');
+   if(nameBlock&&contact.email&&!nameBlock.querySelector('.fp-wide-email')){
+    const em=document.createElement('div');em.className='fp-wide-email';em.textContent=contact.email;em.title=contact.email;nameBlock.appendChild(em);
+   }
    row.querySelector('.expert-meta').innerHTML='<span>科研能力 <b data-list-research>加载中…</b></span><span>匹配进度 <b data-list-match>加载中…</b></span>';
    const sub=row.querySelector('.expert-row-sub');if(contact.employment&&sub?.firstElementChild?.textContent===contact.employment)sub.firstElementChild.remove();
    const note=document.createElement('div');note.className='fp-list-note';note.innerHTML='<span>备注</span><span data-list-note>加载中…</span>';row.querySelector('.expert-row-main').after(note);
+   const wrapper=row.querySelector('.expert-content-wrapper');
+   if(wrapper&&!wrapper.querySelector('.fp-wide-summary')){
+    const leftCol=document.createElement('div');leftCol.className='fp-row-left';
+    while(wrapper.firstChild)leftCol.appendChild(wrapper.firstChild);
+    const wide=document.createElement('div');wide.className='fp-wide-summary';
+    wide.innerHTML=
+     '<div class="fp-wide-cell"><span class="fp-wide-cell-label">来源国家 / 国籍</span><span class="fp-wide-cell-val" data-wide-source>加载中…</span></div>'
+     +'<div class="fp-wide-cell"><span class="fp-wide-cell-label">最新任职单位 / 职称</span><span class="fp-wide-cell-val" data-wide-org>加载中…</span></div>'
+     +'<div class="fp-wide-cell"><span class="fp-wide-cell-label">专业领域</span><span class="fp-wide-cell-val" data-wide-industry>加载中…</span></div>'
+     +'<div class="fp-wide-cell"><span class="fp-wide-cell-label">推荐匹配企业</span><span class="fp-wide-cell-val" data-wide-companies>加载中…</span></div>';
+    wrapper.append(leftCol,wide);
+   }
    const rect=typeof row.getBoundingClientRect==='function'?row.getBoundingClientRect():null;
    const visible=!listRect||!rect||listRect.height===0||(rect.bottom>=listRect.top-120&&rect.top<=listRect.bottom+120);
    const run=async()=>{
@@ -107,7 +173,7 @@ function initContactDetailsLayout() {
     const profileRead=cachedRead(listProfiles,key,`/api/experts/manual-profile?expertId=${encodeURIComponent(key)}&level=${encodeURIComponent(contact.indexLevel||document.getElementById('expertIndexLevel').value)}`);
     const noteRead=contact.contactId?cachedRead(listNotes,noteKey,`/api/mail/contact-notes/${contact.contactId}`):null;
     await Promise.allSettled([
-     profileRead.then(p=>{if(row.isConnected&&listProfiles.get(key)===profileRead)updateRowProfile(row,p)}).catch(()=>{if(row.isConnected&&!listProfiles.has(key)){row.querySelector('[data-list-research]').textContent='加载失败';row.querySelector('[data-list-match]').textContent='加载失败'}}),
+     profileRead.then(p=>{if(row.isConnected&&listProfiles.get(key)===profileRead)updateRowProfile(row,p,contact)}).catch(()=>{if(row.isConnected&&!listProfiles.has(key)){row.querySelector('[data-list-research]').textContent='加载失败';row.querySelector('[data-list-match]').textContent='加载失败'}}),
      noteRead?noteRead.then(n=>{if(row.isConnected&&listNotes.get(noteKey)===noteRead)updateRowNote(row,n.note)}).catch(()=>{if(row.isConnected&&!listNotes.has(noteKey))updateRowNote(row,'备注加载失败')}):Promise.resolve(updateRowNote(row,'尚无收发件箱备注'))
     ]);
    };
@@ -119,7 +185,7 @@ function initContactDetailsLayout() {
   for(let i=0;i<Math.min(4,jobs.length);i++)worker();
  };
  const nativeRenderProfile=expertManualProfileRenderValues;
- expertManualProfileRenderValues=function(session){nativeRenderProfile(session);if(session.profile){listProfiles.set(String(session.expertId),Promise.resolve(session.profile));for(const row of document.querySelectorAll('#contactList .expert-list-item'))if(row.dataset.orcid===String(session.expertId)&&row.querySelector('[data-list-research]'))updateRowProfile(row,session.profile);}};
+ expertManualProfileRenderValues=function(session){nativeRenderProfile(session);if(session.profile){listProfiles.set(String(session.expertId),Promise.resolve(session.profile));const contact=(state.contacts||[]).find(c=>String(c.orcidId)===String(session.expertId));for(const row of document.querySelectorAll('#contactList .expert-list-item'))if(row.dataset.orcid===String(session.expertId)&&row.querySelector('[data-list-research]'))updateRowProfile(row,session.profile,contact);}};
  const nativeRenderNote=expertContactSharedNoteRender;
  expertContactSharedNoteRender=function(session){nativeRenderNote(session);const note=expertContactSharedNoteState(session);if(note&&!note.loading&&!note.error){listNotes.set(String(session.contactId),Promise.resolve({note:note.content}));for(const row of document.querySelectorAll('#contactList .expert-list-item'))if(row.dataset.contactId===String(session.contactId))updateRowNote(row,note.content);}};
  const quick=document.createElement('button');quick.type='button';quick.id='fpInvitedQuick';quick.className='button secondary';quick.textContent='有效 · 已邀约';quick.title='一键设置层级为有效、状态为已邀约；保留其他筛选条件';
@@ -858,4 +924,99 @@ function initContactDetailsLayout() {
  }
 
  ensureExportBar();
+
+ // 桌面三态布局：默认全宽仅列表 → 点击专家默认展开右侧详情 → 图标切换单侧/分栏；点「‹ 返回」回全宽列表。
+ const ICON_TO_SPLIT='<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="9" y1="4" x2="9" y2="20"/></svg>';
+ const ICON_TO_SINGLE='<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="9" y1="4" x2="9" y2="20"/><polyline points="15 9 12 12 15 15"/></svg>';
+ let contactsPaneToggleBtn=null;
+
+ function getContactsLayoutEl(){
+  return document.querySelector('#view-contacts .contacts-layout')||document.querySelector('.contacts-layout');
+ }
+
+ function syncContactsPaneIcon(){
+  const layout=getContactsLayoutEl();
+  const btn=contactsPaneToggleBtn||document.getElementById('toggleContactsListBtn');
+  if(!layout||!btn)return;
+  const collapsed=layout.classList.contains('is-list-collapsed');
+  btn.classList.add('fp-layout-icon-btn');
+  btn.innerHTML=collapsed?ICON_TO_SPLIT:ICON_TO_SINGLE;
+  btn.title=collapsed?'切换为分栏展示（同时显示左侧列表）':'仅展示右侧详情（收起左侧列表）';
+  btn.setAttribute('aria-label',collapsed?'切换为分栏展示':'仅展示右侧详情');
+  btn.setAttribute('aria-expanded',String(!collapsed));
+ }
+
+ function enterContactsListOnlyMode(){
+  const layout=getContactsLayoutEl();
+  if(!layout)return;
+  if(typeof unmountExpertManualProfilePanels==='function')unmountExpertManualProfilePanels();
+  layout.classList.add('is-detail-hidden');
+  layout.classList.remove('is-list-collapsed');
+  if(typeof state==='object'&&state)state.selectedExpertOrcid=null;
+  document.querySelectorAll('#contactList .list-item.active').forEach(el=>el.classList.remove('active'));
+  const headActions=document.getElementById('contactHeadActions');
+  if(headActions)headActions.hidden=true;
+  syncContactsPaneIcon();
+ }
+
+ function enterContactsDetailMode(){
+  const layout=getContactsLayoutEl();
+  if(!layout)return;
+  if(layout.classList.contains('is-detail-hidden')){
+   layout.classList.remove('is-detail-hidden');
+   layout.classList.add('is-list-collapsed');
+  }
+  syncContactsPaneIcon();
+ }
+
+ function setupContactsPaneToggle(){
+  const layout=getContactsLayoutEl();
+  const rawBtn=document.getElementById('toggleContactsListBtn');
+  if(rawBtn){
+   const btn=typeof rawBtn.cloneNode==='function'&&typeof rawBtn.replaceWith==='function'?rawBtn.cloneNode(false):rawBtn;
+   if(btn!==rawBtn)rawBtn.replaceWith(btn);
+   contactsPaneToggleBtn=btn;
+   btn.addEventListener('click',()=>{
+    if(typeof window!=='undefined'&&window.innerWidth<=1024)return;
+    const cur=getContactsLayoutEl();
+    if(!cur)return;
+    cur.classList.remove('is-detail-hidden');
+    cur.classList.toggle('is-list-collapsed');
+    syncContactsPaneIcon();
+   });
+  }
+  if(layout&&!(typeof state==='object'&&state&&state.selectedExpertOrcid)){
+   layout.classList.add('is-detail-hidden');
+   layout.classList.remove('is-list-collapsed');
+  }
+  syncContactsPaneIcon();
+ }
+
+ if(typeof initLayoutResizer==='function'){
+  const nativeInitLayoutResizer=initLayoutResizer;
+  initLayoutResizer=function(){
+   nativeInitLayoutResizer();
+   setupContactsPaneToggle();
+  };
+ }else{
+  setupContactsPaneToggle();
+ }
+
+ if(typeof beginContactDetailPresentation==='function'){
+  const nativeBeginDetail=beginContactDetailPresentation;
+  beginContactDetailPresentation=function(...args){
+   enterContactsDetailMode();
+   return nativeBeginDetail.apply(this,args);
+  };
+ }
+
+ if(typeof scrollBackToContactsList==='function'){
+  const nativeScrollBack=scrollBackToContactsList;
+  scrollBackToContactsList=function(){
+   if(typeof isMobileCoreViewport==='function'&&isMobileCoreViewport()){
+    return nativeScrollBack();
+   }
+   enterContactsListOnlyMode();
+  };
+ }
 }

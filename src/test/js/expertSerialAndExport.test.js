@@ -571,4 +571,89 @@ describe("expert serial number, cross-page select-all & batch export UI", () => 
         const natDropdown = natLabel.querySelector(".fp-country-dropdown");
         assert.ok(natDropdown && natDropdown.hidden === false && natDropdown.innerHTML.includes("德国"), "nationality must filter by ISO code DE -> 德国");
     });
+
+    it("defaults contacts view to full-width list, expands detail on expert click, toggles split/single by icon, and hides width presets", () => {
+        assert.ok(CONTACT_DETAILS_CSS.includes("#view-contacts .contacts-list-panel .layout-preset-group{display:none!important}"), "left preset buttons must be hidden");
+        assert.ok(CONTACT_DETAILS_CSS.includes("#view-contacts .contacts-layout.is-detail-hidden .fp-wide-summary{display:grid"), "full-width list must show extra summary grid");
+        assert.ok(CONTACT_DETAILS_CSS.includes("#view-contacts .fp-wide-summary,#view-contacts .fp-wide-zh-name,#view-contacts .fp-wide-email{display:none}"), "split mode must hide wide-only summary");
+
+        const doc = makeDomNode("document", null);
+        doc.body = makeDomNode("body", doc);
+        doc.appendChild(doc.body);
+        doc.createElement = (tag) => makeDomNode(tag, doc);
+        const classes = new Set();
+        const layout = makeDomNode("div", doc);
+        layout.className = "split-layout contacts-layout";
+        layout.classList = {
+            add: (c) => classes.add(c),
+            remove: (c) => classes.delete(c),
+            contains: (c) => classes.has(c),
+            toggle: (c, force) => {
+                const next = force === undefined ? !classes.has(c) : Boolean(force);
+                if (next) classes.add(c); else classes.delete(c);
+                return next;
+            }
+        };
+        const toggleBtn = makeDomNode("button", doc);
+        toggleBtn.id = "toggleContactsListBtn";
+        const headActions = makeDomNode("div", doc);
+        headActions.id = "contactHeadActions";
+        layout.appendChild(toggleBtn);
+        layout.appendChild(headActions);
+        doc.body.appendChild(layout);
+        doc.getElementById = (id) => (id === "toggleContactsListBtn" ? toggleBtn : (id === "contactHeadActions" ? headActions : null));
+        doc.querySelector = (sel) => (sel.includes(".contacts-layout") ? layout : null);
+        doc.querySelectorAll = () => [];
+
+        const sliceStart = CONTACT_DETAILS_JS.indexOf("// 序号徽章");
+        const sliceEnd = CONTACT_DETAILS_JS.lastIndexOf("}");
+        const exportSlice = CONTACT_DETAILS_JS.slice(sliceStart, sliceEnd);
+
+        const sandbox = {
+            document: doc,
+            window: { innerWidth: 1440 },
+            URLSearchParams,
+            state: { contacts: [], contactsTotalHits: 0, selectedExpertOrcid: null },
+            escapeHtml: (s) => String(s == null ? "" : s),
+            showStatus: () => {},
+            expertTypeActiveValues: () => [],
+            renderContactListItems: () => {},
+            mountExpertManualProfile: () => null,
+            loadContactDetail: async () => {},
+            showExpertDetail: async () => {},
+            beginContactDetailPresentation: () => 1,
+            scrollBackToContactsList: () => {},
+            isMobileCoreViewport: () => false,
+            api: async () => ({})
+        };
+
+        vm.runInNewContext(exportSlice, sandbox);
+        // 1. Default startup: list-only full width
+        assert.ok(classes.has("is-detail-hidden"), "should start in full-width list-only mode");
+        assert.ok(!classes.has("is-list-collapsed"), "should not start collapsed");
+        assert.ok(toggleBtn.innerHTML.includes("<svg"), "toggle button should render an SVG icon");
+
+        // 2. Click an expert -> opens expanded detail-only mode
+        sandbox.beginContactDetailPresentation();
+        assert.ok(!classes.has("is-detail-hidden"), "detail should become visible");
+        assert.ok(classes.has("is-list-collapsed"), "opening expert from list-only should expand detail full-width");
+        assert.strictEqual(toggleBtn.getAttribute("aria-label"), "切换为分栏展示");
+
+        // 3. Click icon toggle -> switch to split mode (list + detail)
+        toggleBtn.click();
+        assert.ok(!classes.has("is-detail-hidden"));
+        assert.ok(!classes.has("is-list-collapsed"), "icon click should switch to split view");
+        assert.strictEqual(toggleBtn.getAttribute("aria-label"), "仅展示右侧详情");
+
+        // 4. Selecting another expert while in split mode stays in split mode
+        sandbox.beginContactDetailPresentation();
+        assert.ok(!classes.has("is-list-collapsed"), "switching expert while in split mode must stay in split mode");
+
+        // 5. Click icon toggle again -> single detail mode; click back -> full-width list mode
+        toggleBtn.click();
+        assert.ok(classes.has("is-list-collapsed"));
+        sandbox.scrollBackToContactsList();
+        assert.ok(classes.has("is-detail-hidden"), "back button should return to full-width list-only mode");
+        assert.ok(!classes.has("is-list-collapsed"));
+    });
 });

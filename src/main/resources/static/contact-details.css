@@ -136,7 +136,22 @@
 #view-contacts .list-pager select{flex:0 1 110px;width:110px;min-width:0}
 #view-contacts .list-pager .button{flex:none;white-space:nowrap}
 #view-contacts .list-pager-info{flex:1 1 120px}
+#view-contacts .contacts-list-panel .layout-preset-group{display:none!important}
+#view-contacts .contact-list-toggle.fp-layout-icon-btn{width:30px;min-width:30px;height:28px;min-height:28px;padding:0;display:inline-flex;align-items:center;justify-content:center}
+#view-contacts .fp-wide-summary,#view-contacts .fp-wide-zh-name,#view-contacts .fp-wide-email{display:none}
 @media(min-width:1025px){
+    #view-contacts .contacts-layout.is-detail-hidden{grid-template-columns:minmax(0,1fr)!important}
+    #view-contacts .contacts-layout.is-detail-hidden>.contact-detail-panel,
+    #view-contacts .contacts-layout.is-detail-hidden>.layout-resizer{display:none!important}
+    #view-contacts .contacts-layout.is-detail-hidden .expert-content-wrapper{display:grid;grid-template-columns:minmax(280px,1fr) minmax(380px,1.4fr);gap:16px;align-items:start}
+    #view-contacts .contacts-layout.is-detail-hidden .fp-row-left{min-width:0}
+    #view-contacts .contacts-layout.is-detail-hidden .fp-wide-zh-name{display:inline;margin-left:6px;font-weight:500;font-size:12px;color:var(--text-secondary)}
+    #view-contacts .contacts-layout.is-detail-hidden .fp-wide-email{display:block;margin-top:2px;font-size:11px;color:var(--text-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    #view-contacts .contacts-layout.is-detail-hidden .fp-wide-summary{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px 16px;padding-left:16px;border-left:1px solid var(--line);min-width:0}
+    #view-contacts .contacts-layout.is-detail-hidden .fp-wide-cell{display:flex;flex-direction:column;gap:2px;min-width:0}
+    #view-contacts .contacts-layout.is-detail-hidden .fp-wide-cell-label{font-size:11px;color:var(--text-muted)}
+    #view-contacts .contacts-layout.is-detail-hidden .fp-wide-cell-val{font-size:12px;color:var(--text-main);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    #view-contacts .contacts-layout.is-detail-hidden .fp-wide-cell-val.is-missing{color:#b45309;font-weight:500}
     #view-contacts .contacts-layout.is-list-collapsed{grid-template-columns:minmax(0,1fr)!important}
     #view-contacts .contacts-layout.is-list-collapsed>.contacts-list-panel,
     #view-contacts .contacts-layout.is-list-collapsed>.layout-resizer{display:none!important}
@@ -154,7 +169,7 @@
     #view-contacts .is-list-collapsed .expert-profile-header .expert-avatar{width:44px;height:44px;font-size:20px}
     #view-contacts .is-list-collapsed .expert-header-info h2{font-size:20px;line-height:1.4}
     #view-contacts .is-list-collapsed .expert-header-info p{font-size:13px;margin-top:4px}
-    #view-contacts .is-list-collapsed .expert-profile-header .back-to-list{display:none}
+    #view-contacts .is-list-collapsed .expert-profile-header .back-to-list{display:inline-flex}
     #view-contacts .is-list-collapsed .detail-sub-tab{padding:10px 16px;font-size:13px}
     #view-contacts .is-list-collapsed .fp-profile{padding:18px 20px}
     #view-contacts .is-list-collapsed .fp-profile>.ec-nav{gap:8px;margin-bottom:12px;padding-bottom:12px;border-bottom:1px solid var(--line)}
