@@ -741,7 +741,10 @@ class DiscoveryPaperArchiveService(
     }
     @EventListener(ApplicationReadyEvent::class)
     fun startupRecovery() {
-        try { recover() } catch (e: Exception) {
+        try {
+            // Avoid full-archive SHA-256 verification on Tomcat's startup thread; scheduledRecovery runs full checks periodically.
+            recoverLightweight()
+        } catch (e: Exception) {
             LOG.warn("event=DISCOVERY_PAPER_RECOVERY_UNAVAILABLE reasonCode={}", (e as? ArchiveException)?.code ?: "RECOVERY_FAILED")
         }
     }

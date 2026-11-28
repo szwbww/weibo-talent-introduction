@@ -1056,7 +1056,11 @@ class DiscoveryVerificationRepositoryIT {
             val item = repository.reserveItem(reservation(doc, owner).copy(sourceName = source, identityHash = identityHash), NOW)
             val activeItem = repository.activateItem(item.id, 1, NOW)
             val lease = repository.claimDue(NOW, 120)!!
-            val qual = if (outcome == VerificationOutcome.DIRECT_CLEAR) VerificationQualification.MET else VerificationQualification.UNKNOWN
+            val qual = when (outcome) {
+                VerificationOutcome.DIRECT_CLEAR -> VerificationQualification.MET
+                VerificationOutcome.PROTECTED -> VerificationQualification.NOT_EVALUATED
+                else -> VerificationQualification.UNKNOWN
+            }
             val route = if (outcome == VerificationOutcome.DIRECT_CLEAR) VerificationRoute.DIRECT else VerificationRoute.NONE
             assertTrue(repository.saveEvidenceAndOutcome(activeItem.id, lease.leaseToken!!, lease.generation,
                 VerificationResult(VerificationState.COMPLETED, outcome, qual, route, "{\"schemaVersion\":1}", reasonsJson), NOW))
@@ -1068,6 +1072,8 @@ class DiscoveryVerificationRepositoryIT {
         seedCompleted(1001, "arxiv-limit", "ARXIV", VerificationOutcome.PENDING, """["ITEM_REQUEST_LIMIT"]""", "NEEDS_REVIEW")
         seedCompleted(1001, "arxiv-approved", "ARXIV", VerificationOutcome.PENDING, """["ITEM_REQUEST_LIMIT"]""", "AUTO_PASSED")
         seedCompleted(1001, "openalex-search", "OPENALEX", VerificationOutcome.PENDING, """["SEARCH_INCOMPLETE"]""", "NEEDS_REVIEW")
+        seedCompleted(1001, "openalex-legacy-prot", "OPENALEX", VerificationOutcome.PROTECTED, """["LEGACY_ACADEMIC_FIELDS"]""", "NEEDS_REVIEW")
+        seedCompleted(1001, "openalex-contact-prot", "OPENALEX", VerificationOutcome.PROTECTED, """["CONTACT_PRESENT"]""", "NEEDS_REVIEW")
         // Older item was ARXIV PENDING ITEM_REQUEST_LIMIT, newer item on run 1002 completed DIRECT_CLEAR -> must not match.
         seedCompleted(1001, "arxiv-superseded", "ARXIV", VerificationOutcome.PENDING, """["ITEM_REQUEST_LIMIT"]""", "NEEDS_REVIEW", "a".repeat(64))
         seedCompleted(1002, "arxiv-superseded", "ARXIV", VerificationOutcome.DIRECT_CLEAR, """["QUALIFICATION_MET"]""", "NEEDS_REVIEW", "c".repeat(64))
@@ -1082,6 +1088,9 @@ class DiscoveryVerificationRepositoryIT {
         assertEquals(listOf("arxiv-limit"), repository.findLatestPendingDocIds("ARXIV", null))
         assertEquals(listOf("arxiv-limit", "openalex-search"), repository.findLatestPendingDocIds(null, null))
         assertEquals(listOf("openalex-search"), repository.findLatestPendingDocIds("OPENALEX", "SEARCH_INCOMPLETE"))
+        assertEquals(listOf("openalex-legacy-prot"), repository.findLatestPendingDocIds(null, "LEGACY_ACADEMIC_FIELDS"))
+        assertEquals(listOf("openalex-legacy-prot"), repository.findLatestPendingDocIds("OPENALEX", "LEGACY_ACADEMIC_FIELDS"))
+        assertTrue(repository.findLatestPendingDocIds("ARXIV", "LEGACY_ACADEMIC_FIELDS").isEmpty())
         assertTrue(repository.findLatestPendingDocIds("ORCID", null).isEmpty())
     }
 

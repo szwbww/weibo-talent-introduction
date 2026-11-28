@@ -531,6 +531,23 @@ class DiscoveryPaperArchiveServiceTest {
         assertEquals(ArchiveBlobState.MISSING, f.repository.blob(healthy.blobSha256!!)!!.state)
     }
 
+    @Test fun `startupRecovery cleans transient states without hashing referenced available blobs`() {
+        f.enable()
+        val healthy = f.body(f.paper("startup-healthy"), f.pdf(1024, 65))
+        Files.write(path(healthy), f.pdf(1024, 66))
+        val deleting = f.body(f.paper("startup-deleting"), f.pdf(1024, 67))
+        f.repository.blobState(deleting.blobSha256!!, ArchiveBlobState.DELETING)
+
+        var hashed = false
+        f.service.failpoint = { if (it == "RECOVERY_BEFORE_HASH") hashed = true }
+        f.service.startupRecovery()
+
+        assertFalse(hashed, "startupRecovery must stay lightweight and never hash referenced AVAILABLE blobs")
+        assertEquals(ArchiveBlobState.AVAILABLE, f.repository.blob(healthy.blobSha256!!)!!.state)
+        assertFalse(Files.exists(path(deleting)))
+        assertEquals(ArchiveBlobState.MISSING, f.repository.blob(deleting.blobSha256!!)!!.state)
+    }
+
     @Test fun `hot paths avoid full record and blob table scans`() {
         f.enable()
         val p = f.paper("narrow")

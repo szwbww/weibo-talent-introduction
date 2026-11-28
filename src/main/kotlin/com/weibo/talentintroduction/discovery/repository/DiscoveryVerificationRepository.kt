@@ -1497,9 +1497,10 @@ class DiscoveryVerificationRepository(private val jdbc: JdbcTemplate) {
         return found
     }
 
-    /** Returns expert_doc_id values whose latest completed verification item ended PENDING and admission is still NEEDS_REVIEW. */
+    /** Returns expert_doc_id values whose latest completed verification item ended PENDING (or PROTECTED for LEGACY_ACADEMIC_FIELDS recovery) and admission is still NEEDS_REVIEW. */
     fun findLatestPendingDocIds(sourceName: String? = null, verificationReason: String? = null): List<String> {
-        val clauses = mutableListOf("i.state='COMPLETED'", "i.outcome='PENDING'", "a.decision='NEEDS_REVIEW'")
+        val outcomeClause = if (verificationReason == "LEGACY_ACADEMIC_FIELDS") "i.outcome='PROTECTED'" else "i.outcome='PENDING'"
+        val clauses = mutableListOf("i.state='COMPLETED'", outcomeClause, "a.decision='NEEDS_REVIEW'")
         val args = mutableListOf<Any>()
         sourceName?.let { clauses += "i.source_name=?"; args += it }
         verificationReason?.let { clauses += "JSON_CONTAINS(COALESCE(i.reasons_json,'[]'), JSON_QUOTE(?))"; args += it }
