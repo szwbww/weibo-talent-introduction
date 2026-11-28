@@ -1094,4 +1094,25 @@ class DiscoveryVerificationRepositoryIT {
         assertTrue(repository.findLatestPendingDocIds("ORCID", null).isEmpty())
     }
 
+    @Test fun `claimDue prioritizes active recheck items ahead of older ordinary discovery items`() {
+        run(1001)
+        val ordinary = active("ordinary-doc")
+        val recheckId = 2001L
+        recheckRun(recheckId)
+        val reserved = repository.reserveRecheckItem(reservation("recheck-doc", recheckId), NOW)
+        assertTrue(phase(recheckId, RecheckPhase.READY))
+        assertTrue(phase(recheckId, RecheckPhase.RUNNING))
+        val recheckItem = repository.activateItem(reserved.id, 1, NOW)
+
+        val first = repository.claimDue(NOW, 120)!!
+        assertEquals(recheckItem.id, first.id)
+        assertEquals("recheck-doc", first.expertDocId)
+        assertEquals(recheckId, first.ownerExecutionId)
+
+        val second = repository.claimDue(NOW, 120)!!
+        assertEquals(ordinary.id, second.id)
+        assertEquals(ordinary.expertDocId, second.expertDocId)
+        assertEquals(1001L, second.ownerExecutionId)
+    }
+
 }

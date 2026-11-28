@@ -1071,7 +1071,8 @@ class DiscoveryVerificationRepository(private val jdbc: JdbcTemplate) {
                   AND p.cancel_requested=0 AND p.lease_token IS NOT NULL AND p.lease_until>?
                   AND JSON_REMOVE(r.settings_json,'$.paperReprocessParentId','$.evaluationAt')=
                       JSON_EXTRACT(p.scope_json,'$.verificationSettings')))
-            AND (i.state='QUEUED' OR (i.state='RETRY_WAIT' AND i.next_attempt_at<=?) OR (i.state='RUNNING' AND i.lease_until<=?)) ORDER BY i.id LIMIT 100""",
+            AND (i.state='QUEUED' OR (i.state='RETRY_WAIT' AND i.next_attempt_at<=?) OR (i.state='RUNNING' AND i.lease_until<=?))
+            ORDER BY CASE WHEN i.review_epoch > 0 THEN 0 ELSE 1 END, i.id LIMIT 100""",
             itemMapper, Instant.now().verificationUtc(), now.verificationUtc(), now.verificationUtc())
         // One run per transaction, even when all of its candidates lost a race.
         val owner = candidates.firstOrNull()?.ownerExecutionId ?: return null
