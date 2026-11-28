@@ -103,6 +103,44 @@ class RetainedPaperIdentityServiceTest {
         Mockito.verifyNoInteractions(repair, archive, papers)
     }
 
+    @Test fun `academic fields do not block complete verified identity during recheck but still block identity repair and keep real protections`() {
+        arrange()
+        source["givenNames"] = "Ada"
+        source["familyNames"] = "Lee"
+        source["hIndex"] = 18
+        source["citationCount"] = 1200
+        source["worksCount"] = 45
+        source["enrichedAt"] = "2026-11-20T00:00:00Z"
+        val incompleteProfile = ruleSnapshot().profile.copy(email = incoming.email, givenNames = "Ada", familyNames = "Lee",
+            identityVerification = null, externalIds = null)
+        val incomplete = DiscoveryVerificationAdmissionGate.snapshot("doc", incompleteProfile, gate.policy.evaluate("doc", incompleteProfile).configSnapshot)
+        val blockedProposal = service.propose("doc", incomplete, emptyList(), ruleClock.instant())
+        assertEquals("PROTECTED", blockedProposal.phase)
+        assertEquals("LEGACY_ACADEMIC_FIELDS", blockedProposal.reason)
+        assertEquals("PROTECTED", service.apply("doc", proposal()).phase)
+        assertEquals("LEGACY_ACADEMIC_FIELDS", service.apply("doc", proposal()).reason)
+
+        val complete = service.virtual("doc", incomplete, incoming)
+        source["identityVerification"] = complete.profile.identityVerification
+        val allowed = service.propose("doc", complete, emptyList(), ruleClock.instant())
+        assertEquals("UNCHANGED", allowed.phase)
+        assertEquals("IDENTITY_ALREADY_COMPLETE", allowed.reason)
+
+        Mockito.`when`(admissions.findAdmission("doc")).thenReturn(ExpertDiscoveryAdmission("doc", "b".repeat(64), "HOLD",
+            4, null, DiscoveryVerificationAdmissionGate.POLICY_VERSION, null, ruleClock.instant().verificationUtc()))
+        val reviewProtected = service.propose("doc", complete, emptyList(), ruleClock.instant())
+        assertEquals("PROTECTED", reviewProtected.phase)
+        assertEquals("REVIEW_PROTECTED", reviewProtected.reason)
+
+        Mockito.`when`(admissions.findAdmission("doc")).thenReturn(null)
+        Mockito.`when`(contacts.existsByOrcidId("doc")).thenReturn(true)
+        val contactProtected = service.propose("doc", complete, emptyList(), ruleClock.instant())
+        assertEquals("PROTECTED", contactProtected.phase)
+        assertEquals("CONTACT_PRESENT", contactProtected.reason)
+
+        Mockito.verifyNoInteractions(repair, archive, papers)
+    }
+
     @Test fun `virtual identity refuses either incompatible frozen name even when live names are empty`() {
         for (profile in listOf(
             ruleSnapshot().profile.copy(givenNames = "FrozenWrong", familyNames = "", identityVerification = null),

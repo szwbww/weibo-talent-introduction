@@ -40,9 +40,10 @@ class RetainedPaperIdentityService(private val archive: DiscoveryPaperArchiveSer
     fun propose(docId: String, snapshot: VerificationSnapshot, frozen: List<PaperSourceRef>, at: Instant,
         sourceExecutionId: Long? = null, sourceName: String? = null, sourceItemKey: String? = null): RetainedIdentityProposal {
         fun result(phase: String, reason: String, refs: List<PaperSourceRef> = frozen) = RetainedIdentityProposal(null, refs, reason, phase)
-        val protection = inspect(docId, null)
+        val identityComplete = snapshot.identityValid && !snapshot.profile.givenNames.isNullOrBlank() && !snapshot.profile.familyNames.isNullOrBlank()
+        val protection = inspect(docId, null, requireIdentityRepair = !identityComplete)
         if (protection != null) return result(protection.first, protection.second)
-        if (snapshot.identityValid && !snapshot.profile.givenNames.isNullOrBlank() && !snapshot.profile.familyNames.isNullOrBlank())
+        if (identityComplete)
             return result("UNCHANGED", "IDENTITY_ALREADY_COMPLETE")
         val refs = try {
             if (frozen.isNotEmpty()) frozen else {
@@ -131,7 +132,7 @@ class RetainedPaperIdentityService(private val archive: DiscoveryPaperArchiveSer
         return RetainedIdentityReceipt("APPLIED", repaired.outcome.name, repaired.layers, effective)
     }
 
-    private fun inspect(docId: String, incoming: AuthorEmail?): Pair<String, String>? = try {
+    private fun inspect(docId: String, incoming: AuthorEmail?, requireIdentityRepair: Boolean = true): Pair<String, String>? = try {
         val layers = levels.associateWith { writer.readDiscoveryDocument(it, docId) }
         val raw = layers[ExpertIndexLevel.RAW]?.source
         when {
@@ -149,7 +150,7 @@ class RetainedPaperIdentityService(private val archive: DiscoveryPaperArchiveSer
                     (listOf(docId) + orcids).any(contacts::existsByOrcidId) || contacts.findFirstByExpertEmailOrderByUpdatedAtDesc(email) != null ||
                         aliases.findContactByEmailOrAlias(email) != null -> "PROTECTED" to "CONTACT_PRESENT"
                     writer.findDiscoveryHitsByEmail(email).map { it.docId }.distinct() != listOf(docId) -> "CONFLICT" to "EMAIL_NOT_UNIQUE"
-                    sources.any { source -> listOf("hIndex", "citationCount", "worksCount", "researchFields", "researchFieldIds", "recentWorkTitles", "patentTitles", "disciplineCategory", "enrichedAt").any {
+                    requireIdentityRepair && sources.any { source -> listOf("hIndex", "citationCount", "worksCount", "researchFields", "researchFieldIds", "recentWorkTitles", "patentTitles", "disciplineCategory", "enrichedAt").any {
                         when (val value = source[it]) { null -> false; is Collection<*> -> value.isNotEmpty(); is String -> value.isNotBlank(); else -> true }
                     } } -> "PROTECTED" to "LEGACY_ACADEMIC_FIELDS"
                     listOf("orcid", "openAlexAuthorId").any { key -> (sources.flatMap { source ->
