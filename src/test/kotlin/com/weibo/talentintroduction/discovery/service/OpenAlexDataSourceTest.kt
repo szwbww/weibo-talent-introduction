@@ -2341,4 +2341,23 @@ class OpenAlexDataSourceTest {
 
         assertThrows(HttpServerErrorException::class.java) { dataSource.fetchWorkByDoi("10.7717/peerj.4375") }
     }
+
+    @Test
+    fun `fetchWorkByDoiWithHash appends politeEmail with query separator instead of ampersand`() {
+        val politeProps = properties.copy(politeEmail = "ops@example.com")
+        val politePolicy = OpenAlexRequestPolicy(politeProps, TestTimeSource(), budgetStore)
+        val politeSource = OpenAlexDataSource(restTemplate, politeProps, europePmc, pdfExtractor, unpaywallClient, politePolicy)
+        stubWorksResponse(singleWorkJson(doi = "10.48550/arxiv.2610.21084", pmid = "29456894"))
+        val urlCaptor = org.mockito.ArgumentCaptor.forClass(String::class.java)
+
+        val lookup = politeSource.fetchWorkByDoiWithHash("10.48550/arXiv.2610.21084")
+
+        Mockito.verify(restTemplate).exchange(
+            urlCaptor.capture(), Mockito.eq(HttpMethod.GET), Mockito.nullable(HttpEntity::class.java),
+            Mockito.eq(com.fasterxml.jackson.databind.JsonNode::class.java)
+        )
+        assertEquals("https://api.openalex.org/works/doi:10.48550/arXiv.2610.21084?mailto=ops@example.com", urlCaptor.value)
+        assertNotNull(lookup)
+        assertEquals("10.48550/arxiv.2610.21084", lookup!!.paper.doi)
+    }
 }

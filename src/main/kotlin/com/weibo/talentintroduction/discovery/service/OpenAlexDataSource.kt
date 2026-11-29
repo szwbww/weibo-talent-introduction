@@ -353,7 +353,8 @@ class OpenAlexDataSource(
         fetchSingletonWorkWithHash(locator, matches)?.paper
 
     private fun fetchSingletonWorkWithHash(locator: String, matches: (PaperMetadata) -> Boolean): OpenAlexWorkLookup? {
-        val url = "${properties.baseUrl}/works/$locator" + mailtoSuffix()
+        val mailto = if (properties.politeEmail.isNotBlank()) "?mailto=${properties.politeEmail}" else ""
+        val url = "${properties.baseUrl}/works/$locator$mailto"
         val response = try {
             if (properties.requestDelayMs > 0) Thread.sleep(properties.requestDelayMs)
             getJson(RequestKind.DISCOVERY, Operation.SINGLETON, url) ?: return null
