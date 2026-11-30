@@ -536,6 +536,144 @@ class BatchRecipientStatisticsCacheTest {
         assertEquals(1, computations.get())
     }
 
+    @Test
+    fun `slow refresh returns REFRESHING after syncWaitMillis and completes asynchronously via watchdog-guarded worker`() {
+        cache.syncWaitMillis = 50
+        cache.timeoutMillis = 10_000
+        val started = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        compute = {
+            started.countDown()
+            await(release)
+            summary(456)
+        }
+        try {
+            val initial = cache.statistics(snapshot(), refresh = true)
+            assertEquals(BatchRecipientStatisticsState.REFRESHING, initial.state)
+            assertNull(initial.summary)
+            await(started)
+
+            release.countDown()
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+            var current = cache.statistics(snapshot(), cacheOnly = true)
+            while (current.state == BatchRecipientStatisticsState.REFRESHING && System.nanoTime() < deadline) {
+                Thread.sleep(10)
+                current = cache.statistics(snapshot(), cacheOnly = true)
+            }
+            assertEquals(BatchRecipientStatisticsState.READY, current.state)
+            assertEquals(456, current.summary?.totalSendable)
+        } finally {
+            release.countDown()
+        }
+    }
+
+    @Test
+    fun `async refresh exceeding timeoutMillis is terminated by watchdog and frees worker slot`() {
+        cache.syncWaitMillis = 20
+        cache.timeoutMillis = 150
+        val interrupted = CountDownLatch(1)
+        compute = {
+            try {
+                CountDownLatch(1).await()
+            } catch (ex: InterruptedException) {
+                interrupted.countDown()
+                throw ex
+            }
+            summary(999)
+        }
+
+        val initial = cache.statistics(snapshot(), refresh = true)
+        assertEquals(BatchRecipientStatisticsState.REFRESHING, initial.state)
+        await(interrupted)
+
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+        var current = cache.statistics(snapshot(), cacheOnly = true)
+        while (current.state == BatchRecipientStatisticsState.REFRESHING && System.nanoTime() < deadline) {
+            Thread.sleep(10)
+            current = cache.statistics(snapshot(), cacheOnly = true)
+        }
+        assertEquals(BatchRecipientStatisticsState.ERROR, current.state)
+        assertEquals("STATISTICS_TIMEOUT", current.errorCode)
+
+        cache.syncWaitMillis = 15_000
+        cache.timeoutMillis = 10_000
+        compute = { summary(789) }
+        val recovered = cache.statistics(snapshot(2), refresh = true)
+        assertEquals(BatchRecipientStatisticsState.READY, recovered.state)
+        assertEquals(789, recovered.summary?.totalSendable)
+    }
+
+    @Test
+    fun `cached error expires after errorTtlMillis back to MISS or prior READY summary`() {
+        cache.errorTtlMillis = 60_000
+        compute = { throw IllegalStateException("temporary ES outage") }
+        val firstFail = cache.statistics(snapshot(1))
+        assertEquals(BatchRecipientStatisticsState.ERROR, firstFail.state)
+        assertEquals("STATISTICS_UNAVAILABLE", firstFail.errorCode)
+        assertEquals(BatchRecipientStatisticsState.ERROR, cache.statistics(snapshot(1), cacheOnly = true).state)
+
+        clock.advance(Duration.ofMillis(60_000))
+        val expiredFirstFail = cache.statistics(snapshot(1), cacheOnly = true)
+        assertEquals(BatchRecipientStatisticsState.MISS, expiredFirstFail.state)
+        assertNull(expiredFirstFail.errorCode)
+        assertNull(expiredFirstFail.summary)
+
+        compute = { summary(200) }
+        val ready = cache.statistics(snapshot(2))
+        assertEquals(BatchRecipientStatisticsState.READY, ready.state)
+
+        compute = { throw IllegalStateException("refresh failed") }
+        val refreshFail = cache.statistics(snapshot(2), refresh = true)
+        assertEquals(BatchRecipientStatisticsState.ERROR, refreshFail.state)
+        assertEquals(200, refreshFail.summary?.totalSendable)
+
+        clock.advance(Duration.ofMillis(60_000))
+        val expiredRefreshFail = cache.statistics(snapshot(2), cacheOnly = true)
+        assertEquals(BatchRecipientStatisticsState.READY, expiredRefreshFail.state)
+        assertNull(expiredRefreshFail.errorCode)
+        assertEquals(200, expiredRefreshFail.summary?.totalSendable)
+        assertEquals(ready.cachedAt, expiredRefreshFail.cachedAt)
+    }
+
+    @Test
+    fun `interrupted caller does not cancel shared single-flight worker or poison cache`() {
+        val started = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        compute = {
+            started.countDown()
+            await(release)
+            summary(555)
+        }
+        val callerInterrupted = CountDownLatch(1)
+        val callerResult = AtomicReference<BatchRecipientStatisticsEnvelope>()
+        val caller = Thread {
+            Thread.currentThread().interrupt()
+            callerResult.set(cache.statistics(snapshot(), refresh = true))
+            callerInterrupted.countDown()
+        }
+        try {
+            caller.start()
+            await(started)
+            await(callerInterrupted)
+            assertEquals(BatchRecipientStatisticsState.ERROR, callerResult.get().state)
+            assertEquals("STATISTICS_CANCELLED", callerResult.get().errorCode)
+            assertEquals(BatchRecipientStatisticsState.REFRESHING, cache.statistics(snapshot(), cacheOnly = true).state)
+
+            release.countDown()
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+            var current = cache.statistics(snapshot(), cacheOnly = true)
+            while (current.state == BatchRecipientStatisticsState.REFRESHING && System.nanoTime() < deadline) {
+                Thread.sleep(10)
+                current = cache.statistics(snapshot(), cacheOnly = true)
+            }
+            assertEquals(BatchRecipientStatisticsState.READY, current.state)
+            assertEquals(555, current.summary?.totalSendable)
+        } finally {
+            release.countDown()
+            caller.join(5_000)
+        }
+    }
+
     private fun newCache() = BatchRecipientStatisticsCache(outreach, templates, mapper).also { it.clock = clock }
 
     private fun snapshot(templateId: Long = 7L) = BatchExecutionSnapshot(

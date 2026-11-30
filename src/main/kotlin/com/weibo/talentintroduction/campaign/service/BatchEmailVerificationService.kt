@@ -91,7 +91,10 @@ class BatchEmailVerificationService(
         if (normalized.isEmpty()) return emptySet()
         return normalized.chunked(BatchEmailVerificationRepository.MAX_HISTORY_EMAILS)
             .asSequence()
-            .flatMap { repository.findReusableByEmails(it, now).asSequence() }
+            .flatMap { batch ->
+                RecipientStatisticsCancellation.checkActive()
+                repository.findReusableByEmails(batch, now).asSequence()
+            }
             .filter { it.providerState == STATE_UNDELIVERABLE }
             .map { it.email }
             .toSet()
@@ -115,6 +118,7 @@ class BatchEmailVerificationService(
         if (normalized.isEmpty()) return emptyMap()
         val states = LinkedHashMap<String, String>(normalized.size)
         normalized.chunked(BatchEmailVerificationRepository.MAX_HISTORY_EMAILS).forEach { batch ->
+            RecipientStatisticsCancellation.checkActive()
             repository.findReusableByEmails(batch, now).forEach { row ->
                 val state = row.providerState?.trim().orEmpty()
                 if (state.isNotEmpty()) states.putIfAbsent(row.email, state)

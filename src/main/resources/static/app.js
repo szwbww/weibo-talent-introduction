@@ -5010,7 +5010,14 @@ async function api(path, options = {}) {
         });
         await handleAuthResponse(response);
         const text = await response.text();
-        const data = text ? JSON.parse(text) : null;
+        let data = null;
+        if (text) {
+            try {
+                data = JSON.parse(text);
+            } catch (parseErr) {
+                if (response.ok) throw parseErr;
+            }
+        }
         if (!response.ok) {
             const message = data?.message || `${response.status} ${response.statusText}`;
             const error = new Error(message);
@@ -5021,7 +5028,9 @@ async function api(path, options = {}) {
         return data;
     } catch (e) {
         if (controller && controller.signal.aborted) {
-            throw new Error(`请求超时（${Math.round(timeoutMs / 1000)} 秒）`);
+            const timeoutError = new Error(`请求超时（${Math.round(timeoutMs / 1000)} 秒）`);
+            timeoutError.isTimeout = true;
+            throw timeoutError;
         }
         throw e;
     } finally {
@@ -25253,11 +25262,18 @@ function renderRecipientStatistics(kind, envelope, snapshot, loading) {
     if (!hint) return;
     var res = envelope.summary;
     var hasValue = Boolean(res && res.totalSendable !== null && res.totalSendable !== undefined);
+    var errorMessage = function(code) {
+        if (code === "STATISTICS_TIMEOUT") return "统计超时，请缩小筛选范围后重试。";
+        if (code === "STATISTICS_BUSY") return "当前统计任务繁忙，请稍后重试。";
+        if (code === "TEMPLATE_CHANGED_DURING_STATISTICS") return "统计期间模板已变更，请重试。";
+        if (code === "STATISTICS_INVALID_REQUEST") return "当前任务条件或所选模板不可用，请检查模板配置后重试。";
+        return "统计不可用，可重试。";
+    };
     setRecipientPreviewState(kind, envelope.state, hasValue, loading, envelope.stale);
     if (!hasValue) {
-        hint.textContent = envelope.state === "ERROR" ?
-            (envelope.errorCode === "STATISTICS_TIMEOUT" ? "统计超时，请缩小筛选范围后重试。" : "统计不可用，可重试。") :
-            (envelope.state === "REFRESHING" ? "正在统计当前条件…" : "尚未统计，点击‘统计并缓存’获取参考人数。");
+        hint.textContent = envelope.state === "ERROR"
+            ? errorMessage(envelope.errorCode)
+            : (envelope.state === "REFRESHING" ? "正在统计当前条件…" : "尚未统计，点击‘统计并缓存’获取参考人数。");
         return;
     }
     var numberText = function(value) {
@@ -25296,6 +25312,14 @@ function renderRecipientStatistics(kind, envelope, snapshot, loading) {
     }
     if (res.partial) html += "<span class=\"batch-gate-warnline\">诊断仅覆盖部分候选；不是全量排除分析。</span>";
     if (envelope.stale) html += "<span class=\"batch-gate-warnline\">缓存已超过24小时，请按需刷新。</span>";
+    if (envelope.state === "ERROR" && (
+        envelope.errorCode === "STATISTICS_TIMEOUT" ||
+        envelope.errorCode === "STATISTICS_BUSY" ||
+        envelope.errorCode === "TEMPLATE_CHANGED_DURING_STATISTICS" ||
+        envelope.errorCode === "STATISTICS_INVALID_REQUEST"
+    )) {
+        html += "<span class=\"batch-gate-warnline\">" + escapeHtml(errorMessage(envelope.errorCode)) + "</span>";
+    }
     hint.innerHTML = html;
 }
 
@@ -25324,7 +25348,7 @@ function refreshRecipientPreview(kind, mode) {
         return seq === recipientPreviewRequestSeq[kind] && identity === JSON.stringify(now);
     };
     return api("/api/mail/batch-send/recipients/statistics?" + (refresh ? "refresh=true" : "cacheOnly=true"), {
-        method: "POST", body: JSON.stringify(snapshot), timeoutMs: refresh ? 125000 : 10000
+        method: "POST", body: JSON.stringify(snapshot), timeoutMs: refresh ? 30000 : 10000
     }).then(function(envelope) {
         if (!current()) return;
         if (envelope.state === "REFRESHING" && Date.now() - startedAt >= 130000) {
@@ -25346,9 +25370,14 @@ function refreshRecipientPreview(kind, mode) {
             (!oldEnvelope || !oldEnvelope.cacheKey || data.cacheKey === oldEnvelope.cacheKey);
         var changedKey = data && data.state === "ERROR" && data.cacheKey &&
             oldEnvelope && oldEnvelope.cacheKey && data.cacheKey !== oldEnvelope.cacheKey;
+        var fallbackErrorCode = (data && data.state === "ERROR" && data.errorCode)
+            ? data.errorCode
+            : (error && (error.status === 504 || error.isTimeout)
+                ? "STATISTICS_TIMEOUT"
+                : (error && error.status === 400 ? "STATISTICS_INVALID_REQUEST" : null));
         var envelope = matching ? data : (changedKey
-            ? { state: "ERROR", cacheKey: data.cacheKey, summary: null, cachedAt: null }
-            : Object.assign({}, oldEnvelope || {}, { state: "ERROR" }));
+            ? { state: "ERROR", cacheKey: data.cacheKey, summary: null, cachedAt: null, errorCode: data.errorCode || null }
+            : Object.assign({}, oldEnvelope || {}, { state: "ERROR", errorCode: fallbackErrorCode }));
         hint.recipientStatistics = { identity: identity, envelope: envelope, loading: false };
         renderRecipientStatistics(kind, envelope, snapshot, false);
     });

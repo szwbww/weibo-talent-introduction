@@ -167,6 +167,7 @@ class BatchRecipientSelectionService(
         val review = discoveryReviewService ?: return emptyMap()
         val out = HashMap<String, com.weibo.talentintroduction.discovery.service.DiscoveryReviewResolvedAdmission>(profiles.size)
         profiles.chunked(admissionBatchSize).forEach { chunk ->
+            RecipientStatisticsCancellation.checkActive()
             val keys = chunk.map { profile ->
                 val docId = docIdOf(profile)
                 DiscoveryReviewAdmissionKey(

@@ -7929,6 +7929,63 @@ class ManualInitialOutreachServiceTest {
         assertStatisticsReadOnly()
     }
 
+    @Test
+    fun `strict statistics batches NEW retry mail records and skips redundant mget in preflight`() {
+        val campaign = Campaign(id = 10L, campaignCode = "MANUAL_OUTREACH",
+            campaignName = "Manual Outreach", description = null, senderAccountId = 1L)
+        Mockito.`when`(campaignRepository.findByCampaignCode("MANUAL_OUTREACH")).thenReturn(campaign)
+        val retryProfiles = (1..3).map { expert("BATCHRETRY$it", "batchretry$it@example.org") }
+        val esOnly = expert("BATCHESONLY", "batchesonly@example.org")
+        val contacts = retryProfiles.mapIndexed { index, profile ->
+            ExpertContact(id = index + 1L, campaignId = 10L, orcidId = profile.orcidId,
+                expertName = "Expert", expertEmail = profile.email!!, currentStatus = "NEW",
+                updatedAt = LocalDateTime.of(2026, 10, 1, 12, 0))
+        }
+        Mockito.doReturn(3L).`when`(expertContactRepository).findNewRetryUpperId(10L)
+        Mockito.doAnswer { invocation ->
+            val after = invocation.getArgument<Long?>(3)?.toInt() ?: 0
+            contacts.drop(after).take(invocation.getArgument(4))
+        }.`when`(expertContactRepository).findNewRetryPage(
+            anyLong(), anyLong(), Mockito.any(), Mockito.any(), anyInt()
+        )
+        Mockito.`when`(mailRecordRepository.findOutboundIntroductionByExpertContactIdIn(listOf(1L, 2L, 3L)))
+            .thenReturn(listOf(
+                MailRecord(
+                    expertContactId = 1L, direction = "OUTBOUND", mailType = "INTRODUCTION",
+                    sendStatus = "SENT", messageId = "m1", inReplyTo = null,
+                    subject = "s", body = "b", matchedQaRuleId = null,
+                    receivedAt = null, sentAt = LocalDateTime.now()
+                ),
+                MailRecord(
+                    expertContactId = 2L, direction = "OUTBOUND", mailType = "INTRODUCTION",
+                    sendStatus = "FAILED", messageId = "m2", inReplyTo = null,
+                    subject = "s", body = "b", matchedQaRuleId = null,
+                    receivedAt = null, sentAt = null, errorSummary = "PERMANENT: invalid"
+                )
+            ))
+        Mockito.`when`(expertSearchService.searchByOrcidIds(Mockito.anyList(), anyIndexLevel()))
+            .thenAnswer { invocation ->
+                val orcids = invocation.getArgument<List<String>>(0).toSet()
+                retryProfiles.filter { it.orcidId in orcids }
+            }
+        stubPagedExperts(listOf(esOnly))
+
+        val summary = service.countStrictStatistics(service.statisticsContext(runScheduledSnapshot()))
+
+        assertEquals(1, summary.retryable)
+        assertEquals(1, summary.pending)
+        assertEquals(2, summary.totalSendable)
+        Mockito.verify(mailRecordRepository, Mockito.times(1))
+            .findOutboundIntroductionByExpertContactIdIn(listOf(1L, 2L, 3L))
+        Mockito.verify(expertContactRepository, Mockito.never())
+            .findAllByCampaignIdAndCurrentStatusOrderByUpdatedAtDesc(anyLong(), Mockito.anyString())
+        Mockito.verify(mailRecordRepository, Mockito.never())
+            .findAllByExpertContactIdOrderByCreatedAtAsc(anyLong())
+        Mockito.verify(expertSearchService, Mockito.never())
+            .findByDocumentIdsStrict(anyIndexLevel(), Mockito.anyList())
+        assertStatisticsReadOnly()
+    }
+
     @ParameterizedTest
     @ValueSource(strings = ["null", "failed_shard", "timeout"])
     fun `strict PIT failure is ERROR without a fabricated zero and releases cursor`(failure: String) {

@@ -4,6 +4,7 @@ import com.weibo.talentintroduction.campaign.domain.RecipientScope
 import com.weibo.talentintroduction.campaign.repository.ExpertContactRepository
 import com.weibo.talentintroduction.discovery.domain.DiscoveryPersonIdentity
 import com.weibo.talentintroduction.discovery.domain.DiscoveryPersonMemberRecord
+import com.weibo.talentintroduction.discovery.domain.DiscoveryPersonRecord
 import com.weibo.talentintroduction.discovery.domain.DiscoveryPersonScope
 import com.weibo.talentintroduction.discovery.repository.DiscoveryPersonRepository
 import com.weibo.talentintroduction.discovery.service.DiscoveryPersonFeatureGate
@@ -184,12 +185,26 @@ class DiscoveryPersonRecipientService(
             groupPersonId[key] = personId
         }
 
+        val distinctPersonIds = groupPersonId.values.filterNotNull().distinct()
+        val batchContext = if (distinctPersonIds.size > 1) {
+            prefetchBatchContext(scope, groups, groupPersonId, distinctPersonIds)
+        } else null
+        val preferred = if (preferredDocIds.isEmpty()) emptySet() else preferredDocIds.map { docIdOfValue(it) }.toSet()
+
         val included = ArrayList<PersonRecipientTarget>(groups.size)
         val excluded = ArrayList<PersonRecipientTarget>()
         val reasonHits = LinkedHashMap<String, Int>()
 
         for ((key, groupProfiles) in groups) {
-            val target = decide(scope, groupPersonId[key], groupProfiles, preferredDocIds, onPerEmailSelection)
+            RecipientStatisticsCancellation.checkActive()
+            val target = decide(
+                scope,
+                groupPersonId[key],
+                groupProfiles,
+                preferred,
+                onPerEmailSelection,
+                batchContext
+            )
             if (target.exclusionReasons.isEmpty()) {
                 included += target
             } else {
@@ -200,21 +215,203 @@ class DiscoveryPersonRecipientService(
         return PersonRecipientSelection(included, excluded, reasonHits)
     }
 
+    private fun prefetchBatchContext(
+        scope: RecipientScope,
+        groups: Map<String, List<ExpertProfile>>,
+        groupPersonId: Map<String, String?>,
+        distinctPersonIds: List<String>
+    ): BatchPersonContext {
+        val repo = personRepository
+        val membersByPerson = HashMap<String, List<DiscoveryPersonMemberRecord>>(distinctPersonIds.size)
+        val unreadablePersons = HashSet<String>()
+        if (repo != null) {
+            RecipientStatisticsCancellation.checkActive()
+            val fetched = try {
+                repo.findMembersByPersons(distinctPersonIds)
+            } catch (_: Exception) {
+                RecipientStatisticsCancellation.checkActive()
+                null
+            }
+            if (fetched != null) {
+                for (pid in distinctPersonIds) {
+                    RecipientStatisticsCancellation.checkActive()
+                    val rows = fetched[pid]
+                    if (rows != null) {
+                        membersByPerson[pid] = rows
+                    } else {
+                        try {
+                            membersByPerson[pid] = repo.findMembersByPerson(pid)
+                        } catch (_: Exception) {
+                            RecipientStatisticsCancellation.checkActive()
+                            unreadablePersons += pid
+                        }
+                    }
+                }
+            } else {
+                for (pid in distinctPersonIds) {
+                    RecipientStatisticsCancellation.checkActive()
+                    try {
+                        membersByPerson[pid] = repo.findMembersByPerson(pid)
+                    } catch (_: Exception) {
+                        RecipientStatisticsCancellation.checkActive()
+                        unreadablePersons += pid
+                    }
+                }
+            }
+        }
+
+        val memberDocIdsByPerson = LinkedHashMap<String, List<String>>(distinctPersonIds.size)
+        val allMemberDocIds = LinkedHashSet<String>()
+        for ((key, groupProfiles) in groups) {
+            val personId = groupPersonId[key] ?: continue
+            if (personId in unreadablePersons) continue
+            val records = membersByPerson[personId].orEmpty()
+            val memberDocIds = LinkedHashSet<String>().apply {
+                records.forEach { add(it.expertDocId) }
+                groupProfiles.forEach { add(docIdOf(it)) }
+            }.toList()
+            memberDocIdsByPerson[personId] = memberDocIds
+            allMemberDocIds.addAll(memberDocIds)
+        }
+
+        val profilesByDocIdAndLevel = HashMap<String, MutableMap<ExpertIndexLevel, ExpertProfile>>(allMemberDocIds.size)
+        val failedLevelsByDocId = HashMap<String, MutableSet<String>>()
+        val search = expertSearchService
+        if (search != null && allMemberDocIds.isNotEmpty()) {
+            val levelNames = (scope.funnelLevels + ExpertIndexLevel.values().map { it.name }).distinct()
+            for (chunk in allMemberDocIds.toList().chunked(BATCH_CHUNK_SIZE)) {
+                for (levelName in levelNames) {
+                    RecipientStatisticsCancellation.checkActive()
+                    val level = runCatching { ExpertIndexLevel.valueOf(levelName) }.getOrNull() ?: continue
+                    val current = try {
+                        search.findByDocumentIdsStrict(level, chunk)
+                    } catch (_: Exception) {
+                        RecipientStatisticsCancellation.checkActive()
+                        chunk.forEach { docId ->
+                            failedLevelsByDocId.getOrPut(docId) { LinkedHashSet() } += levelName
+                        }
+                        continue
+                    }
+                    current.forEach { profile ->
+                        val docId = docIdOf(profile)
+                        profilesByDocIdAndLevel.getOrPut(docId) { LinkedHashMap() }[level] = profile
+                    }
+                }
+            }
+        }
+
+        val groupsByPerson = HashMap<String, LoadedGroup>(memberDocIdsByPerson.size)
+        val protectionProfiles = ArrayList<ExpertProfile>()
+        val seenProtectionDocs = HashSet<String>()
+        val scopeCandidateProfiles = ArrayList<ExpertProfile>()
+        val seenScopeCandidateDocs = HashSet<String>()
+        val allCandidateOrcids = LinkedHashSet<String>()
+
+        for ((personId, memberDocIds) in memberDocIdsByPerson) {
+            RecipientStatisticsCancellation.checkActive()
+            val byDocIdMap = LinkedHashMap<String, MutableMap<ExpertIndexLevel, ExpertProfile>>(memberDocIds.size)
+            val candidateDocIds = LinkedHashSet<String>()
+            val failedLevels = LinkedHashSet<String>()
+            for (docId in memberDocIds) {
+                val levelMap = profilesByDocIdAndLevel[docId]
+                byDocIdMap[docId] = levelMap?.toMutableMap() ?: LinkedHashMap()
+                if (levelMap != null) {
+                    for (levelName in scope.funnelLevels) {
+                        val level = runCatching { ExpertIndexLevel.valueOf(levelName) }.getOrNull() ?: continue
+                        if (level in levelMap) candidateDocIds += docId
+                    }
+                }
+                failedLevelsByDocId[docId]?.let { failedLevels.addAll(it) }
+            }
+            val group = LoadedGroup(byDocIdMap, candidateDocIds, failedLevels)
+            groupsByPerson[personId] = group
+            val recordsMap = membersByPerson[personId].orEmpty().associateBy { it.expertDocId }
+            if (currentFactsFailure(group, recordsMap) == null) {
+                for (docId in memberDocIds) {
+                    val profile = group.primary(docId) ?: continue
+                    if (seenProtectionDocs.add(docIdOf(profile))) protectionProfiles += profile
+                    if (docId in group.candidateDocIds && seenScopeCandidateDocs.add(docIdOf(profile))) {
+                        scopeCandidateProfiles += profile
+                    }
+                    if (profile.orcidId.isNotBlank()) allCandidateOrcids += profile.orcidId
+                }
+            }
+        }
+
+        RecipientStatisticsCancellation.checkActive()
+        val protectionSelection = if (protectionProfiles.isEmpty()) {
+            RecipientSelection.EMPTY
+        } else {
+            batchRecipientSelectionService.selectProtection(protectionProfiles)
+        }
+        val protectionDecisionByDocId = (protectionSelection.included + protectionSelection.excluded)
+            .associateBy { it.docId }
+
+        val boundOrcids = HashSet<String>()
+        val contactRepo = expertContactRepository
+        if (contactRepo != null && allCandidateOrcids.isNotEmpty()) {
+            for (chunk in allCandidateOrcids.toList().chunked(BATCH_CHUNK_SIZE)) {
+                RecipientStatisticsCancellation.checkActive()
+                contactRepo.findByOrcidIdIn(chunk).forEach { contact ->
+                    if (!contact.boundSenderAccountCode.isNullOrBlank()) {
+                        boundOrcids += contact.orcidId.trim().lowercase(Locale.ROOT)
+                    }
+                }
+            }
+        }
+
+        RecipientStatisticsCancellation.checkActive()
+        val scopeSelection = if (scopeCandidateProfiles.isEmpty()) {
+            RecipientSelection.EMPTY
+        } else {
+            batchRecipientSelectionService.select(scope, scopeCandidateProfiles)
+        }
+        val scopeDecisionByDocId = (scopeSelection.included + scopeSelection.excluded)
+            .associateBy { it.docId }
+
+        val personsById = HashMap<String, DiscoveryPersonRecord?>(distinctPersonIds.size)
+        if (repo != null) {
+            RecipientStatisticsCancellation.checkActive()
+            val fetchedPersons = repo.findPersons(distinctPersonIds)
+            for (pid in distinctPersonIds) {
+                personsById[pid] = if (pid in fetchedPersons) fetchedPersons[pid] else repo.findPerson(pid)
+            }
+        }
+
+        return BatchPersonContext(
+            membersByPerson = membersByPerson,
+            unreadablePersons = unreadablePersons,
+            groupsByPerson = groupsByPerson,
+            protectionDecisionByDocId = protectionDecisionByDocId,
+            boundOrcids = boundOrcids,
+            scopeDecisionByDocId = scopeDecisionByDocId,
+            personsById = personsById
+        )
+    }
+
     private fun decide(
         scope: RecipientScope,
         personId: String?,
         inBatch: List<ExpertProfile>,
-        preferredDocIds: Set<String>,
-        onPerEmailSelection: ((RecipientSelection) -> Unit)?
+        preferred: Set<String>,
+        onPerEmailSelection: ((RecipientSelection) -> Unit)?,
+        batchContext: BatchPersonContext? = null
     ): PersonRecipientTarget {
         // 非人物档案：保持逐邮箱选择（不含抑制/联系人判定 —— 由下游原流程负责），范围外行为不变。
         if (personId == null) return decideNonPerson(scope, inBatch.single(), onPerEmailSelection)
 
         // I-2/V-5：当前整组成员 = 04 关系 + 本批；关系读取失败即整组不可复验，fail-closed。
-        val records = try {
-            personRepository?.findMembersByPerson(personId).orEmpty()
-        } catch (e: Exception) {
-            return excluded(personId, inBatch.map { docIdOf(it) }, PersonRecipientReasonKeys.PERSON_UNREADABLE)
+        val records = if (batchContext != null) {
+            if (personId in batchContext.unreadablePersons) {
+                return excluded(personId, inBatch.map { docIdOf(it) }, PersonRecipientReasonKeys.PERSON_UNREADABLE)
+            }
+            batchContext.membersByPerson[personId].orEmpty()
+        } else {
+            try {
+                personRepository?.findMembersByPerson(personId).orEmpty()
+            } catch (e: Exception) {
+                return excluded(personId, inBatch.map { docIdOf(it) }, PersonRecipientReasonKeys.PERSON_UNREADABLE)
+            }
         }
         val memberDocIds = LinkedHashSet<String>().apply {
             records.forEach { add(it.expertDocId) }
@@ -222,7 +419,7 @@ class DiscoveryPersonRecipientService(
         }.toList()
 
         // 1. 人物硬保护：先读**整个有效组**的**当前**档案（含不满足当前筛选或不在当前层的成员）。
-        val group = loadGroupProfiles(scope, memberDocIds)
+        val group = batchContext?.groupsByPerson?.get(personId) ?: loadGroupProfiles(scope, memberDocIds)
         // 1a. V-5/V-2：逐个成员按当前持久化档案复验（实时 discovered 范围 + 登记指纹）；调用方传入的
         //     页面快照不作数。读不到/范围失效/指纹不符 → 整组 fail-closed 并给出显式原因。
         currentFactsFailure(group, records.associateBy { it.expertDocId })?.let { reason ->
@@ -232,8 +429,12 @@ class DiscoveryPersonRecipientService(
 
         // 1b. 人物级准入：用**不带本次筛选**的准入 scope 读取整组持久结论 —— 不满足当前筛选
         //     （如邮箱域/研发类型）或不在当前层的成员的人工 HOLD/身份冲突同样可见，不能用另一成员绕过。
-        val protection = batchRecipientSelectionService.selectProtection(profiles)
-        val hardReasons = protection.excluded.mapNotNull { decision ->
+        val protectionExcluded = if (batchContext != null) {
+            profiles.mapNotNull { batchContext.protectionDecisionByDocId[docIdOf(it)] }.filter { !it.included }
+        } else {
+            batchRecipientSelectionService.selectProtection(profiles).excluded
+        }
+        val hardReasons = protectionExcluded.mapNotNull { decision ->
             when (decision.admissionState) {
                 RecipientAdmissionState.MANUAL_REJECTED -> RecipientAdmissionReasonKeys.MANUAL_REJECTED
                 RecipientAdmissionState.IDENTITY_CHANGED -> RecipientAdmissionReasonKeys.IDENTITY_CHANGED
@@ -245,13 +446,34 @@ class DiscoveryPersonRecipientService(
         }
 
         // 1c. 人物级历史保护：整个有效组任一成员已有绑定联系人（历史首封已发/已联系）→ 整组排除。
-        if (hasBoundMemberContact(profiles)) {
+        val hasBound = if (batchContext != null) {
+            profiles.any { it.orcidId.isNotBlank() && it.orcidId.trim().lowercase(Locale.ROOT) in batchContext.boundOrcids }
+        } else {
+            hasBoundMemberContact(profiles)
+        }
+        if (hasBound) {
             return excluded(personId, memberDocIds, PersonRecipientReasonKeys.ALREADY_CONTACTED)
         }
 
         // 2. 具体邮箱：只对**当前 scope 层**的成员执行原 scope、准入、验证与抑制。
         val candidates = memberDocIds.filter { it in group.candidateDocIds }.mapNotNull { group.primary(it) }
-        val selection = batchRecipientSelectionService.select(scope, candidates)
+        val selection = if (batchContext != null && candidates.isNotEmpty()) {
+            val personIncluded = ArrayList<RecipientDecision>()
+            val personExcluded = ArrayList<RecipientDecision>()
+            val personReasonHits = LinkedHashMap<String, Int>()
+            for (candidate in candidates) {
+                val decision = batchContext.scopeDecisionByDocId[docIdOf(candidate)] ?: continue
+                if (decision.included) {
+                    personIncluded += decision
+                } else {
+                    BatchRecipientSelectionService.reasonKeysOf(decision).forEach { personReasonHits.merge(it, 1, Int::plus) }
+                    personExcluded += decision
+                }
+            }
+            RecipientSelection(personIncluded, personExcluded, personReasonHits)
+        } else {
+            batchRecipientSelectionService.select(scope, candidates)
+        }
         onPerEmailSelection?.invoke(selection)
         val includedDocIds = selection.includedDocIds
 
@@ -268,8 +490,7 @@ class DiscoveryPersonRecipientService(
         }
 
         // 4. 安全重试沿用原尝试地址：命中 preferred 时只能用该地址，不合格则不换址。
-        val preferred = preferredDocIds.map { docIdOfValue(it) }.toSet()
-        val preferredMember = memberDocIds.firstOrNull { it in preferred }
+        val preferredMember = if (preferred.isEmpty()) null else memberDocIds.firstOrNull { it in preferred }
         val selected = if (preferredMember != null) {
             qualified.firstOrNull { docIdOf(it) == preferredMember }
                 ?: return PersonRecipientTarget(
@@ -277,7 +498,7 @@ class DiscoveryPersonRecipientService(
                     listOf(PersonRecipientReasonKeys.PREFERRED_ADDRESS_INELIGIBLE)
                 )
         } else {
-            pickQualified(qualified, personId)
+            pickQualified(qualified, personId, batchContext)
         }
 
         return PersonRecipientTarget(
@@ -401,13 +622,35 @@ class DiscoveryPersonRecipientService(
      * I-2: 选址确定性 —— 显示代表档案（04 `primaryDocId`）的邮箱仅在合格时优先；
      * 否则验证可信级别降序（null 最后）、docId 升序。
      */
-    private fun pickQualified(qualified: List<ExpertProfile>, personId: String): ExpertProfile {
-        val primaryDocId = personRepository?.findPerson(personId)?.primaryDocId
+    private fun pickQualified(
+        qualified: List<ExpertProfile>,
+        personId: String,
+        batchContext: BatchPersonContext? = null
+    ): ExpertProfile {
+        val primaryDocId = if (batchContext != null) {
+            batchContext.personsById[personId]?.primaryDocId
+        } else {
+            personRepository?.findPerson(personId)?.primaryDocId
+        }
         return qualified.sortedWith(
             compareByDescending<ExpertProfile> { primaryDocId != null && docIdOf(it) == primaryDocId }
                 .thenByDescending { it.emailVerifiedLevel ?: Int.MIN_VALUE }
                 .thenBy { docIdOf(it) }
         ).first()
+    }
+
+    private data class BatchPersonContext(
+        val membersByPerson: Map<String, List<DiscoveryPersonMemberRecord>>,
+        val unreadablePersons: Set<String>,
+        val groupsByPerson: Map<String, LoadedGroup>,
+        val protectionDecisionByDocId: Map<String, RecipientDecision>,
+        val boundOrcids: Set<String>,
+        val scopeDecisionByDocId: Map<String, RecipientDecision>,
+        val personsById: Map<String, DiscoveryPersonRecord?>
+    )
+
+    private companion object {
+        const val BATCH_CHUNK_SIZE = 500
     }
 
     /**

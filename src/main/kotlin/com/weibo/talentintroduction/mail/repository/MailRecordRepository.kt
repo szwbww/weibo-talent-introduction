@@ -891,6 +891,16 @@ interface MailRecordRepository : CrudRepository<MailRecord, Long> {
         accountScope: String?,
         excludedAccountCode: String?
     ): MailRecord?
+
+    @Query(
+        """
+        SELECT * FROM mail_record
+        WHERE expert_contact_id IN (:contactIds)
+          AND direction = 'OUTBOUND'
+          AND mail_type = 'INTRODUCTION'
+        """
+    )
+    fun findOutboundIntroductionByExpertContactIdIn(contactIds: Collection<Long>): List<MailRecord>
 }
 
 data class MailboxExpertSummaryRow(

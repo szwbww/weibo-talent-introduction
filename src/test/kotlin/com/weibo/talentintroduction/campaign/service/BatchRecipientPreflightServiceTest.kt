@@ -168,6 +168,17 @@ class BatchRecipientPreflightServiceTest {
     }
 
     @Test
+    fun `preflightForStatistics stops on checkActive before DB reads`() {
+        val profiles = listOf(expert("A"), expert("B"))
+        org.junit.jupiter.api.Assertions.assertThrows(java.util.concurrent.TimeoutException::class.java) {
+            service.preflightForStatistics(input(profiles), null) {
+                throw java.util.concurrent.TimeoutException("expired")
+            }
+        }
+        Mockito.verifyNoInteractions(review, readRepository, emailVerificationService, composer)
+    }
+
+    @Test
     fun `GA-2 fixture yields 10 4 6 3 with six overlappable reason hits (MAIN G-2 M-3)`() {
         val all = (1..10).map { "D%02d".format(it) }
         stubAdmissions(*all.toTypedArray())

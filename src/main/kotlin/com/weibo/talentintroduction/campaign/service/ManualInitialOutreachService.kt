@@ -66,6 +66,7 @@ import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.ZoneId
 import java.util.UUID
+import java.util.concurrent.TimeUnit
 import kotlin.math.ceil
 
 enum class ExecutionMode { AUTO, MANUAL }
@@ -623,17 +624,29 @@ class ManualInitialOutreachService(
 
     /** Strict reads fail closed; the legacy preview deliberately retains its original contract. */
     fun countStrictStatistics(context: BatchRecipientStatisticsContext): PendingOutreachSummary {
+        val startedNanos = System.nanoTime()
         val checkActive = { checkStatisticsActive() }
         checkActive()
         val templateKeys = if (context.snapshot.gateFilterEnabled &&
             context.scope.mailType == BatchSendType.INTRODUCTION.name) {
             introductionMailComposer.statisticsTemplateEvaluator(context.snapshot.templateId)
         } else null
+        val scanStartedNanos = System.nanoTime()
         val summary = countStatistics(context.snapshot, context.scope, strict = true, templateKeys = templateKeys)
+        val scanMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - scanStartedNanos)
         checkActive()
         if (context.scope.mailType == BatchSendType.INTRODUCTION.name) return summary
+        val preflightStartedNanos = System.nanoTime()
         val preflight = strictPreflight(context.snapshot, context.scope, templateKeys)
-        return summary.withDiagnostics(preflight)
+        val preflightMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - preflightStartedNanos)
+        val result = summary.withDiagnostics(preflight)
+        val totalMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedNanos)
+        log.info(
+            "Strict recipient statistics completed: mailType={}, retryable={}, pending={}, totalSendable={}, baseline={}, partial={}, retryMs={}, esScanMs={}, preflightMs={}, totalMs={}",
+            context.scope.mailType, result.retryable, result.pending, result.totalSendable, result.baseline, result.partial,
+            0L, scanMs, preflightMs, totalMs
+        )
+        return result
     }
 
     private fun PendingOutreachSummary.withDiagnostics(result: BatchRecipientPreflightResult) = copy(
@@ -670,9 +683,7 @@ class ManualInitialOutreachService(
                 checkStatisticsActive()
                 val page = cursor.nextPage()
                 if (page.profiles.isEmpty()) break
-                found.addAll(expertSearchService.findByDocumentIdsStrict(
-                    level, page.profiles.map(BatchRecipientSelectionService::docIdOf)
-                ))
+                found.addAll(page.profiles)
             }
         }
         return found
@@ -726,9 +737,7 @@ class ManualInitialOutreachService(
                     checkStatisticsActive()
                     val page = cursor.nextPage(minOf(500, MAX_BASELINE_SCAN - collected.size))
                     if (page.profiles.isEmpty()) break
-                    if (!collect(expertSearchService.findByDocumentIdsStrict(
-                        level, page.profiles.map(BatchRecipientSelectionService::docIdOf)
-                    ))) break
+                    if (!collect(page.profiles)) break
                 }
             }
         }
@@ -774,6 +783,7 @@ class ManualInitialOutreachService(
             )
         }
         else -> {
+            val startedNanos = System.nanoTime()
             val now = verificationFilterNow()
             val accumulator = AdmissionPreviewAccumulator()
             // A3 (I-4)：门禁开启时用精确模板门禁（与发送期 compose 同源），不再是 ES 字段白名单子集。
@@ -785,6 +795,7 @@ class ManualInitialOutreachService(
             val seenOrcids = mutableSetOf<String>()
             val seenPersonKeys = mutableSetOf<String>()
             val seenDocIds = mutableSetOf<String>()
+            val retryStartedNanos = System.nanoTime()
             val campaign = campaignRepository.findByCampaignCode("MANUAL_OUTREACH")
             if (campaign != null) {
                 val campaignId = campaign.id ?: error("Campaign ID is null")
@@ -798,16 +809,21 @@ class ManualInitialOutreachService(
                 seenOrcids.addAll(retry.seenOrcids)
                 seenPersonKeys.addAll(retry.seenPersonKeys)
             }
+            val retryMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - retryStartedNanos)
+            val esStartedNanos = System.nanoTime()
             val (esEstimate, esExcluded) = countEsTargets(
                 scope, now, gate = gate, onSelection = accumulator::record,
                 initialSeenOrcids = seenOrcids, initialSeenDocIds = seenDocIds,
                 initialSeenPersonKeys = seenPersonKeys, strict = strict
             )
+            val esScanMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - esStartedNanos)
             excluded += esExcluded
             // I-1/I-2（02）：完整母集只读预检查 —— 母集仅按所选层级/标签读取（不再被地区/状态/模板提前缩小），
             // 保护/模板/邮箱原因独立表达；新增字段为兼容扩展，旧字段含义逐字保留。
+            val preflightStartedNanos = System.nanoTime()
             val preflight = if (strict) strictPreflight(snapshot, scope, templateKeys) else preflightForSnapshot(snapshot, scope)
-            PendingOutreachSummary(
+            val preflightMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - preflightStartedNanos)
+            val summary = PendingOutreachSummary(
                 pending = esEstimate,
                 retryable = retryable,
                 totalSendable = esEstimate + retryable,
@@ -825,6 +841,15 @@ class ManualInitialOutreachService(
                 asOf = preflight?.asOf,
                 reasonHitsDetail = preflight?.reasonHits.orEmpty()
             )
+            if (strict) {
+                val totalMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedNanos)
+                log.info(
+                    "Strict recipient statistics completed: mailType={}, retryable={}, pending={}, totalSendable={}, baseline={}, partial={}, retryMs={}, esScanMs={}, preflightMs={}, totalMs={}",
+                    scope.mailType, summary.retryable, summary.pending, summary.totalSendable, summary.baseline, summary.partial,
+                    retryMs, esScanMs, preflightMs, totalMs
+                )
+            }
+            summary
         }
     }
 
@@ -2428,15 +2453,34 @@ class ManualInitialOutreachService(
 
         val newContacts = contacts ?: expertContactRepository.findAllByCampaignIdAndCurrentStatusOrderByUpdatedAtDesc(campaignId, "NEW")
         if (newContacts.isNotEmpty()) {
-            val retryableContacts = newContacts.filter { contact ->
-                // I-4（03）：同一份邮件列表同时服务「已发首封」去重与「历史首封永久失败」阻断
-                // （复用现有查询，不新增每行第二次读取）——永久失败不自动重发，不依赖 EMAIL_INVALID 副作用。
-                val records = mailRecordRepository.findAllByExpertContactIdOrderByCreatedAtAsc(contact.id!!)
-                val hasSent = records.any {
-                    it.direction == "OUTBOUND" && it.mailType == "INTRODUCTION" && it.sendStatus == "SENT"
+            val retryableContacts = if (strict) {
+                val eligibleStatusContacts = newContacts.filter { it.operatorStatus != "EMAIL_INVALID" }
+                val ids = eligibleStatusContacts.mapNotNull { it.id }.distinct()
+                val recordsByContact = HashMap<Long, MutableList<MailRecord>>(ids.size)
+                for (chunk in ids.chunked(500)) {
+                    checkStatisticsActive()
+                    mailRecordRepository.findOutboundIntroductionByExpertContactIdIn(chunk).forEach { record ->
+                        record.expertContactId?.let { cid -> recordsByContact.getOrPut(cid) { mutableListOf() }.add(record) }
+                    }
                 }
-                !hasSent && !records.any { it.isPermanentIntroductionFailure() } &&
-                    contact.operatorStatus != "EMAIL_INVALID"
+                eligibleStatusContacts.filter { contact ->
+                    val records = recordsByContact[contact.id!!].orEmpty()
+                    val hasSent = records.any {
+                        it.direction == "OUTBOUND" && it.mailType == "INTRODUCTION" && it.sendStatus == "SENT"
+                    }
+                    !hasSent && !records.any { it.isPermanentIntroductionFailure() }
+                }
+            } else {
+                newContacts.filter { contact ->
+                    // I-4（03）：同一份邮件列表同时服务「已发首封」去重与「历史首封永久失败」阻断
+                    // （复用现有查询，不新增每行第二次读取）——永久失败不自动重发，不依赖 EMAIL_INVALID 副作用。
+                    val records = mailRecordRepository.findAllByExpertContactIdOrderByCreatedAtAsc(contact.id!!)
+                    val hasSent = records.any {
+                        it.direction == "OUTBOUND" && it.mailType == "INTRODUCTION" && it.sendStatus == "SENT"
+                    }
+                    !hasSent && !records.any { it.isPermanentIntroductionFailure() } &&
+                        contact.operatorStatus != "EMAIL_INVALID"
+                }
             }
             val orcidIds = retryableContacts.map { it.orcidId }
             // I-3/I-4: 预估与执行共用本构造函数 —— 同一 ORCID 的任一 campaign 行已绑定即排除。

@@ -1,5 +1,6 @@
 package com.weibo.talentintroduction.campaign.repository
 
+import com.weibo.talentintroduction.campaign.service.RecipientStatisticsCancellation
 import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.stereotype.Repository
 import org.springframework.transaction.annotation.Transactional
@@ -85,6 +86,7 @@ class BatchRecipientReadRepository(private val jdbcTemplate: JdbcTemplate) {
     private fun <T> chunkedQuery(values: List<String>, rowSource: (List<String>) -> List<T>): List<T> {
         val out = ArrayList<T>(values.size)
         for (batch in values.chunked(BATCH_SIZE)) {
+            RecipientStatisticsCancellation.checkActive()
             out.addAll(rowSource(batch))
         }
         return out

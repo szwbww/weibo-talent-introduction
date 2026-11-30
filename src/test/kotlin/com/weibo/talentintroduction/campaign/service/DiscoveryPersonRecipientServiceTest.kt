@@ -538,6 +538,63 @@ class DiscoveryPersonRecipientServiceTest {
         Mockito.verify(contacts, Mockito.never()).save(anyContact())
     }
 
+    @Test
+    fun `multi-person batch queries members, three ES layers, bound contacts, and primary records in batch`() {
+        val d1 = expert("d1")
+        val d2 = expert("d2")
+        val d3 = expert("d3")
+        val d4 = expert("d4")
+        val membersByPerson = mapOf(
+            "P1" to listOf(member("d1", "P1"), member("d2", "P1")),
+            "P2" to listOf(member("d3", "P2")),
+            "P3" to listOf(member("d4", "P3"))
+        )
+        val allMembers = membersByPerson.values.flatten()
+        Mockito.`when`(personRepository.findPersonIdsByDocIds(Mockito.anyCollection())).thenAnswer { invocation ->
+            val ids = invocation.getArgument<Collection<String>>(0)
+            allMembers.filter { it.expertDocId in ids }.associate { it.expertDocId to it.personId }
+        }
+        Mockito.`when`(personRepository.findMembersByPersons(Mockito.anyCollection())).thenReturn(membersByPerson)
+        val now = LocalDateTime.of(2026, 8, 1, 12, 0)
+        Mockito.`when`(personRepository.findPersons(Mockito.anyCollection())).thenReturn(
+            mapOf(
+                "P1" to com.weibo.talentintroduction.discovery.domain.DiscoveryPersonRecord("P1", "d2", 0L, now, now),
+                "P2" to com.weibo.talentintroduction.discovery.domain.DiscoveryPersonRecord("P2", "d3", 0L, now, now),
+                "P3" to com.weibo.talentintroduction.discovery.domain.DiscoveryPersonRecord("P3", "d4", 0L, now, now)
+            )
+        )
+        stubExpertSearch(listOf(d1, d2, d3, d4))
+        admitAll("d1", "d2", "d3", "d4")
+        Mockito.`when`(contacts.findByOrcidIdIn(Mockito.anyList())).thenReturn(
+            listOf(
+                com.weibo.talentintroduction.campaign.domain.ExpertContact(
+                    campaignId = 1L, orcidId = "d3", expertEmail = "d3@example.org",
+                    expertName = "D3", boundSenderAccountCode = "sender-1"
+                )
+            )
+        )
+
+        val selection = service.select(scope(), listOf(d1, d3, d4))
+
+        assertEquals(setOf("d2", "d4"), selection.selectedDocIds)
+        assertEquals(listOf(PersonRecipientReasonKeys.ALREADY_CONTACTED), selection.excluded.single().exclusionReasons)
+        Mockito.verify(personRepository, Mockito.times(1)).findMembersByPersons(Mockito.anyCollection())
+        Mockito.verify(personRepository, Mockito.never()).findMembersByPerson(Mockito.anyString())
+        Mockito.verify(personRepository, Mockito.times(1)).findPersons(Mockito.anyCollection())
+        Mockito.verify(personRepository, Mockito.never()).findPerson(Mockito.anyString())
+        Mockito.verify(expertSearchService, Mockito.times(3)).findByDocumentIdsStrict(anyLevel(), Mockito.anyList())
+        Mockito.verify(contacts, Mockito.times(1)).findByOrcidIdIn(Mockito.anyList())
+
+        Mockito.doThrow(IllegalStateException("RAW read failed")).`when`(expertSearchService)
+            .findByDocumentIdsStrict(
+                eqValue(com.weibo.talentintroduction.expert.domain.ExpertIndexLevel.RAW), Mockito.anyList()
+            )
+        val failed = service.select(scope(), listOf(d1, d4))
+        assertTrue(failed.included.isEmpty())
+        assertEquals(2, failed.excluded.size)
+        assertTrue(failed.excluded.all { it.exclusionReasons == listOf(PersonRecipientReasonKeys.PERSON_LAYER_READ_FAILED) })
+    }
+
     private fun anyTimestamp(): LocalDateTime =
         Mockito.any(LocalDateTime::class.java) ?: LocalDateTime.now()
 

@@ -14,6 +14,8 @@ import java.time.LocalDateTime
 import java.time.ZoneId
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
@@ -31,14 +33,19 @@ class BatchRecipientStatisticsCache(
     private data class Entry(
         val summary: PendingOutreachSummary? = null,
         val cachedAt: LocalDateTime? = null,
-        val errorCode: String? = null
+        val errorCode: String? = null,
+        val errorAt: LocalDateTime? = null
     )
     internal var timeoutMillis: Long = 120_000
+    internal var syncWaitMillis: Long = 15_000
+    internal var errorTtlMillis: Long = 60_000
     private val log = LoggerFactory.getLogger(javaClass)
     private class Refresh(timeoutMillis: Long) {
         val result = CompletableFuture<BatchRecipientStatisticsEnvelope>()
-        val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMillis)
+        val startedAtNanos: Long = System.nanoTime()
+        val deadline = startedAtNanos + TimeUnit.MILLISECONDS.toNanos(timeoutMillis)
         @Volatile var cancelled = false
+        @Volatile var timeoutTask: ScheduledFuture<*>? = null
         var worker: Thread? = null
     }
     // A timed-out blocking read retains its worker slot until it actually exits.
@@ -46,6 +53,9 @@ class BatchRecipientStatisticsCache(
     private val workers = Executors.newFixedThreadPool(MAX_IN_FLIGHT) { task ->
         Thread(task, "recipient-statistics").apply { isDaemon = true }
     }
+    private val watchdog = ScheduledThreadPoolExecutor(1) { task ->
+        Thread(task, "recipient-statistics-watchdog").apply { isDaemon = true }
+    }.apply { removeOnCancelPolicy = true }
     private val lock = Any()
     private val completed = LinkedHashMap<String, Entry>(64, 0.75f, true)
     private val inFlight = mutableMapOf<String, Refresh>()
@@ -67,17 +77,28 @@ class BatchRecipientStatisticsCache(
             }
             val existing = completed[key]
             if (!refresh && existing?.summary != null) return envelope(key, existing, false)
-            if (inFlight.size >= MAX_IN_FLIGHT || !workerSlots.tryAcquire()) return envelope(key, existing, false).copy(
-                state = BatchRecipientStatisticsState.ERROR, errorCode = "STATISTICS_BUSY"
-            )
+            if (inFlight.size >= MAX_IN_FLIGHT || !workerSlots.tryAcquire()) {
+                log.warn(
+                    "Recipient statistics rejected as busy: key={}, mailType={}, inFlight={}",
+                    key.take(12), snapshot.mailType, inFlight.size
+                )
+                return envelope(key, existing, false).copy(
+                    state = BatchRecipientStatisticsState.ERROR, errorCode = "STATISTICS_BUSY"
+                )
+            }
             job = Refresh(timeoutMillis)
             inFlight[key] = job
             owner = true
         }
         if (owner) {
             try {
+                job.timeoutTask = watchdog.schedule(
+                    { finish(key, job, null, "STATISTICS_TIMEOUT", cancel = true) },
+                    timeoutMillis,
+                    TimeUnit.MILLISECONDS
+                )
                 workers.execute {
-                    var summary: PendingOutreachSummary? = null
+                    var summary: PendingOutreachSummary?
                     var error: String? = null
                     try {
                         synchronized(lock) {
@@ -95,8 +116,21 @@ class BatchRecipientStatisticsCache(
                         }
                     } catch (ex: Exception) {
                         summary = null
-                        error = if (ex is TimeoutException) "STATISTICS_TIMEOUT" else "STATISTICS_UNAVAILABLE"
-                        if (ex !is InterruptedException && ex !is TimeoutException) log.warn("Recipient statistics failed", ex)
+                        val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - job.startedAtNanos)
+                        error = when (ex) {
+                            is TimeoutException -> {
+                                log.warn("Recipient statistics timed out: key={}, elapsedMs={}", key.take(12), elapsedMs)
+                                "STATISTICS_TIMEOUT"
+                            }
+                            is InterruptedException -> {
+                                log.warn("Recipient statistics interrupted: key={}, elapsedMs={}", key.take(12), elapsedMs)
+                                "STATISTICS_UNAVAILABLE"
+                            }
+                            else -> {
+                                log.warn("Recipient statistics failed: key={}, elapsedMs={}", key.take(12), elapsedMs, ex)
+                                "STATISTICS_UNAVAILABLE"
+                            }
+                        }
                     } finally {
                         synchronized(lock) { job.worker = null }
                         workerSlots.release()
@@ -108,13 +142,23 @@ class BatchRecipientStatisticsCache(
                 return finish(key, job, null, "STATISTICS_BUSY")
             }
         }
+        val deadlineNanos = maxOf(0L, job.deadline - System.nanoTime())
+        val syncCapNanos = TimeUnit.MILLISECONDS.toNanos(syncWaitMillis.coerceAtLeast(0L))
+        val boundedBySyncWait = syncCapNanos < deadlineNanos
+        val waitNanos = if (boundedBySyncWait) syncCapNanos else deadlineNanos
         return try {
-            job.result.get(maxOf(0L, job.deadline - System.nanoTime()), TimeUnit.NANOSECONDS)
+            job.result.get(waitNanos, TimeUnit.NANOSECONDS)
         } catch (_: TimeoutException) {
-            finish(key, job, null, "STATISTICS_TIMEOUT", cancel = true)
+            if (boundedBySyncWait && System.nanoTime() < job.deadline) {
+                synchronized(lock) { envelope(key, completed[key], inFlight[key] === job) }
+            } else {
+                finish(key, job, null, "STATISTICS_TIMEOUT", cancel = true)
+            }
         } catch (_: InterruptedException) {
             Thread.currentThread().interrupt()
-            finish(key, job, null, "STATISTICS_CANCELLED", cancel = true)
+            // Caller disconnect/interrupt must not cancel the shared single-flight worker or poison the cache.
+            synchronized(lock) { envelope(key, completed[key], inFlight.containsKey(key)) }
+                .copy(state = BatchRecipientStatisticsState.ERROR, errorCode = "STATISTICS_CANCELLED")
         }
     }
 
@@ -123,18 +167,32 @@ class BatchRecipientStatisticsCache(
     ): BatchRecipientStatisticsEnvelope = synchronized(lock) {
         // A timeout or replacement owns publication: late workers may never overwrite it.
         if (inFlight[key] !== job) return@synchronized job.result.getNow(envelope(key, completed[key], false))
+        job.timeoutTask?.cancel(false)
         if (cancel) {
             job.cancelled = true
             job.worker?.interrupt()
         }
         val old = completed[key]
         val completionError = if (System.nanoTime() >= job.deadline) "STATISTICS_TIMEOUT" else error
-        val entry = if (summary != null && completionError == null) Entry(summary, LocalDateTime.now(clock.withZone(SHANGHAI)))
-        else Entry(old?.summary, old?.cachedAt, completionError)
+        val now = LocalDateTime.now(clock.withZone(SHANGHAI))
+        val entry = if (summary != null && completionError == null) Entry(summary, now)
+        else Entry(old?.summary, old?.cachedAt, completionError, now)
         completed[key] = entry
         inFlight.remove(key)
         while (completed.size > MAX_COMPLETED) {
             completed.remove(completed.keys.first { it !in inFlight })
+        }
+        val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - job.startedAtNanos)
+        if (summary != null && completionError == null) {
+            log.info(
+                "Recipient statistics completed: key={}, totalSendable={}, baseline={}, partial={}, elapsedMs={}",
+                key.take(12), summary.totalSendable, summary.baseline, summary.partial, elapsedMs
+            )
+        } else {
+            log.warn(
+                "Recipient statistics finished with error: key={}, errorCode={}, elapsedMs={}, hasOldSummary={}",
+                key.take(12), completionError, elapsedMs, old?.summary != null
+            )
         }
         val result = envelope(key, entry, false)
         job.result.complete(result)
@@ -149,21 +207,28 @@ class BatchRecipientStatisticsCache(
             }
         }
         workers.shutdownNow()
+        watchdog.shutdownNow()
     }
 
-    private fun envelope(key: String, entry: Entry?, refreshing: Boolean): BatchRecipientStatisticsEnvelope = BatchRecipientStatisticsEnvelope(
-        state = when {
-            refreshing -> BatchRecipientStatisticsState.REFRESHING
-            entry?.errorCode != null -> BatchRecipientStatisticsState.ERROR
-            entry?.summary != null -> BatchRecipientStatisticsState.READY
-            else -> BatchRecipientStatisticsState.MISS
-        },
-        cacheKey = key,
-        cachedAt = entry?.cachedAt,
-        stale = entry?.cachedAt?.let { Duration.between(it, LocalDateTime.now(clock.withZone(SHANGHAI))) >= Duration.ofHours(24) } ?: false,
-        summary = entry?.summary,
-        errorCode = entry?.errorCode
-    )
+    private fun envelope(key: String, entry: Entry?, refreshing: Boolean): BatchRecipientStatisticsEnvelope {
+        val now = LocalDateTime.now(clock.withZone(SHANGHAI))
+        val errorActive = entry?.errorCode != null && (
+            entry.errorAt == null || Duration.between(entry.errorAt, now) < Duration.ofMillis(errorTtlMillis)
+        )
+        return BatchRecipientStatisticsEnvelope(
+            state = when {
+                refreshing -> BatchRecipientStatisticsState.REFRESHING
+                errorActive -> BatchRecipientStatisticsState.ERROR
+                entry?.summary != null -> BatchRecipientStatisticsState.READY
+                else -> BatchRecipientStatisticsState.MISS
+            },
+            cacheKey = key,
+            cachedAt = entry?.cachedAt,
+            stale = entry?.cachedAt?.let { Duration.between(it, now) >= Duration.ofHours(24) } ?: false,
+            summary = entry?.summary,
+            errorCode = if (errorActive) entry?.errorCode else null
+        )
+    }
 
     internal fun cacheKey(context: BatchRecipientStatisticsContext, fingerprint: String): String {
         val scope = context.scope

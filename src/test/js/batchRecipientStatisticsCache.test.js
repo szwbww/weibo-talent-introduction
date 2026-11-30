@@ -237,7 +237,7 @@ for (const kind of ["editor", "manual"]) test(kind + " bounds requests and polli
     let now = 1000;
     f.sandbox.Date = { now: () => now };
     f.sandbox.refreshRecipientPreview(kind);
-    assert.equal(f.calls[0].timeoutMs, 125000);
+    assert.equal(f.calls[0].timeoutMs, 30000);
     f.pending[0].resolve({ state: "REFRESHING", summary: null }); await flush();
     f.tick();
     assert.equal(f.calls[1].timeoutMs, 10000);
@@ -282,6 +282,70 @@ test("api timeout remains armed while reading response body", async () => {
     await flush();
     assert.equal(cleared, false);
     timeout();
-    await assert.rejects(request, /请求超时/);
+    await assert.rejects(request, err => {
+        assert.match(err.message, /请求超时/);
+        assert.equal(err.isTimeout, true);
+        return true;
+    });
     assert.equal(cleared, true);
+});
+
+test("differentiated error codes and HTTP 400/504/timeout hints render safe messages with and without cache", async () => {
+    const f = fixture();
+    const cases = [
+        [{ state: "ERROR", errorCode: "STATISTICS_BUSY", summary: null }, "当前统计任务繁忙，请稍后重试。"],
+        [{ state: "ERROR", errorCode: "TEMPLATE_CHANGED_DURING_STATISTICS", summary: null }, "统计期间模板已变更，请重试。"],
+        [{ state: "ERROR", errorCode: "STATISTICS_TIMEOUT", summary: null }, "统计超时，请缩小筛选范围后重试。"]
+    ];
+    for (const [env, expected] of cases) {
+        f.sandbox.resetRecipientPreview("editor");
+        f.sandbox.refreshRecipientPreview("editor");
+        f.pending.at(-1).reject({ status: 503, data: env }); await flush();
+        assert.equal(status(f).textContent, "统计不可用");
+        assert.equal(hint(f).textContent, expected);
+    }
+
+    f.sandbox.resetRecipientPreview("editor");
+    f.sandbox.refreshRecipientPreview("editor");
+    const err400 = new Error("Compose template is disabled");
+    err400.status = 400;
+    err400.data = { code: "BAD_REQUEST", message: "Compose template is disabled" };
+    f.pending.at(-1).reject(err400); await flush();
+    assert.equal(hint(f).textContent, "当前任务条件或所选模板不可用，请检查模板配置后重试。");
+
+    f.sandbox.resetRecipientPreview("editor");
+    f.sandbox.refreshRecipientPreview("editor");
+    const err504 = new Error("504 Gateway Time-out");
+    err504.status = 504;
+    f.pending.at(-1).reject(err504); await flush();
+    assert.equal(hint(f).textContent, "统计超时，请缩小筛选范围后重试。");
+
+    f.sandbox.resetRecipientPreview("editor");
+    f.sandbox.refreshRecipientPreview("editor", "cacheOnly");
+    f.pending.at(-1).resolve(ready(100)); await flush();
+    f.sandbox.refreshRecipientPreview("editor");
+    const errTimeout = new Error("请求超时（30 秒）");
+    errTimeout.isTimeout = true;
+    f.pending.at(-1).reject(errTimeout); await flush();
+    assert.equal(status(f).textContent, "刷新失败，保留上次缓存");
+    assert.match(hint(f).innerHTML, /缓存目标估计：<strong>100<\/strong>/);
+    assert.match(hint(f).innerHTML, /统计超时，请缩小筛选范围后重试。/);
+});
+
+test("api preserves error.status on non-JSON 504 HTML responses", async () => {
+    const sandbox = {
+        contextPath: "", AbortController, handleAuthResponse: async () => {},
+        setTimeout: () => 1, clearTimeout: () => {},
+        fetch: async () => ({
+            ok: false, status: 504, statusText: "Gateway Time-out",
+            text: async () => "<html><body>504 Gateway Time-out</body></html>"
+        })
+    };
+    vm.createContext(sandbox);
+    vm.runInContext(fn("api"), sandbox);
+    await assert.rejects(sandbox.api("/statistics"), err => {
+        assert.equal(err.status, 504);
+        assert.equal(err.data, null);
+        return true;
+    });
 });

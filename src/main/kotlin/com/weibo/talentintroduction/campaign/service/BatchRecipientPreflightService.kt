@@ -172,6 +172,7 @@ class BatchRecipientPreflightService(
     ): BatchRecipientPreflightResult {
         checkActive()
         val distinct = dedupeByDocId(input.profiles)
+        checkActive()
         val selection = if (distinct.isEmpty()) {
             RecipientSelection.EMPTY
         } else {
@@ -180,11 +181,16 @@ class BatchRecipientPreflightService(
         val decisionByDoc = (selection.included + selection.excluded).associateBy { it.docId }
 
         val orcids = distinct.map { normalizeOrcid(it) }.filter { it.isNotEmpty() }.distinct()
+        checkActive()
         val boundOrcids = readRepository.findBoundOrcids(orcids)
+        checkActive()
         val emailInvalidOrcids = readRepository.findEmailInvalidOrcids(orcids)
+        checkActive()
         val sendFacts = readRepository.findIntroductionSendFacts(orcids)
+        checkActive()
         val suppressedEmails = readRepository.findSuppressedEmails(distinct.map { it.email })
 
+        checkActive()
         val verification = resolveVerification(input, distinct)
 
         val decisions = ArrayList<RecipientPreflightDecision>(distinct.size)

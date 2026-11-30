@@ -75,6 +75,24 @@ class DiscoveryPersonRepository(private val jdbcTemplate: JdbcTemplate) {
             MEMBER_MAPPER, personId
         )
 
+    /** 批量按 personId 读取成员（避免逐人 N+1 查询）。 */
+    fun findMembersByPersons(personIds: Collection<String>): Map<String, List<DiscoveryPersonMemberRecord>> =
+        queryIn(personIds) { placeholders, args ->
+            jdbcTemplate.query(
+                "SELECT * FROM discovery_person_member WHERE person_id IN ($placeholders) ORDER BY person_id, expert_doc_id",
+                MEMBER_MAPPER, *args
+            )
+        }.groupBy { it.personId }
+
+    /** 批量按 personId 读取人物主档。 */
+    fun findPersons(personIds: Collection<String>): Map<String, DiscoveryPersonRecord> =
+        queryIn(personIds) { placeholders, args ->
+            jdbcTemplate.query(
+                "SELECT * FROM discovery_person WHERE person_id IN ($placeholders)",
+                PERSON_MAPPER, *args
+            )
+        }.associateBy { it.personId }
+
     fun findAuthorKeysByPerson(personId: String): List<DiscoveryPersonAuthorKeyRecord> =
         jdbcTemplate.query(
             "SELECT * FROM discovery_person_author_key WHERE person_id = ? ORDER BY author_key",
