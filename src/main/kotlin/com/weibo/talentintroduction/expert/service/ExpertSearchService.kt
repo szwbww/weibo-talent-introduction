@@ -16,6 +16,7 @@ import org.springframework.http.MediaType
 import org.springframework.stereotype.Service
 import org.springframework.web.client.RestTemplate
 import org.springframework.http.client.SimpleClientHttpRequestFactory
+import java.net.Proxy
 import java.nio.charset.StandardCharsets
 import java.time.DateTimeException
 import java.time.Instant
@@ -46,6 +47,7 @@ class ExpertSearchService(
     // A private client preserves configured wire converters/interceptors without changing global HTTP timeouts.
     private val candidateCursorClient: RestTemplate by lazy {
         RestTemplate(SimpleClientHttpRequestFactory().apply {
+            setProxy(Proxy.NO_PROXY)
             setConnectTimeout(3_000)
             setReadTimeout(20_000)
         }).apply {

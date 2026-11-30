@@ -13,11 +13,13 @@ import org.springframework.http.HttpHeaders
 import org.springframework.http.HttpMethod
 import org.springframework.http.HttpStatus
 import org.springframework.http.MediaType
+import org.springframework.http.client.SimpleClientHttpRequestFactory
 import org.springframework.stereotype.Service
 import org.springframework.web.client.HttpStatusCodeException
 import org.springframework.web.client.ResourceAccessException
 import org.springframework.web.client.RestClientException
 import org.springframework.web.client.RestTemplate
+import java.net.Proxy
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 import java.time.Duration
@@ -121,8 +123,13 @@ class UnsupportedAnswerIndexService(
     private val log = LoggerFactory.getLogger(javaClass)
 
     internal val restTemplate: RestTemplate = restTemplateBuilder
-        .setConnectTimeout(Duration.ofSeconds(2))
-        .setReadTimeout(Duration.ofSeconds(5))
+        .requestFactory {
+            SimpleClientHttpRequestFactory().apply {
+                setProxy(Proxy.NO_PROXY)
+                setConnectTimeout(2_000)
+                setReadTimeout(5_000)
+            }
+        }
         .build()
 
     @PostConstruct

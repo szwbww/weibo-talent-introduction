@@ -3219,6 +3219,35 @@ class ExpertSearchServiceTest {
         }
     }
 
+    @Test
+    fun `cursor client bypasses JVM global HTTP proxy via NO_PROXY`() {
+        val closedProxy = java.net.ServerSocket(0).use { it.localPort }
+        val prevHost = System.getProperty("http.proxyHost")
+        val prevPort = System.getProperty("http.proxyPort")
+        val prevNonProxy = System.getProperty("http.nonProxyHosts")
+        try {
+            System.setProperty("http.proxyHost", "127.0.0.1")
+            System.setProperty("http.proxyPort", closedProxy.toString())
+            System.setProperty("http.nonProxyHosts", "")
+            withCursorServer({ exchange ->
+                exchange.requestBody.readBytes()
+                when {
+                    exchange.requestURI.path.endsWith("/_pit") && exchange.requestMethod == "POST" -> """{"id":"direct-pit"}"""
+                    exchange.requestMethod == "DELETE" -> """{"succeeded":true}"""
+                    else -> """{"pit_id":"direct-pit","timed_out":false,"_shards":{"total":1,"successful":1,"failed":0},"hits":{"hits":[]}}"""
+                }
+            }) { cursorService, _ ->
+                val cursor = cursorService.openCandidateCursor(ExpertIndexLevel.CANDIDATE)
+                assertTrue(cursor.nextPage().exhausted)
+                cursor.close()
+            }
+        } finally {
+            if (prevHost == null) System.clearProperty("http.proxyHost") else System.setProperty("http.proxyHost", prevHost)
+            if (prevPort == null) System.clearProperty("http.proxyPort") else System.setProperty("http.proxyPort", prevPort)
+            if (prevNonProxy == null) System.clearProperty("http.nonProxyHosts") else System.setProperty("http.nonProxyHosts", prevNonProxy)
+        }
+    }
+
     private fun withCursorServer(
         respond: (com.sun.net.httpserver.HttpExchange) -> String,
         test: (ExpertSearchService, RestTemplate) -> Unit

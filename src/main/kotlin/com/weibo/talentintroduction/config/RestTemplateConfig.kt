@@ -19,9 +19,12 @@ import org.springframework.web.client.ResponseExtractor
 import org.springframework.http.client.SimpleClientHttpRequestFactory
 import org.slf4j.LoggerFactory
 import java.net.HttpURLConnection
+import java.net.Proxy
 import java.net.URI
+import java.net.URL
 import java.time.Duration
 import java.time.Instant
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -59,8 +62,13 @@ const val PDF_DOWNLOAD_CONNECT_TIMEOUT_MS: Long = 10_000L
 class RestTemplateConfig {
 
     @Bean
-    fun restTemplate(): RestTemplate = RestTemplate().apply {
-        interceptors.add(DiscoveryTrafficMeter.interceptor)
+    fun restTemplate(elasticsearchProperties: ElasticsearchProperties? = null): RestTemplate {
+        val esHost = elasticsearchProperties?.baseUrl
+            ?.let { raw -> runCatching { URI.create(raw.trim()).host?.lowercase(Locale.ROOT) }.getOrNull() }
+            ?.takeIf { it.isNotBlank() }
+        return RestTemplate(DirectHostAwareRequestFactory(esHost)).apply {
+            interceptors.add(DiscoveryTrafficMeter.interceptor)
+        }
     }
 
     @Bean
@@ -178,6 +186,18 @@ private class NoRedirectRequestFactory : SimpleClientHttpRequestFactory() {
     override fun prepareConnection(connection: HttpURLConnection, httpMethod: String) {
         super.prepareConnection(connection, httpMethod)
         connection.instanceFollowRedirects = false
+    }
+}
+
+/** Bypass JVM global HTTP(S) proxy for the configured internal/domestic Elasticsearch host only. */
+private class DirectHostAwareRequestFactory(
+    private val directHost: String?
+) : SimpleClientHttpRequestFactory() {
+    override fun openConnection(url: URL, proxy: Proxy?): HttpURLConnection {
+        if (proxy == null && directHost != null && url.host.equals(directHost, ignoreCase = true)) {
+            return url.openConnection(Proxy.NO_PROXY) as HttpURLConnection
+        }
+        return super.openConnection(url, proxy)
     }
 }
 

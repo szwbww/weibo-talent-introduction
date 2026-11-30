@@ -328,6 +328,51 @@ class RestTemplateConfigTest {
         assertTrue(chunks.get() >= 3, "应该在 deadline 之前读到若干分片（实际 ${chunks.get()}）")
         assertTrue(elapsedMs < 5_000, "600ms 预算内必须结束（实际 ${elapsedMs}ms）")
     }
+
+    @Test
+    fun `default restTemplate bypasses JVM proxy for configured Elasticsearch host only`() {
+        val server = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/") { exchange ->
+            val body = """{"ok":true}""".toByteArray()
+            exchange.sendResponseHeaders(200, body.size.toLong())
+            exchange.responseBody.use { it.write(body) }
+            exchange.close()
+        }
+        server.start()
+        val closedProxy = ServerSocket(0).use { it.localPort }
+        val prevHost = System.getProperty("http.proxyHost")
+        val prevPort = System.getProperty("http.proxyPort")
+        val prevNonProxy = System.getProperty("http.nonProxyHosts")
+        try {
+            System.setProperty("http.proxyHost", "127.0.0.1")
+            System.setProperty("http.proxyPort", closedProxy.toString())
+            System.setProperty("http.nonProxyHosts", "")
+            val client = config.restTemplate(
+                ElasticsearchProperties(
+                    baseUrl = "http://127.0.0.1:${server.address.port}",
+                    username = "u",
+                    password = "p",
+                    rawIndexName = "raw",
+                    candidateIndexName = "candidate",
+                    applicationIndexName = "application"
+                )
+            )
+            val body = client.getForObject("http://127.0.0.1:${server.address.port}/", String::class.java)
+            assertEquals("""{"ok":true}""", body)
+            assertThrows(ResourceAccessException::class.java) {
+                client.getForObject("http://localhost:${server.address.port}/", String::class.java)
+            }
+        } finally {
+            restoreProp("http.proxyHost", prevHost)
+            restoreProp("http.proxyPort", prevPort)
+            restoreProp("http.nonProxyHosts", prevNonProxy)
+            server.stop(0)
+        }
+    }
+
+    private fun restoreProp(key: String, value: String?) {
+        if (value == null) System.clearProperty(key) else System.setProperty(key, value)
+    }
 }
 
 /**
