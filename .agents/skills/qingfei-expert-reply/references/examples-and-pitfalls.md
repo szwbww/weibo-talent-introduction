@@ -94,7 +94,7 @@ Thank you very much for sending your CV. I confirm that we have received it.
 
 We will identify suitable companies based on your expertise and research interests.
 
-The next application window is expected to open in March 2027. We expect to send you information about potential companies and preliminary collaboration proposals around December.
+The next application window is expected to open in March 2027. We expect to send you information about potential companies and preliminary collaboration proposals in the coming weeks.
 
 Thank you for your patience, and please keep an eye on your inbox for our emails.
 
