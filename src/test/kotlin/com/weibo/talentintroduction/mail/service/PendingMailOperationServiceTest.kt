@@ -3,6 +3,8 @@ package com.weibo.talentintroduction.mail.service
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.fasterxml.jackson.module.kotlin.KotlinModule
 import com.weibo.talentintroduction.audit.service.OperatorActionLogService
+import com.weibo.talentintroduction.auth.config.MailReadAccessDeniedException
+import com.weibo.talentintroduction.auth.config.MailReadOnlyPolicy
 import com.weibo.talentintroduction.campaign.domain.ExpertContact
 import com.weibo.talentintroduction.campaign.domain.MailSendAttemptStatus
 import com.weibo.talentintroduction.campaign.repository.ExpertContactRepository
@@ -1963,6 +1965,18 @@ class PendingMailOperationServiceTest {
         assertNull(sentMail.references)
     }
 
+    @Test fun `initial rich mail requires admin before contact lookup or send preparation`() {
+        val denied = assertThrows(MailReadAccessDeniedException::class.java) {
+            service.sendConversationInitialRichMail(
+                1L, conversationRequestId, "sender-1", "s", "<p>b</p>", null, "admin",
+                authenticatedUsername = "user1"
+            )
+        }
+        assertEquals(MailReadOnlyPolicy.ADMIN_REQUIRED, denied.code)
+        Mockito.verifyNoInteractions(expertContactRepository, mailSenderAccountService,
+            manualReplySendAttemptService, mailDeliveryService)
+    }
+
     @Test fun `initial rich mail rejects existing sent anchor, disabled account and bound account mismatch`() {
         stubConversationRequestCanonical()
         // 1) Existing real SENT anchor -> 409 CONFLICT
@@ -2031,7 +2045,8 @@ class PendingMailOperationServiceTest {
             mailRecordRepository.findLatestSentOutboundAnchor(1L, null, MailSenderAccountService.SIMULATOR_ACCOUNT_CODE)
         ).thenReturn(null)
         stubEnqueue()
-        val result = createService(true, delayService).sendConversationInitialRichMail(
+        val delayedPendingService = createService(true, delayService)
+        val result = delayedPendingService.sendConversationInitialRichMail(
             contactId = 1L,
             requestId = conversationRequestId,
             senderAccountCode = "sender-1",
@@ -2047,6 +2062,13 @@ class PendingMailOperationServiceTest {
         assertEquals("INITIAL_CONTACT:1", snapshot.payload.sourceAnchor)
         assertNull(snapshot.source.anchorMailRecordId)
         assertEquals("sender-1", (snapshot.restore as DelayedLegacyRestore).originalInitialInput?.senderAccountCode)
+        val denied = assertThrows(DelayedManualReplyException::class.java) {
+            delayedPendingService.rehydrateDelayed(snapshot, "user1")
+        }
+        assertEquals("ACCESS_CHANGED", denied.code)
+        val prepared = delayedPendingService.rehydrateDelayed(snapshot, "admin")
+        assertTrue(prepared.source.initialOutreach)
+        assertEquals("sender-1", prepared.source.accountCode)
         assertFalse(hasInvocation(mailDeliveryService, "send"))
     }
 

@@ -10,6 +10,8 @@ import com.weibo.talentintroduction.auth.service.AuthService
 import com.weibo.talentintroduction.campaign.repository.ExpertContactRepository
 import com.weibo.talentintroduction.mail.controller.BounceController
 import com.weibo.talentintroduction.mail.controller.CalendarAttachmentController
+import com.weibo.talentintroduction.mail.controller.ConversationInitialCandidatesResponse
+import com.weibo.talentintroduction.mail.controller.ConversationInitialOptionsResponse
 import com.weibo.talentintroduction.mail.controller.ExpertContactNoteController
 import com.weibo.talentintroduction.mail.controller.InboundMailSummaryController
 import com.weibo.talentintroduction.mail.controller.MailReplyDraftController
@@ -18,6 +20,7 @@ import com.weibo.talentintroduction.mail.controller.MailboxAttachmentController
 import com.weibo.talentintroduction.mail.controller.MailboxController
 import com.weibo.talentintroduction.mail.controller.MailboxConversationController
 import com.weibo.talentintroduction.mail.controller.OutboundAttachmentController
+import com.weibo.talentintroduction.mail.controller.ReplyIdentityController
 import com.weibo.talentintroduction.mail.repository.BounceRecordRepository
 import com.weibo.talentintroduction.mail.repository.InboundMailProcessingRepository
 import com.weibo.talentintroduction.mail.repository.MailRecordRepository
@@ -37,6 +40,7 @@ import com.weibo.talentintroduction.mail.service.MailboxService
 import com.weibo.talentintroduction.mail.service.MailboxSuspensionService
 import com.weibo.talentintroduction.mail.service.OutboundAttachmentService
 import com.weibo.talentintroduction.mail.service.PendingMailOperationService
+import com.weibo.talentintroduction.mail.service.PendingMailSendResult
 import com.weibo.talentintroduction.mail.service.SenderAccountSelfCheckService
 import com.weibo.talentintroduction.mail.controller.ConversationListResponse
 import com.weibo.talentintroduction.mail.controller.ConversationMessageListResponse
@@ -90,6 +94,7 @@ class AuthProbeController {
         MailReplyDraftController::class,
         MailboxAttachmentController::class,
         OutboundAttachmentController::class,
+        ReplyIdentityController::class,
         CalendarAttachmentController::class,
         MailSenderAccountController::class,
         ExpertContactNoteController::class,
@@ -329,6 +334,46 @@ class AuthInterceptorTest {
             .andExpect(jsonPath("$.code").value("UNAUTHORIZED"))
             .andExpect(jsonPath("$.message").value("未登录"))
             .andExpect(jsonPath("$.detail").isEmpty)
+    }
+
+    @Test
+    fun `first mail routes are denied to reader before resource authorization and available to admin`() {
+        val base = "/api/mail/mailbox/conversations"
+        val body = """{"requestId":"r1","senderAccountCode":"sender-1","subject":"s","htmlBody":"<p>b</p>","operatorName":"admin"}"""
+        val reader = sessionOf("user1")
+        listOf(get("$base/initial-options"), get("$base/initial-candidates"),
+            post("$base/1/initial-rich-mail").contentType(MediaType.APPLICATION_JSON).content(body)
+        ).forEach { request ->
+            mockMvc.perform(request.session(reader))
+                .andExpect(status().isForbidden)
+                .andExpect(jsonPath("$.code").value(MailReadOnlyPolicy.READ_ONLY_FORBIDDEN))
+        }
+        Mockito.verifyNoInteractions(resourceGuard, conversationService, pendingMailOperationService)
+
+        val admin = sessionOf("admin")
+        Mockito.`when`(conversationService.listInitialOptions("admin"))
+            .thenReturn(ConversationInitialOptionsResponse(emptyList()))
+        Mockito.`when`(conversationService.searchInitialCandidates("admin", null, 20))
+            .thenReturn(ConversationInitialCandidatesResponse(emptyList()))
+        Mockito.`when`(pendingMailOperationService.sendConversationInitialRichMail(
+            1L, "r1", "sender-1", "s", "<p>b</p>", null, "admin", authenticatedUsername = "admin"
+        )).thenReturn(PendingMailSendResult(1L, "sender-1", "MANUAL_RICH_REPLY", "s", "SENT", null))
+        mockMvc.perform(get("$base/initial-options").session(admin)).andExpect(status().isOk)
+        mockMvc.perform(get("$base/initial-candidates").session(admin)).andExpect(status().isOk)
+        mockMvc.perform(post("$base/1/initial-rich-mail").session(admin)
+            .contentType(MediaType.APPLICATION_JSON).content(body))
+            .andExpect(status().isOk)
+            .andExpect(jsonPath("$.sendStatus").value("SENT"))
+    }
+
+    @Test
+    fun `reader cannot select an initial sender through the existing identity inspection route`() {
+        mockMvc.perform(post("/api/mail/reply-identity/inspect").session(sessionOf("user1"))
+            .contentType(MediaType.APPLICATION_JSON)
+            .content("""{"sourceKind":"INITIAL","contactId":1,"senderAccountCode":"sender-1"}"""))
+            .andExpect(status().isForbidden)
+            .andExpect(jsonPath("$.code").value(MailReadOnlyPolicy.ADMIN_REQUIRED))
+        Mockito.verifyNoInteractions(resourceGuard, pendingMailOperationService)
     }
 
     // ------------------------------------------------------------------

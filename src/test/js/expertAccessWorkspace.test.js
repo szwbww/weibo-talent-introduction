@@ -157,6 +157,24 @@ test("FULL uses ordinary drafts and the three original sections, manual open by 
     h.handle.unmount();
 });
 
+test("FULL does not open first mail composition or load sender options without a reply thread", async () => {
+    const h = await workspace({ route: url => {
+        if (url.startsWith("/api/mail/mailbox/conversations?")) {
+            return { items: [tools.expertA({ latestInbound: null, sentCount: 0, accessLevel: "FULL" })], total: 1 };
+        }
+        if (url.includes("/conversations/1/messages?")) {
+            return { items: [], hasMore: false, hasSentOutbound: false, hasInbound: false, accessLevel: "FULL" };
+        }
+    } });
+    await h.choose(1);
+    assert.ok(h.host.querySelector('[data-section="manual"]'));
+    assert.equal(writable(h), null);
+    assert.ok(h.host.textContent.includes("暂无可回复的真实邮件线程"));
+    assert.ok(!h.rejected.some(url => url.includes("/initial-")));
+    assert.ok(!h.calls.api.some(call => call.url.includes("/initial-")));
+    h.handle.unmount();
+});
+
 test("personal pending chip is a server expert count, not per-page mail count", async () => {
     const h = await workspace();
     assert.equal(h.host.querySelector('[data-role="reader-pending-experts"]').textContent, "1");
@@ -344,6 +362,8 @@ test("precise frontend method/path pairs do not permit global, malformed, or app
         ["GET", "/api/mail/mailbox/attachments/1/download"]
     ]) assert.equal(allowed(url, { method }), true, method + " " + url);
     for (const url of ["/api/mail/sender-accounts", "/api/task-executions", "/api/experts", "/api/expert-contacts",
+        "/api/mail/mailbox/conversations/initial-options", "/api/mail/mailbox/conversations/initial-candidates",
+        "/api/mail/mailbox/conversations/1/initial-rich-mail",
         "/api/mail/mailbox/reply-drafts/1", "/api/mail/mailbox/conversations/01/manual-rich-reply",
         "/api/mail/mailbox/conversations/1/manual-rich-reply/", "/api/mail/mailbox/conversations/1/read-access/user1",
         "/api/mail/mailbox/review-drafts/41/approve", "/api/mail/mailbox/review-drafts/41/send"]) {

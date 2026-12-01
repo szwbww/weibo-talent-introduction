@@ -321,13 +321,13 @@ class MailboxConversationService(
         val contact = expertContactRepository.findById(contactId)
             .orElseThrow { NoSuchElementException("Expert contact not found: $contactId") }
         val activeCodes = activeAccountCodes()
-        val presence: MailboxConversationRepository.ContactAnchorPresence? =
-            repository.contactAnchorPresence(contactId, activeCodes)
+        val presence = if (reader) null else repository.contactAnchorPresence(contactId, activeCodes)
+        val boundSenderAccountCode = if (reader) null else contact.boundSenderAccountCode
         val pageLimit = limit.coerceIn(1, MAX_MESSAGE_LIMIT)
         if (activeCodes.isEmpty() || (accountCode != null && accountCode !in activeCodes)) {
             return ConversationMessageListResponse(
                 emptyList(), null, false, accessLevel,
-                boundSenderAccountCode = contact.boundSenderAccountCode,
+                boundSenderAccountCode = boundSenderAccountCode,
                 hasSentOutbound = presence?.hasSentOutbound ?: false,
                 hasInbound = presence?.hasInbound ?: false
             )
@@ -438,7 +438,7 @@ class MailboxConversationService(
             hasMore = page.hasMore,
             accessLevel = accessLevel,
             serverNowMs = nowMs,
-            boundSenderAccountCode = contact.boundSenderAccountCode,
+            boundSenderAccountCode = boundSenderAccountCode,
             hasSentOutbound = presence?.hasSentOutbound ?: false,
             hasInbound = presence?.hasInbound ?: false
         )
@@ -833,6 +833,7 @@ class MailboxConversationService(
 
     /** 首次发信可选账号：仅返回已启用且非模拟器的发件账号。 */
     fun listInitialOptions(username: String?): com.weibo.talentintroduction.mail.controller.ConversationInitialOptionsResponse {
+        MailReadOnlyPolicy.requireAdmin(username)
         val accounts = senderAccountRepository
             .findAllByAccountCodeNot(MailSenderAccountService.SIMULATOR_ACCOUNT_CODE)
             .filter { it.enabled }

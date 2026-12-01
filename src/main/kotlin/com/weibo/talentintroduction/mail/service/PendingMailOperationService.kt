@@ -578,10 +578,10 @@ class PendingMailOperationService(
         draftRef: MailReplyDraftRef? = null,
         delayExpectedRevision: Long? = null
     ): PendingMailSendResult {
+        MailReadOnlyPolicy.requireAdmin(authenticatedUsername)
         require(delayExpectedRevision == null || delayExpectedRevision > 0) { "Invalid delayExpectedRevision" }
         val contact = expertContactRepository.findById(contactId)
             .orElseThrow { error("Expert contact not found: $contactId") }
-        expertMailPermissionGuard.requireFull(authenticatedUsername, contactId)
         require(contact.expertEmail.isNotBlank()) { "Expert email is required" }
         val trimmedAccountCode = senderAccountCode.trim()
         require(trimmedAccountCode.isNotBlank()) { "senderAccountCode is required" }
@@ -679,8 +679,7 @@ class PendingMailOperationService(
             rawSubject = subject,
             htmlBody = htmlBody,
             textBody = textBody,
-            operatorName = if (com.weibo.talentintroduction.auth.config.MailReadOnlyPolicy.isReader(authenticatedUsername))
-                authenticatedUsername else operatorName,
+            operatorName = operatorName,
             safetyWarningConfirmed = safetyWarningConfirmed,
             strongConfirmationText = strongConfirmationText,
             evidence = ManualReplyEvidenceContext(runInboundSemanticChecks = false),
@@ -1214,6 +1213,7 @@ class PendingMailOperationService(
         checked(DelayedReplyPublicError.SNAPSHOT_INVALID) { DelayedManualReplySnapshotCodec.validate(snapshot) }
         val p = snapshot.payload
         val s = snapshot.source
+        val isInitialOutreach = p.sourceAnchor?.startsWith(ManualReplySendAttemptService.SOURCE_ANCHOR_INITIAL_PREFIX) == true
         checked(DelayedReplyPublicError.SNAPSHOT_INVALID) {
             p.calendarAttachment?.let { calendar ->
                 val digest = java.security.MessageDigest.getInstance("SHA-256")
@@ -1223,6 +1223,7 @@ class PendingMailOperationService(
         }
         checked(DelayedReplyPublicError.ACCESS_CHANGED) {
             require(actor == "admin" || actor == "user1")
+            if (isInitialOutreach) MailReadOnlyPolicy.requireAdmin(actor)
             expertMailPermissionGuard.requireDelayedActor(actor)
             expertMailPermissionGuard.requireFull(actor, p.contactId)
         }
@@ -1246,8 +1247,6 @@ class PendingMailOperationService(
                 }
             }
         }
-        val isInitialOutreach = p.inboundProcessingId == null &&
-            p.sourceAnchor == "${ManualReplySendAttemptService.SOURCE_ANCHOR_INITIAL_PREFIX}${p.contactId}"
         if (isInitialOutreach) {
             checked(DelayedReplyPublicError.SOURCE_CHANGED) {
                 require(s.anchorMailRecordId == null && p.inReplyTo == null && s.smtpInReplyTo == null && s.smtpReferences == null)

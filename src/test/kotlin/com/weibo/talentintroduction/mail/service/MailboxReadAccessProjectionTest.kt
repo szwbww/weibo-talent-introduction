@@ -176,6 +176,41 @@ class MailboxReadAccessProjectionTest {
         }
     }
 
+    @Test
+    fun `first mail options and timeline sender metadata are only available to admin`() {
+        val reader = MailReadOnlyPolicy.READER_USERNAME
+        val admin = MailReadOnlyPolicy.ADMIN_USERNAME
+        val denied = assertThrows(MailReadAccessDeniedException::class.java) { service.listInitialOptions(reader) }
+        assertEquals(MailReadOnlyPolicy.ADMIN_REQUIRED, denied.code)
+        verifyNoInteractions(senderAccountRepository)
+
+        Mockito.`when`(senderAccountRepository.findAllByAccountCodeNot(MailSenderAccountService.SIMULATOR_ACCOUNT_CODE))
+            .thenReturn(listOf(account(ACCOUNT_CODE), account(OTHER_ACCOUNT_CODE).copy(enabled = false)))
+        assertEquals(listOf(ACCOUNT_CODE), service.listInitialOptions(admin).accounts.map { it.accountCode })
+
+        val accountCodes = listOf(ACCOUNT_CODE, OTHER_ACCOUNT_CODE)
+        Mockito.`when`(expertContactRepository.findById(CONTACT_ID))
+            .thenReturn(Optional.of(contact(CONTACT_ID).copy(boundSenderAccountCode = OTHER_ACCOUNT_CODE)))
+        Mockito.`when`(repository.contactAnchorPresence(CONTACT_ID, accountCodes))
+            .thenReturn(MailboxConversationRepository.ContactAnchorPresence(true, true))
+        Mockito.`when`(repository.timelineMessages(anyLong(), anyFilter(), Mockito.any(), anyInt()))
+            .thenReturn(TimelinePage(emptyList(), false))
+
+        for (level in listOf(ExpertMailAccessLevel.READ, ExpertMailAccessLevel.FULL)) {
+            Mockito.`when`(readAccessService.accessLevel(CONTACT_ID)).thenReturn(level)
+            val readerPage = service.listMessages(CONTACT_ID, ACCOUNT_CODE, null, 50, reader)
+            assertNull(readerPage.boundSenderAccountCode)
+            assertFalse(readerPage.hasSentOutbound)
+            assertFalse(readerPage.hasInbound)
+        }
+        verify(repository, never()).contactAnchorPresence(CONTACT_ID, accountCodes)
+
+        val adminPage = service.listMessages(CONTACT_ID, ACCOUNT_CODE, null, 50, admin)
+        assertEquals(OTHER_ACCOUNT_CODE, adminPage.boundSenderAccountCode)
+        assertTrue(adminPage.hasSentOutbound)
+        assertTrue(adminPage.hasInbound)
+    }
+
     // ------------------------------------------------------------------
     // I-3 / I-4：附件投影
     // ------------------------------------------------------------------

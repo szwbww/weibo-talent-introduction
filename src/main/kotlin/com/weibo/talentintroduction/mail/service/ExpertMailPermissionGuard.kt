@@ -44,7 +44,6 @@ class ExpertMailPermissionGuard(
             route(delayed, "retry", "POST", Target.CONTACT)
             val conversation = MailboxConversationController::class.java
             route(conversation, "conversationManualRichReply", "POST", Target.CONTACT)
-            route(conversation, "conversationInitialRichMail", "POST", Target.CONTACT)
             route(conversation, "follow", "PUT", Target.CONTACT)
             route(conversation, "unfollow", "DELETE", Target.CONTACT)
             route(conversation, "setProgressStatus", "PUT", Target.CONTACT)

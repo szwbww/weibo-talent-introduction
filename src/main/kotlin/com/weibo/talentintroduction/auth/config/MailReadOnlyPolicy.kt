@@ -58,7 +58,6 @@ object MailReadOnlyPolicy {
         AllowedHandler("GET", MailboxConversationController::class.java, "list"),
         AllowedHandler("GET", MailboxConversationController::class.java, "messages"),
         AllowedHandler("GET", MailboxConversationController::class.java, "access"),
-        AllowedHandler("GET", MailboxConversationController::class.java, "initialOptions"),
         AllowedHandler("POST", com.weibo.talentintroduction.mail.controller.ReplyIdentityController::class.java, "inspect"),
         AllowedHandler("GET", MailboxConversationController::class.java, "pendingBadge"),
         AllowedHandler("POST", MailReviewDraftController::class.java, "create"),

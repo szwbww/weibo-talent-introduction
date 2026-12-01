@@ -1,8 +1,11 @@
 package com.weibo.talentintroduction.mail.controller
 
+import com.weibo.talentintroduction.auth.config.AuthSessionKeys
+import com.weibo.talentintroduction.auth.config.MailReadOnlyPolicy
 import com.weibo.talentintroduction.mail.service.PendingMailOperationService
 import com.weibo.talentintroduction.mail.service.ReplyIdentityInspectRequest
 import com.weibo.talentintroduction.mail.service.ReplyIdentityDefaultsPreviewRequest
+import com.weibo.talentintroduction.mail.service.ReplyIdentitySourceKind
 import org.springframework.web.bind.annotation.PostMapping
 import org.springframework.web.bind.annotation.RequestBody
 import org.springframework.web.bind.annotation.RequestMapping
@@ -15,7 +18,9 @@ class ReplyIdentityController(private val operations: PendingMailOperationServic
     private val guard: com.weibo.talentintroduction.mail.service.ExpertMailPermissionGuard) {
     @PostMapping("/inspect")
     fun inspect(@RequestBody request: ReplyIdentityInspectRequest, servletRequest: javax.servlet.http.HttpServletRequest) = operations.inspectReplyIdentity(request.also {
-        guard.requireFull(servletRequest.getSession(false)?.getAttribute(com.weibo.talentintroduction.auth.config.AuthSessionKeys.USERNAME) as? String, it.contactId)
+        val username = servletRequest.getSession(false)?.getAttribute(AuthSessionKeys.USERNAME) as? String
+        if (it.sourceKind == ReplyIdentitySourceKind.INITIAL) MailReadOnlyPolicy.requireAdmin(username)
+        guard.requireFull(username, it.contactId)
         it.contextRequest().validate()
         require(it.textBody.length <= 100000 && it.htmlBody.length <= 100000) { "Body exceeds 100000 characters" }
     })

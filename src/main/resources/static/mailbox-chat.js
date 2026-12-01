@@ -6316,13 +6316,15 @@
                 ? (restoredTarget.kind === "INBOUND" ? { processingId: restoredTarget.processingId, accountCode: restoredTarget.accountScope } : null)
                 : summary.latestInbound || null;
             // 四态：来信（真实 processingId）→ inbound；无来信但有真实 SENT 出站 → outbound；
-            // 无来信且无真实 SENT 出站 → initial（首次发信模式，必选启用发件账号）。
+            // 无来信且无真实 SENT 出站时，仅管理员可进入首次发信模式。
             const hasInbound = !!(latestInbound && latestInbound.processingId != null);
-            const hasSentFromServer = instance.conversation.hasSentOutbound;
+            const hasSentFromServer = delegated ? null : instance.conversation.hasSentOutbound;
+            const scopedSentCount = delegated && restoredTarget && restoredTarget.kind === "OUTBOUND"
+                ? 1 : Number(summary.sentCount) || 0;
             const sentCount = hasSentFromServer === true
                 ? Math.max(1, Number(summary.sentCount) || 0)
-                : (hasSentFromServer === false ? 0 : (Number(summary.sentCount) || 0));
-            const mode = hasInbound ? "inbound" : (sentCount > 0 ? "outbound" : "initial");
+                : (hasSentFromServer === false ? 0 : scopedSentCount);
+            const mode = hasInbound ? "inbound" : (sentCount > 0 ? "outbound" : (delegated ? "unavailable" : "initial"));
             const targetProcessingId = hasInbound ? Number(latestInbound.processingId) : null;
             const targetAccount = hasInbound ? (latestInbound.accountCode || "") : "";
             // outbound/initial 草稿 key 固定为 contactId:OUTBOUND:<accountScope>，不依赖可能变化的
@@ -6330,7 +6332,7 @@
             const scope = restoredTarget ? restoredTarget.accountScope : instance.conversation.accountScope || "";
             const targetKey = hasInbound
                 ? `${Number(instance.selectedContactId)}:${targetProcessingId}:${targetAccount}`
-                : `${Number(instance.selectedContactId)}:OUTBOUND:${scope}`;
+                : (mode === "unavailable" ? null : `${Number(instance.selectedContactId)}:OUTBOUND:${scope}`);
             const targetMsg = hasInbound
                 ? latestInboundMessage(targetProcessingId)
                 : (mode === "outbound" ? (summary.latestMessage || null) : null);
@@ -6357,8 +6359,10 @@
                 manualContent = manualComposeHtml(targetKey, targetProcessingId, targetAccount, draft, defaultSubject, false, false);
             } else if (mode === "outbound") {
                 manualContent = manualComposeHtml(targetKey, null, scope, draft, defaultSubject, true, false);
-            } else {
+            } else if (mode === "initial") {
                 manualContent = manualComposeHtml(targetKey, null, scope, draft, defaultSubject, true, true);
+            } else {
+                manualContent = manualFollowUpHtml();
             }
             scroll.insertAdjacentHTML("beforeend", `
                 <details class="mc-section" data-section="manual" open>
