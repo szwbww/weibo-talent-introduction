@@ -1541,10 +1541,10 @@ describe("mailbox chat mount + S-1 skeleton + S-7 expert tag rows", () => {
         assert.ok(ctx.host.querySelector('section.mc-conversation[aria-label="专家往来信件"]'));
         assert.ok(ctx.host.querySelector('.mc-search-row input[aria-label="搜索专家"]'));
         const chips = ctx.host.querySelectorAll(".mc-filter");
-        assert.deepStrictEqual(chips.map((chip) => chip.dataset.chip), ["all", "drafts", "provided", "followed", "pending", "suspended", "replied", "unmatched"]);
+        assert.deepStrictEqual(chips.map((chip) => chip.dataset.chip), ["drafts", "followed", "pending", "stale", "all", "provided", "suspended", "replied", "unmatched"]);
         assert.deepStrictEqual(
             chips.map((chip) => chip.textContent.replace(/\d+/g, "")),
-            ["全部", "草稿", "已提供", "跟进中", "待处理", "已挂起", "已回复", "待确认"]
+            ["草稿", "跟进中", "待处理", "待追进", "全部", "已提供", "已挂起", "已回复", "待确认"]
         );
         assert.strictEqual(chips.find((chip) => chip.dataset.chip === "pending").getAttribute("aria-pressed"), "true", "普通首次进入默认待处理（total>0）");
         const popover = ctx.host.querySelector("#mcFilterPopover");
@@ -3526,10 +3526,10 @@ describe("待匹配 Tab：第七 chip、请求契约与邮件级列表", () => {
     it("S-1：七个 tab 顺序/anchor 固定，待匹配只请求 unmatched-inbound（offset=page*20、无专家参数）", async () => {
         const ctx = await bootChat({ conversations, unmatched: { records: [unmatchedMail(901)], totalCount: 1 } });
         const chips = ctx.host.querySelectorAll(".mc-filter");
-        assert.deepStrictEqual(chips.map((chip) => chip.dataset.chip), ["all", "drafts", "provided", "followed", "pending", "suspended", "replied", "unmatched"]);
+        assert.deepStrictEqual(chips.map((chip) => chip.dataset.chip), ["drafts", "followed", "pending", "stale", "all", "provided", "suspended", "replied", "unmatched"]);
         assert.deepStrictEqual(
             chips.map((chip) => chip.textContent.replace(/\d+/g, "")),
-            ["全部", "草稿", "已提供", "跟进中", "待处理", "已挂起", "已回复", "待确认"]
+            ["草稿", "跟进中", "待处理", "待追进", "全部", "已提供", "已挂起", "已回复", "待确认"]
         );
         const pendingChip = chipButton(ctx, "pending");
         const unmatchedChip = chipButton(ctx, "unmatched");
@@ -3557,7 +3557,7 @@ describe("待匹配 Tab：第七 chip、请求契约与邮件级列表", () => {
         assert.strictEqual(searchInput.getAttribute("placeholder"), "搜索发件邮箱、主题");
 
         const expertRequestsBefore = conversationsRequests(ctx).length;
-        click(chips[0]);
+        click(chipButton(ctx, "all"));
         await flush();
         assert.strictEqual(moreBtn.hidden, false, "离开待匹配恢复 ⋯");
         assert.strictEqual(searchInput.getAttribute("aria-label"), "搜索专家");
@@ -7444,4 +7444,106 @@ it("refresh during initial message load does not invalidate the scaffold owner",
     assert.ok(ctx.host.querySelector('[data-message-key="INBOUND_PROCESSING:101"]'));
     assert.ok(!ctx.host.textContent.includes('正在加载往来信件'));
     ctx.api.unmount();
+});
+
+describe("单行四核心 Tab + 更多下拉 + 待追进 Tab", () => {
+    it("外层仅显示 草稿/跟进中/待处理/待追进 + 更多，其余 5 项收进更多菜单", async () => {
+        const ctx = await bootChat({ conversations: { items: [expertA()], total: 1 } });
+        const primary = ctx.host.querySelectorAll(".mailbox-tabs-bar .mc-filter.mailbox-tab-primary");
+        assert.deepStrictEqual(primary.map((btn) => btn.dataset.chip), ["drafts", "followed", "pending", "stale"]);
+        assert.deepStrictEqual(
+            primary.map((btn) => btn.textContent.replace(/\d+/g, "")),
+            ["草稿", "跟进中", "待处理", "待追进"]
+        );
+
+        const moreMenu = ctx.host.querySelector("#mcMoreChipsMenu");
+        assert.ok(moreMenu && moreMenu.hidden === true, "更多菜单默认收起");
+        const secondary = moreMenu.querySelectorAll(".mc-filter.mailbox-tab-more-item");
+        assert.deepStrictEqual(secondary.map((btn) => btn.dataset.chip), ["all", "provided", "suspended", "replied", "unmatched"]);
+        assert.deepStrictEqual(
+            secondary.map((btn) => btn.textContent.replace(/\d+/g, "")),
+            ["全部", "已提供", "已挂起", "已回复", "待确认"]
+        );
+
+        const moreBtn = ctx.host.querySelector('[data-action="mc-more-chips"]');
+        assert.ok(moreBtn, "存在更多触发按钮");
+        assert.strictEqual(moreBtn.getAttribute("aria-expanded"), "false");
+        assert.strictEqual(moreBtn.getAttribute("data-has-active"), "false");
+        assert.strictEqual(moreBtn.querySelector('[data-role="more-chips-label"]').textContent, "更多");
+        ctx.api.unmount();
+    });
+
+    it("待追进请求 staleFollowUpOnly=true、展示角标并在卡片标注未回天数", async () => {
+        const staleDate = new Date(Date.now() - 18 * 86400000).toISOString().slice(0, 19);
+        const staleExpert = expertA({
+            contactId: 9,
+            name: "Dr. Stale",
+            progressStatus: "FOLLOWING",
+            followed: true,
+            pendingCount: 0,
+            latestInbound: { processingId: 301, accountCode: "acc-1", messageId: "<m9>", receivedAt: staleDate }
+        });
+        const ctx = await bootChat({
+            conversations: { items: [expertA()], total: 1 },
+            route(url, method, body, entry, next) {
+                if (url.includes("/api/mail/mailbox/conversations?") && url.includes("staleFollowUpOnly=true")) {
+                    if (url.includes("projection=COUNT")) return { items: [], total: 5, page: 0, size: 1 };
+                    return { items: [staleExpert], total: 5, page: 0, size: 20 };
+                }
+                return next(url, method, body);
+            }
+        });
+
+        const staleCountEl = ctx.host.querySelector('.mailbox-suspend-count[data-chip-count="stale"]');
+        assert.ok(staleCountEl && !staleCountEl.hidden, "待追进角标可见");
+        assert.strictEqual(staleCountEl.textContent, "5", "待追进角标显示服务端计数");
+
+        click(chipButton(ctx, "stale"));
+        await flush();
+
+        const req = lastConversationsRequest(ctx);
+        const q = queryOf(req.url);
+        assert.strictEqual(q.get("staleFollowUpOnly"), "true");
+        assert.strictEqual(q.get("followed"), null);
+        assert.strictEqual(chipButton(ctx, "stale").getAttribute("aria-pressed"), "true");
+        const staleTag = ctx.host.querySelector(".mailbox-stale-days");
+        assert.ok(staleTag, "待追进卡片显示未回天数");
+        assert.match(staleTag.textContent, /1[789] 天未回/);
+        ctx.api.unmount();
+    });
+
+    it("点击更多展开菜单，选中已挂起后按钮高亮并回显文案与角标，切回主 Tab 后恢复", async () => {
+        const ctx = await bootChat({
+            conversations: { items: [expertA()], total: 1 },
+            route(url, method, body, entry, next) {
+                if (url.includes("/api/mail/mailbox/conversations?") && url.includes("suspendedOnly=true")) {
+                    if (url.includes("projection=COUNT")) return { items: [], total: 12, page: 0, size: 1 };
+                    return { items: [], total: 12, page: 0, size: 20 };
+                }
+                return next(url, method, body);
+            }
+        });
+        const moreBtn = ctx.host.querySelector('[data-action="mc-more-chips"]');
+        const moreMenu = ctx.host.querySelector("#mcMoreChipsMenu");
+
+        click(moreBtn);
+        assert.strictEqual(moreMenu.hidden, false, "点击更多展开菜单");
+        assert.strictEqual(moreBtn.getAttribute("aria-expanded"), "true");
+
+        click(chipButton(ctx, "suspended"));
+        await flush();
+        assert.strictEqual(moreMenu.hidden, true, "选中次级 Tab 自动关闭菜单");
+        assert.strictEqual(moreBtn.getAttribute("data-has-active"), "true", "更多按钮高亮");
+        assert.strictEqual(moreBtn.querySelector('[data-role="more-chips-label"]').textContent, "已挂起");
+        const moreCount = moreBtn.querySelector('[data-role="more-chips-count"]');
+        assert.strictEqual(moreCount.hidden, false);
+        assert.strictEqual(moreCount.textContent, "12");
+
+        click(chipButton(ctx, "followed"));
+        await flush();
+        assert.strictEqual(moreBtn.getAttribute("data-has-active"), "false", "切回外层主 Tab 恢复非高亮");
+        assert.strictEqual(moreBtn.querySelector('[data-role="more-chips-label"]').textContent, "更多");
+        assert.strictEqual(moreCount.hidden, true);
+        ctx.api.unmount();
+    });
 });

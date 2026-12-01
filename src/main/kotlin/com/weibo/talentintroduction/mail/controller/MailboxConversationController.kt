@@ -289,7 +289,8 @@ class MailboxConversationController(
         @RequestParam(defaultValue = "ALL") expertScope: String = "ALL",
         @RequestParam(defaultValue = "ALL") accessLevel: String = "ALL",
         @RequestParam(defaultValue = "false") draftsOnly: Boolean = false,
-        @RequestParam(defaultValue = "FULL") projection: ConversationProjection = ConversationProjection.FULL
+        @RequestParam(defaultValue = "FULL") projection: ConversationProjection = ConversationProjection.FULL,
+        @RequestParam(defaultValue = "false") staleFollowUpOnly: Boolean = false
     ): ConversationListResponse = conversationService.listConversations(
         username = sessionUsername(request),
         q = q,
@@ -313,7 +314,8 @@ class MailboxConversationController(
         expertScope = expertScope,
         accessLevel = accessLevel,
         draftsOnly = draftsOnly,
-        projection = projection
+        projection = projection,
+        staleFollowUpOnly = staleFollowUpOnly
     )
 
     @GetMapping("/{contactId}/messages")

@@ -132,7 +132,8 @@ class MailboxConversationService(
         expertScope: String = "ALL",
         accessLevel: String = "ALL",
         draftsOnly: Boolean = false,
-        projection: ConversationProjection = ConversationProjection.FULL
+        projection: ConversationProjection = ConversationProjection.FULL,
+        staleFollowUpOnly: Boolean = false
     ): ConversationListResponse {
         val reader = MailReadOnlyPolicy.isReader(username)
         require(accessLevel in setOf("ALL", "READ", "FULL")) { "非法 accessLevel" }
@@ -187,7 +188,9 @@ class MailboxConversationService(
             reviewPendingOnly = reviewPendingOnly,
             expertScope = expertScope,
             accessLevel = accessLevel,
-            draftsOnly = draftsOnly
+            draftsOnly = draftsOnly,
+            staleFollowUpOnly = staleFollowUpOnly,
+            staleFollowUpCutoff = if (staleFollowUpOnly) LocalDateTime.now().minusDays(MailboxConversationRepository.STALE_FOLLOW_UP_DAYS) else null
         )
         val sessionUser = username.orEmpty()
         // Toolbar counts ignore mutually exclusive chips, including an empty chip result/page.

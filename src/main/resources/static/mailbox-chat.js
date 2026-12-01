@@ -52,25 +52,30 @@
     const CHIP_DRAFTS = "drafts";
     const CHIP_PROVIDED = "provided";
     const CHIP_FOLLOWED = "followed";
+    const CHIP_STALE = "stale";
     const CHIP_REPLIED = "replied";
     const CHIP_PENDING = "pending";
-    // 02（I-1/S-1）：三态标记；固定顺序 全部/已提供/跟进中/待处理/已挂起/已回复/待匹配。
+    // 单行核心 Tab（草稿/跟进中/待处理/待追进）+「更多」收起其余分类（全部/已提供/已挂起/已回复/待确认）。
     const CHIP_SUSPENDED = "suspended";
     const CHIP_UNMATCHED = "unmatched";
 
+    const PRIMARY_CHIP_KEYS = [CHIP_DRAFTS, CHIP_FOLLOWED, CHIP_PENDING, CHIP_STALE];
+    const MORE_CHIP_KEYS = [CHIP_ALL, CHIP_PROVIDED, CHIP_SUSPENDED, CHIP_REPLIED, CHIP_UNMATCHED];
+
     const FILTER_CHIPS = [
-        { key: CHIP_ALL, label: "全部" },
         { key: CHIP_DRAFTS, label: "草稿" },
-        { key: CHIP_PROVIDED, label: "已提供" },
         { key: CHIP_FOLLOWED, label: "跟进中" },
         { key: CHIP_PENDING, label: "待处理" },
+        { key: CHIP_STALE, label: "待追进" },
+        { key: CHIP_ALL, label: "全部" },
+        { key: CHIP_PROVIDED, label: "已提供" },
         { key: CHIP_SUSPENDED, label: "已挂起" },
         { key: CHIP_REPLIED, label: "已回复" },
         { key: CHIP_UNMATCHED, label: "待确认" }
     ];
 
-    // 02（S-1）：待处理/已挂起各有专家数计数 span；不可用时隐藏，绝不伪造 0。
-    const CHIP_COUNT_KEYS = [CHIP_PENDING, CHIP_SUSPENDED];
+    // Tab 专家数计数 span（待处理/待追进/已挂起）；不可用时隐藏，绝不伪造 0。
+    const CHIP_COUNT_KEYS = [CHIP_PENDING, CHIP_STALE, CHIP_SUSPENDED];
 
     // 02（I-1）：progressStatus 三态唯一真值（NONE=未标记）。旧响应完全缺字段才可从
     // followed 派生；字段存在但非法一律显示「状态不可用」，不冒充 NONE。
@@ -734,6 +739,7 @@
     function chipParams(chip) {
         if (chip === CHIP_PROVIDED) return { providedOnly: true };
         if (chip === CHIP_FOLLOWED) return { followed: true };
+        if (chip === CHIP_STALE) return { staleFollowUpOnly: true };
         if (chip === CHIP_REPLIED) return { repliedOnly: true };
         if (chip === CHIP_PENDING) return { pendingOnly: true };
         if (chip === CHIP_SUSPENDED) return { suspendedOnly: true };
@@ -879,8 +885,9 @@
             },
             initialized: false,
             legacyFilterState: null,
-            // 02（T1）：Tab 专家数计数（pending/suspended 各一个独立请求序号）。
-            chipCounts: { pending: null, suspended: null, seq: 0 },
+            // 02（T1）：Tab 专家数计数（pending/stale/suspended 各一个独立请求序号）。
+            chipCounts: { pending: null, stale: null, suspended: null, seq: 0 },
+            moreChipsOpen: false,
             // 02（T2/I-2）：当前选中专家的挂起真值（只来自 01 GET/PUT/DELETE 回包）。
             suspension: {
                 contactId: null,
@@ -2016,15 +2023,21 @@
         // 渲染骨架（S-1 两栏 + S-2 搜索/筛选）
         // --------------------------------------------------------------
 
+        function renderChipButton(chip, extraClass) {
+            const countSpan = chip.key === CHIP_DRAFTS
+                ? '<span class="mailbox-draft-count" data-role="draft-total">0</span>'
+                : CHIP_COUNT_KEYS.indexOf(chip.key) >= 0
+                    ? `<span class="mailbox-suspend-count" data-chip-count="${chip.key}" hidden></span>` : "";
+            const cls = extraClass ? `mc-filter ${extraClass}` : "mc-filter";
+            return `<button class="${cls}" type="button" data-action="mc-filter" data-chip="${chip.key}" aria-pressed="${instance.chip === chip.key ? "true" : "false"}">${escapeText(chip.label)}${countSpan}</button>`;
+        }
+
         function skeletonHtml() {
             if (delegated) return '<div class="mail-chat mc-delegated-conversation" data-role="delegated-conversation"><section class="mc-conversation" aria-label="专家往来信件"></section></div>';
-            const chipButtons = FILTER_CHIPS.map((chip) => {
-                const countSpan = chip.key === CHIP_DRAFTS
-                    ? '<span class="mailbox-draft-count" data-role="draft-total">0</span>'
-                    : CHIP_COUNT_KEYS.indexOf(chip.key) >= 0
-                        ? `<span class="mailbox-suspend-count" data-chip-count="${chip.key}" hidden></span>` : "";
-                return `<button class="mc-filter" type="button" data-action="mc-filter" data-chip="${chip.key}" aria-pressed="${instance.chip === chip.key ? "true" : "false"}">${escapeText(chip.label)}${countSpan}</button>`;
-            }).join("");
+            const chipByKey = new Map(FILTER_CHIPS.map((entry) => [entry.key, entry]));
+            const primaryButtons = PRIMARY_CHIP_KEYS.map((key) => renderChipButton(chipByKey.get(key), "mailbox-tab-primary")).join("");
+            const secondaryButtons = MORE_CHIP_KEYS.map((key) => renderChipButton(chipByKey.get(key), "mailbox-tab-more-item")).join("");
+            const activeSecondary = MORE_CHIP_KEYS.indexOf(instance.chip) >= 0 ? chipByKey.get(instance.chip) : null;
             return `
                 <div class="mail-chat mobile-core-mailbox" data-mobile-pane="list">
                     <aside class="mc-experts" aria-label="专家会话列表">
@@ -2039,8 +2052,14 @@
                                     <footer><button class="mc-text-button" type="button" data-action="mc-reset-filters">重置</button></footer>
                                 </div>
                             </div>
-                            <div class="mc-filters">
-                                ${chipButtons}
+                            <div class="mc-filters" data-layout="single-row">
+                                <div class="mailbox-tabs-bar" role="group" aria-label="会话分类">
+                                    ${primaryButtons}
+                                    <button class="mailbox-tab-more-btn" type="button" data-action="mc-more-chips" aria-haspopup="true" aria-expanded="false" aria-controls="mcMoreChipsMenu" data-has-active="${activeSecondary ? "true" : "false"}"><span data-role="more-chips-label">${escapeText(activeSecondary ? activeSecondary.label : "更多")}</span><span class="mailbox-tab-more-count" data-role="more-chips-count" hidden></span><span class="mailbox-tab-more-caret" aria-hidden="true">▾</span></button>
+                                </div>
+                                <div class="mailbox-tabs-more-menu" id="mcMoreChipsMenu" role="group" aria-label="更多会话分类" hidden>
+                                    ${secondaryButtons}
+                                </div>
                             </div>
                             <div class="mc-filter-summary" hidden></div>
                         </div>
@@ -2067,7 +2086,9 @@
         }
 
         function renderSkeleton() {
+            instance.moreChipsOpen = false;
             host.innerHTML = skeletonHtml();
+            syncChipButtons();
         }
 
         function conversationVisible() {
@@ -2470,6 +2491,7 @@
             const chipValues = chipParams(chipOverride != null ? chipOverride : instance.chip);
             if (chipValues.providedOnly) params.set("providedOnly", "true");
             if (chipValues.followed) params.set("followed", "true");
+            if (chipValues.staleFollowUpOnly) params.set("staleFollowUpOnly", "true");
             if (chipValues.repliedOnly) params.set("repliedOnly", "true");
             if (chipValues.pendingOnly) params.set("pendingOnly", "true");
             if (chipValues.suspendedOnly) params.set("suspendedOnly", "true");
@@ -2553,6 +2575,15 @@
                         </span>`;
         }
 
+        function staleSilentDays(item) {
+            const raw = item && item.latestInbound && item.latestInbound.receivedAt;
+            if (!raw || typeof raw !== "string") return null;
+            const parsed = Date.parse(/(?:Z|[+-]\d{2}:?\d{2})$/.test(raw) ? raw : `${raw}+08:00`);
+            if (!Number.isFinite(parsed)) return null;
+            const days = Math.floor((Date.now() - parsed) / 86400000);
+            return days >= 14 ? days : 14;
+        }
+
         function renderPerson(item) {
             const pendingCount = Number(item.pendingCount) || 0;
             const latest = item.latestMessage || null;
@@ -2569,6 +2600,10 @@
             const tagLine = tagNames === null
                 ? `<span class="mc-person-tags-unavailable" title="标签暂不可用">标签暂不可用</span>`
                 : (tagNames.length === 0 ? "" : `<span class="mc-person-tags" title="专家标签：${escapeText(tagNames.join("、"))}">${tagNames.map((name) => `<span class="mc-person-tag">${escapeText(name)}</span>`).join("")}</span>`);
+            const staleDays = instance.chip === CHIP_STALE ? staleSilentDays(item) : null;
+            const staleTag = instance.chip === CHIP_STALE
+                ? `<span class="mailbox-stale-days" data-role="stale-days">${staleDays != null ? `${staleDays} 天未回` : "超 14 天未回"}</span>`
+                : "";
             const ariaLabel = (tagNames !== null && tagNames.length > 0
                 ? `查看${item.name || item.email || ""}往来邮件；专家标签：${tagNames.join("、")}`
                 : `查看${item.name || item.email || ""}往来邮件`)
@@ -2587,6 +2622,7 @@
                         ${lastReplyListMarkup(item)}
                         <span class="mc-person-meta">
                             <span class="mc-person-counts">收 ${Number(item.receivedCount) || 0} · 发 ${Number(item.sentCount) || 0}</span>
+                            ${staleTag}
                             ${tagLine}
                             ${Number(instance.draftCounts.get(Number(item.contactId))) > 0 ? `<span class="mailbox-draft-count" data-role="contact-draft-count">草稿 ${Number(instance.draftCounts.get(Number(item.contactId)))}</span>` : ""}
                         </span>
@@ -2779,13 +2815,17 @@
             const span = host.querySelector
                 ? host.querySelector(`.mailbox-suspend-count[data-chip-count="${key}"]`)
                 : null;
-            if (!span) return;
-            if (total == null) {
-                span.textContent = "";
-                span.hidden = true;
-            } else {
-                span.textContent = String(Number(total) || 0);
-                span.hidden = false;
+            if (span) {
+                if (total == null) {
+                    span.textContent = "";
+                    span.hidden = true;
+                } else {
+                    span.textContent = String(Number(total) || 0);
+                    span.hidden = false;
+                }
+            }
+            if (MORE_CHIP_KEYS.indexOf(key) >= 0 && instance.chip === key) {
+                syncMoreChipsTrigger();
             }
         }
 
@@ -10505,9 +10545,15 @@
                 if (Number.isFinite(unmatchedId) && unmatchedId > 0) selectUnmatched(unmatchedId);
                 return;
             }
+            if (action === "mc-more-chips") {
+                if (instance.popoverOpen) closeFilterPopover({ restore: true, focusButton: false });
+                setMoreChipsOpen(!instance.moreChipsOpen, { focusButton: false });
+                return;
+            }
             if (action === "mc-filter") {
                 const chip = data.chip || CHIP_ALL;
                 const nextChip = FILTER_CHIPS.some((entry) => entry.key === chip) ? chip : CHIP_ALL;
+                setMoreChipsOpen(false, { focusButton: false });
                 draftNavigation(() => {
                     const previousGroup = instance.chip === CHIP_DRAFTS ? "drafts" : "conversations";
                     const nextGroup = nextChip === CHIP_DRAFTS ? "drafts" : "conversations";
@@ -10528,6 +10574,7 @@
                 return;
             }
             if (action === "mc-more-filters") {
+                setMoreChipsOpen(false, { focusButton: false });
                 if (instance.popoverOpen) {
                     closeFilterPopover({ restore: true, focusButton: false });
                 } else {
@@ -11037,6 +11084,13 @@
                 const inTrigger = trigger && trigger.contains && trigger.contains(target);
                 if (!inMenu && !inTrigger) closeProgressMenu({ restoreFocus: false });
             }
+            if (instance.moreChipsOpen) {
+                const moreMenu = host.querySelector ? host.querySelector("#mcMoreChipsMenu") : null;
+                const moreBtn = host.querySelector ? host.querySelector('[data-action="mc-more-chips"]') : null;
+                const inMoreMenu = moreMenu && moreMenu.contains && moreMenu.contains(target);
+                const inMoreBtn = moreBtn && moreBtn.contains && moreBtn.contains(target);
+                if (!inMoreMenu && !inMoreBtn) setMoreChipsOpen(false, { focusButton: false });
+            }
             if (!instance.popoverOpen) return;
             const popover = host.querySelector ? host.querySelector("#mcFilterPopover") : null;
             const toggle = host.querySelector ? host.querySelector('[data-action="mc-more-filters"]') : null;
@@ -11096,6 +11150,11 @@
                     if (trigger && typeof trigger.focus === "function") trigger.focus();
                     return;
                 }
+            }
+            if (event.key === "Escape" && instance.moreChipsOpen) {
+                event.preventDefault();
+                setMoreChipsOpen(false, { focusButton: true });
+                return;
             }
             if (event.key === "Escape" && instance.popoverOpen) {
                 const popover = host.querySelector ? host.querySelector("#mcFilterPopover") : null;
@@ -11232,12 +11291,50 @@
             if (overlay) bindDetails(overlay);
         }
 
+        function setMoreChipsOpen(open, options) {
+            instance.moreChipsOpen = !!open;
+            const menu = host.querySelector ? host.querySelector("#mcMoreChipsMenu") : null;
+            const toggle = host.querySelector ? host.querySelector('[data-action="mc-more-chips"]') : null;
+            if (menu) menu.hidden = !instance.moreChipsOpen;
+            if (toggle) {
+                toggle.setAttribute("aria-expanded", instance.moreChipsOpen ? "true" : "false");
+                if (!instance.moreChipsOpen && options && options.focusButton && typeof toggle.focus === "function") {
+                    toggle.focus();
+                }
+            }
+        }
+
+        function syncMoreChipsTrigger() {
+            if (!host.querySelector) return;
+            const toggle = host.querySelector('[data-action="mc-more-chips"]');
+            if (!toggle) return;
+            const isSecondary = MORE_CHIP_KEYS.indexOf(instance.chip) >= 0;
+            const activeEntry = isSecondary ? FILTER_CHIPS.find((entry) => entry.key === instance.chip) : null;
+            toggle.setAttribute("data-has-active", activeEntry ? "true" : "false");
+            const labelEl = toggle.querySelector ? toggle.querySelector('[data-role="more-chips-label"]') : null;
+            if (labelEl) labelEl.textContent = activeEntry ? activeEntry.label : "更多";
+            const countEl = toggle.querySelector ? toggle.querySelector('[data-role="more-chips-count"]') : null;
+            if (countEl) {
+                const count = activeEntry && CHIP_COUNT_KEYS.indexOf(activeEntry.key) >= 0
+                    ? instance.chipCounts[activeEntry.key]
+                    : null;
+                if (count == null) {
+                    countEl.textContent = "";
+                    countEl.hidden = true;
+                } else {
+                    countEl.textContent = String(Number(count) || 0);
+                    countEl.hidden = false;
+                }
+            }
+        }
+
         function syncChipButtons() {
             if (!host.querySelectorAll) return;
             host.querySelectorAll(".mc-filter[data-action=mc-filter]").forEach((button) => {
                 const pressed = button.dataset && button.dataset.chip === instance.chip;
                 button.setAttribute("aria-pressed", pressed ? "true" : "false");
             });
+            syncMoreChipsTrigger();
         }
 
         function loadOlderMessages() {
