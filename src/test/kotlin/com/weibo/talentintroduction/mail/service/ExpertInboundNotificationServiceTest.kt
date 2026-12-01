@@ -1,7 +1,11 @@
 package com.weibo.talentintroduction.mail.service
 
 import com.fasterxml.jackson.databind.ObjectMapper
+import com.weibo.talentintroduction.campaign.domain.ExpertContact
 import com.weibo.talentintroduction.campaign.repository.ExpertContactRepository
+import com.weibo.talentintroduction.expert.domain.ExpertIndexLevel
+import com.weibo.talentintroduction.expert.domain.ExpertProfile
+import com.weibo.talentintroduction.expert.service.ExpertSearchService
 import com.weibo.talentintroduction.mail.domain.InboundMailProcessing
 import com.weibo.talentintroduction.mail.repository.*
 import org.junit.jupiter.api.Assertions.*
@@ -14,6 +18,7 @@ import org.springframework.test.web.client.match.MockRestRequestMatchers.*
 import org.springframework.test.web.client.response.MockRestResponseCreators.*
 import java.net.SocketTimeoutException
 import java.time.LocalDateTime
+import java.util.Optional
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
@@ -21,9 +26,11 @@ class ExpertInboundNotificationServiceTest {
     private val repository = Mockito.mock(ExpertInboundNotificationRepository::class.java)
     private val inbound = Mockito.mock(InboundMailProcessingRepository::class.java)
     private val contacts = Mockito.mock(ExpertContactRepository::class.java)
+    private val expertSearch = Mockito.mock(ExpertSearchService::class.java)
     private val mapper = ObjectMapper()
     private val url = "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=isolated-test-not-a-credential"
-    private fun service(webhook: String = url) = ExpertInboundNotificationService(repository, inbound, contacts, MailBodyCleaner(), mapper, webhook)
+    private fun service(webhook: String = url, search: ExpertSearchService? = expertSearch) =
+        ExpertInboundNotificationService(repository, inbound, contacts, MailBodyCleaner(), mapper, webhook, search)
     private val claim = ExpertInboundNotificationClaim(17, 1, "专家来信\n通知编号：17", 1, "test-token")
     private fun source(body: String = "New reply\n> old quoted message") = InboundMailProcessing(
         id = 1, senderAccountCode = "sender", mailboxOwnerCode = "owner", uidValidity = 2, imapUid = 3,
@@ -81,15 +88,28 @@ class ExpertInboundNotificationServiceTest {
         val fallback = service.message(17, source(), "")
         assertTrue(fallback.startsWith("专家来信\n通知编号：17"))
         assertTrue(fallback.contains("专家：expert@example.test"))
-        assertTrue(fallback.contains("主题：无主题"))
+        assertFalse(fallback.contains("主题："))
+        assertTrue(fallback.contains("对话次数：收 0 · 发 0"))
+        assertTrue(fallback.contains("标签：无"))
         assertFalse(fallback.contains("old quoted"))
+        val withMeta = service.message(
+            386,
+            source("Dear LiLei").copy(subject = "Hidden subject"),
+            "Aleksandar Anastasovski",
+            ExpertInboundConversationCounts(receivedCount = 3, sentCount = 5),
+            listOf("discovered", "auto_promoted", "化学", "马其顿", "discovered", " ")
+        )
+        assertFalse(withMeta.contains("主题："))
+        assertFalse(withMeta.contains("Hidden subject"))
+        assertTrue(withMeta.contains("对话次数：收 3 · 发 5"))
+        assertTrue(withMeta.contains("标签：新发现、自动晋升、化学、马其顿"))
         val emoji = "😀".repeat(250)
         val message = service.message(17, source("a\u0000b\n@all"), emoji)
         assertFalse(message.contains('\u0000'))
         assertFalse(message.contains("@all"))
         val name = message.substringAfter("专家：").substringBefore('\n')
         assertEquals(80, name.codePointCount(0, name.length))
-        val long = service.message(17, source(emoji).copy(subject = emoji, senderAccountCode = "中".repeat(200), fromEmail = emoji), emoji)
+        val long = service.message(17, source(emoji).copy(subject = emoji, senderAccountCode = "中".repeat(200), fromEmail = emoji), emoji, tags = listOf(emoji))
         assertTrue(long.toByteArray(Charsets.UTF_8).size <= 1800)
         assertFalse(long.last().isHighSurrogate())
         val summary = service.message(17, source(emoji), "Name").substringAfter("摘要：")
@@ -192,6 +212,69 @@ class ExpertInboundNotificationServiceTest {
         Mockito.verifyNoInteractions(contacts)
         Mockito.verify(repository).inReceiptSavepoint(Mockito.any<() -> Unit>() ?: {})
         Mockito.verifyNoMoreInteractions(repository)
+    }
+
+    @Test fun `enqueue includes conversation counts and localized expert tags and degrades on ES failure`() {
+        Mockito.doAnswer { invocation -> invocation.getArgument<() -> Unit>(0).invoke(); null }
+            .`when`(repository).inReceiptSavepoint(Mockito.any<() -> Unit>() ?: {})
+        val inboundRow = source("Dear LiLei").copy(subject = "Should be omitted")
+        val contact = ExpertContact(
+            id = 11, campaignId = 1, orcidId = "0000-0001-2345-6789",
+            expertEmail = "expert@example.test", expertName = "Aleksandar",
+            currentIndexLevel = "APPLICATION"
+        )
+        Mockito.`when`(inbound.findByMailboxOwnerCodeAndUidValidityAndImapUid("owner", 2, 3)).thenReturn(inboundRow)
+        Mockito.`when`(contacts.findById(11)).thenReturn(Optional.of(contact))
+        Mockito.`when`(repository.settings()).thenReturn(ExpertInboundNotificationSetting(enabled = true, generation = 1))
+        Mockito.`when`(repository.conversationCounts(11)).thenReturn(ExpertInboundConversationCounts(receivedCount = 3, sentCount = 5))
+        Mockito.`when`(expertSearch.findByOrcidId("0000-0001-2345-6789", ExpertIndexLevel.APPLICATION)).thenReturn(
+            ExpertProfile(
+                orcidId = "0000-0001-2345-6789",
+                email = "expert@example.test",
+                givenNames = "Aleksandar",
+                familyNames = "Anastasovski",
+                country = "MK",
+                keyword = null,
+                employment = null,
+                tags = listOf("discovered", "auto_promoted", "化学", "马其顿")
+            )
+        )
+        var capturedPayload = ""
+        Mockito.`when`(repository.enqueue(Mockito.eq(inboundRow) ?: inboundRow, Mockito.any<(Long) -> String>() ?: { "" }))
+            .thenAnswer { inv ->
+                capturedPayload = inv.getArgument<(Long) -> String>(1).invoke(386L)
+                386L
+            }
+
+        service().enqueueBestEffort("owner", 2, 3)
+
+        assertFalse(capturedPayload.contains("主题："))
+        assertTrue(capturedPayload.contains("对话次数：收 3 · 发 5"))
+        assertTrue(capturedPayload.contains("标签：新发现、自动晋升、化学、马其顿"))
+
+        Mockito.`when`(expertSearch.findByOrcidId("0000-0001-2345-6789", ExpertIndexLevel.APPLICATION))
+            .thenThrow(RuntimeException("ES unavailable"))
+        service().enqueueBestEffort("owner", 2, 3)
+        assertTrue(capturedPayload.contains("对话次数：收 3 · 发 5"))
+        assertTrue(capturedPayload.contains("标签：无"))
+    }
+
+    @Test fun `disabled notification skips counts and ES tag lookup`() {
+        Mockito.doAnswer { invocation -> invocation.getArgument<() -> Unit>(0).invoke(); null }
+            .`when`(repository).inReceiptSavepoint(Mockito.any<() -> Unit>() ?: {})
+        val inboundRow = source()
+        val contact = ExpertContact(
+            id = 11, campaignId = 1, orcidId = "0000-0001-2345-6789",
+            expertEmail = "expert@example.test", expertName = "Aleksandar"
+        )
+        Mockito.`when`(inbound.findByMailboxOwnerCodeAndUidValidityAndImapUid("owner", 2, 3)).thenReturn(inboundRow)
+        Mockito.`when`(contacts.findById(11)).thenReturn(Optional.of(contact))
+        Mockito.`when`(repository.settings()).thenReturn(ExpertInboundNotificationSetting(enabled = false, generation = 0))
+
+        service().enqueueBestEffort("owner", 2, 3)
+
+        Mockito.verify(repository, Mockito.never()).conversationCounts(Mockito.anyLong())
+        Mockito.verifyNoInteractions(expertSearch)
     }
 
 }

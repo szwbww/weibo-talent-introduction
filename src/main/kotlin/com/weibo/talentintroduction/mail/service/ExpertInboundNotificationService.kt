@@ -1,8 +1,12 @@
 package com.weibo.talentintroduction.mail.service
 
 import com.fasterxml.jackson.databind.ObjectMapper
+import com.weibo.talentintroduction.campaign.domain.ExpertContact
 import com.weibo.talentintroduction.campaign.repository.ExpertContactRepository
+import com.weibo.talentintroduction.expert.domain.ExpertIndexLevel
+import com.weibo.talentintroduction.expert.service.ExpertSearchService
 import com.weibo.talentintroduction.mail.domain.InboundMailProcessing
+import com.weibo.talentintroduction.mail.repository.ExpertInboundConversationCounts
 import com.weibo.talentintroduction.mail.repository.ExpertInboundNotificationClaim
 import com.weibo.talentintroduction.mail.repository.ExpertInboundNotificationRepository
 import com.weibo.talentintroduction.mail.repository.ExpertInboundNotificationSettingsResponse
@@ -37,7 +41,8 @@ class ExpertInboundNotificationService(
     private val contactRepository: ExpertContactRepository,
     private val cleaner: MailBodyCleaner,
     private val mapper: ObjectMapper,
-    @Value("\${talent-introduction.wecom-inbound.webhook:}") webhook: String
+    @Value("\${talent-introduction.wecom-inbound.webhook:}") webhook: String,
+    private val expertSearchService: ExpertSearchService? = null
 ) {
     private val log = LoggerFactory.getLogger(javaClass)
     private val target = validWebhook(webhook)
@@ -82,7 +87,10 @@ class ExpertInboundNotificationService(
                 val contactId = source.expertContactId ?: return@inReceiptSavepoint
                 if (source.id == null || source.mailboxOwnerCode != ownerCode || source.folder != folder || source.uidValidity != uidValidity || source.imapUid != uid) return@inReceiptSavepoint
                 val contact = contactRepository.findById(contactId).orElse(null) ?: return@inReceiptSavepoint
-                repository.enqueue(source) { id -> message(id, source, contact.expertName) }
+                if (!repository.settings().enabled) return@inReceiptSavepoint
+                val counts = repository.conversationCounts(contactId)
+                val tags = lookupExpertTags(contact)
+                repository.enqueue(source) { id -> message(id, source, contact.expertName, counts, tags) }
             }
         } catch (_: Exception) {
             // No exception object, mail content, mailbox credential or webhook in this diagnostic.
@@ -170,13 +178,51 @@ class ExpertInboundNotificationService(
         }
     } catch (_: Exception) { ExpertInboundNotificationSendResult(false, false, "INVALID_RESPONSE") }
 
-    internal fun message(id: Long, source: InboundMailProcessing, expertName: String?): String {
+    internal fun message(
+        id: Long,
+        source: InboundMailProcessing,
+        expertName: String?,
+        counts: ExpertInboundConversationCounts = ExpertInboundConversationCounts(),
+        tags: List<String> = emptyList()
+    ): String {
         val from = field(source.fromEmail, 200)
         val name = field(expertName, 80).ifBlank { field(source.fromEmail, 80) }
-        val subject = field(source.subject, 200).ifBlank { "无主题" }
+        val tagsText = formatTags(tags)
         val summary = field(cleaner.clean(source.cleanedBody ?: source.body), 160)
-        val content = "专家来信\n通知编号：$id\n专家：$name\n发件邮箱：$from\n账号：${field(source.senderAccountCode, 80)}\n主题：$subject\n收信时间：${source.receivedAt}\n摘要：$summary"
+        val content = "专家来信\n通知编号：$id\n专家：$name\n发件邮箱：$from\n账号：${field(source.senderAccountCode, 80)}\n对话次数：收 ${counts.receivedCount} · 发 ${counts.sentCount}\n标签：$tagsText\n收信时间：${source.receivedAt}\n摘要：$summary"
         return utf8Prefix(content, 1800)
+    }
+
+    private fun lookupExpertTags(contact: ExpertContact): List<String> {
+        val search = expertSearchService ?: return emptyList()
+        val orcidId = contact.orcidId.trim()
+        if (orcidId.isEmpty()) return emptyList()
+        val level = try {
+            ExpertIndexLevel.valueOf(contact.currentIndexLevel)
+        } catch (_: IllegalArgumentException) {
+            return emptyList()
+        }
+        return try {
+            search.findByOrcidId(orcidId, level)
+                ?.tags
+                ?.map { it.trim() }
+                ?.filter { it.isNotEmpty() }
+                ?.distinct()
+                .orEmpty()
+        } catch (_: Exception) {
+            log.warn("Expert inbound notification tag lookup failed: NOTIFICATION_TAG_LOOKUP_FAILED")
+            emptyList()
+        }
+    }
+
+    private fun formatTags(tags: List<String>): String {
+        val labels = tags.asSequence()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .map { EXPERT_TAG_LABELS[it] ?: it }
+            .distinct()
+            .toList()
+        return field(labels.joinToString("、"), 200).ifBlank { "无" }
     }
 
     private fun field(value: String?, maxPoints: Int): String {
@@ -205,6 +251,12 @@ class ExpertInboundNotificationService(
     }
 
     companion object {
+        private val EXPERT_TAG_LABELS = mapOf(
+            "auto_promoted" to "自动晋升",
+            "verified" to "已验证",
+            "discovered" to "新发现"
+        )
+
         internal fun validWebhook(value: String): URI? = try {
             val uri = URI(value)
             val query = uri.rawQuery?.split('&') ?: emptyList()

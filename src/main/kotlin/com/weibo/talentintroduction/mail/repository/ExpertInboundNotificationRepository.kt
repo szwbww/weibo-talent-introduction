@@ -30,6 +30,10 @@ data class ExpertInboundNotificationClaim(
     val attempts: Int,
     val token: String
 )
+data class ExpertInboundConversationCounts(
+    val receivedCount: Long = 0,
+    val sentCount: Long = 0
+)
 
 @Repository
 class ExpertInboundNotificationRepository(
@@ -66,6 +70,46 @@ class ExpertInboundNotificationRepository(
         check(TransactionSynchronizationManager.isActualTransactionActive()) { "NOTIFICATION_REQUIRES_RECEIPT_TRANSACTION" }
         nested.execute { action() }
     }
+
+    fun conversationCounts(contactId: Long): ExpertInboundConversationCounts = jdbc.query(
+        """
+        SELECT (
+            SELECT COUNT(*) FROM inbound_mail_processing imp
+             WHERE imp.expert_contact_id = ?
+               AND EXISTS (
+                   SELECT 1 FROM mail_sender_account msa
+                    WHERE msa.account_code = imp.sender_account_code
+                      AND msa.account_code <> 'SIMULATOR_NOOP'
+               )
+        ) AS received_count,
+        (
+            SELECT COUNT(*) FROM mail_record mr
+             WHERE mr.expert_contact_id = ?
+               AND mr.direction = 'OUTBOUND'
+               AND mr.send_status = 'SENT'
+               AND NOT EXISTS (
+                   SELECT 1 FROM delayed_manual_reply job
+                    WHERE job.send_attempt_id = mr.mail_send_attempt_id
+               )
+               AND EXISTS (
+                   SELECT 1 FROM mail_sender_account msa
+                    WHERE msa.account_code = mr.sender_account_code
+                      AND msa.account_code <> 'SIMULATOR_NOOP'
+               )
+        ) + (
+            SELECT COUNT(*) FROM delayed_manual_reply j
+             WHERE j.expert_contact_id = ?
+               AND j.status = 'SENT'
+               AND EXISTS (
+                   SELECT 1 FROM mail_sender_account msa
+                    WHERE msa.account_code = j.account_code
+                      AND msa.account_code <> 'SIMULATOR_NOOP'
+               )
+        ) AS sent_count
+        """.trimIndent(),
+        { rs, _ -> ExpertInboundConversationCounts(rs.getLong("received_count"), rs.getLong("sent_count")) },
+        contactId, contactId, contactId
+    ).firstOrNull() ?: ExpertInboundConversationCounts()
 
     /** Called only inside the receipt savepoint. The setting lock is always acquired first. */
     fun enqueue(source: InboundMailProcessing, payload: (Long) -> String): Long? {
