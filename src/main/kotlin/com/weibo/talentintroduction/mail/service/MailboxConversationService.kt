@@ -318,12 +318,19 @@ class MailboxConversationService(
             )
         }
         val displayOnlyAttachments = reader && accessLevel != ExpertMailAccessLevel.FULL
-        expertContactRepository.findById(contactId)
+        val contact = expertContactRepository.findById(contactId)
             .orElseThrow { NoSuchElementException("Expert contact not found: $contactId") }
         val activeCodes = activeAccountCodes()
+        val presence: MailboxConversationRepository.ContactAnchorPresence? =
+            repository.contactAnchorPresence(contactId, activeCodes)
         val pageLimit = limit.coerceIn(1, MAX_MESSAGE_LIMIT)
         if (activeCodes.isEmpty() || (accountCode != null && accountCode !in activeCodes)) {
-            return ConversationMessageListResponse(emptyList(), null, false, accessLevel)
+            return ConversationMessageListResponse(
+                emptyList(), null, false, accessLevel,
+                boundSenderAccountCode = contact.boundSenderAccountCode,
+                hasSentOutbound = presence?.hasSentOutbound ?: false,
+                hasInbound = presence?.hasInbound ?: false
+            )
         }
         val before = decodeKeyset(beforeCursor, contactId, accountCode)
         val filter = ConversationFilter(accountCodes = activeCodes, accountCode = accountCode)
@@ -425,7 +432,16 @@ class MailboxConversationService(
                 )
             } else null
         } else null
-        return ConversationMessageListResponse(items, nextBefore, page.hasMore, accessLevel, nowMs)
+        return ConversationMessageListResponse(
+            items = items,
+            nextBefore = nextBefore,
+            hasMore = page.hasMore,
+            accessLevel = accessLevel,
+            serverNowMs = nowMs,
+            boundSenderAccountCode = contact.boundSenderAccountCode,
+            hasSentOutbound = presence?.hasSentOutbound ?: false,
+            hasInbound = presence?.hasInbound ?: false
+        )
     }
 
     private data class DelayedPageItem(
@@ -814,4 +830,45 @@ class MailboxConversationService(
     fun activeAccountCodes(): List<String> =
         senderAccountRepository.findAllByAccountCodeNot(MailSenderAccountService.SIMULATOR_ACCOUNT_CODE)
             .map { it.accountCode }
+
+    /** 首次发信可选账号：仅返回已启用且非模拟器的发件账号。 */
+    fun listInitialOptions(username: String?): com.weibo.talentintroduction.mail.controller.ConversationInitialOptionsResponse {
+        val accounts = senderAccountRepository
+            .findAllByAccountCodeNot(MailSenderAccountService.SIMULATOR_ACCOUNT_CODE)
+            .filter { it.enabled }
+            .sortedBy { it.accountCode }
+            .map {
+                com.weibo.talentintroduction.mail.controller.ConversationInitialAccountItem(
+                    accountCode = it.accountCode,
+                    senderEmail = it.senderEmail,
+                    senderName = it.senderName
+                )
+            }
+        return com.weibo.talentintroduction.mail.controller.ConversationInitialOptionsResponse(accounts)
+    }
+
+    /** 管理员在收发件箱“新建发信”时检索联系人（含 0 消息联系人，按 0 消息优先）。 */
+    fun searchInitialCandidates(
+        username: String?,
+        q: String?,
+        limit: Int
+    ): com.weibo.talentintroduction.mail.controller.ConversationInitialCandidatesResponse {
+        MailReadOnlyPolicy.requireAdmin(username)
+        validateTextFilter("q", q)
+        val rows = repository.searchInitialCandidates(q, activeAccountCodes(), limit)
+        return com.weibo.talentintroduction.mail.controller.ConversationInitialCandidatesResponse(
+            items = rows.map { row ->
+                com.weibo.talentintroduction.mail.controller.ConversationInitialCandidateItem(
+                    contactId = row.contactId,
+                    name = row.expertName,
+                    email = row.expertEmail,
+                    orcid = row.orcidId,
+                    currentStatus = row.currentStatus,
+                    boundSenderAccountCode = row.boundSenderAccountCode,
+                    sentCount = row.sentCount,
+                    receivedCount = row.receivedCount
+                )
+            }
+        )
+    }
 }

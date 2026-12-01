@@ -158,7 +158,9 @@
                 ? pick(meeting.preview.attachment, ["filename", "contentType", "icsText", "byteLength", "sha256", "semanticSha256"]) : null;
         }
         return { subject: d.subject || "", html: d.html || "", text: d.text || "", context: {
-            schemaVersion: 1, recipientEmail: d.recipientEmail || null, qa: d.qa ? { ragFactCodes: (d.qa.ragFactCodes || []).slice(),
+            schemaVersion: 1, recipientEmail: d.recipientEmail || null,
+            initialSenderAccountCode: d.initialSenderAccountCode || null,
+            qa: d.qa ? { ragFactCodes: (d.qa.ragFactCodes || []).slice(),
                 ragCorpusFingerprint: d.qa.ragCorpusFingerprint || "", baselineText: d.qa.baselineText || "" } : null,
             requestId: d.requestId || null, meeting: savedMeeting, meetingAccountCode: d.meetingAccountCode || "",
             followUpAnchorMailRecordId: d.followUpAnchorMailRecordId == null ? null : Number(d.followUpAnchorMailRecordId),
@@ -915,6 +917,8 @@
             // 02（I-3）：完成提示行状态（anchorKey=归零的那条 PROCESSED 来信）。
             completion: { anchorKey: null, kept: false, busy: false, pendingAnchorKey: null },
             tagOptions: { loading: false, loaded: false, failed: false, items: [] },
+            initialOptions: { loading: false, loaded: false, items: [] },
+            initialPicker: { open: false, seq: 0, query: "", items: [], loading: false, error: "", timer: null },
             list: { page: 0, total: 0, items: [], loading: false, error: "" },
             selectedContactId: null,
             selectedSummary: null,
@@ -1481,8 +1485,11 @@
             if (!content) return;
             const draft = rec.map.get(rec.key) || null;
             instance.manual.qa = draft && draft.qa ? snapshotQa(draft.qa) : null;
+            const isInitial = instance.manual.mode === "initial";
+            const fallbackSubject = isInitial ? (instance.manual.defaultSubject || "") : (instance.manual.defaultSubject || "Re:");
             content.innerHTML = manualComposeHtml(rec.key, rec.target.kind === "INBOUND" ? rec.target.processingId : null,
-                rec.target.accountScope, draft, instance.manual.defaultSubject || "Re:", rec.target.kind === "OUTBOUND");
+                rec.target.accountScope, draft, fallbackSubject, rec.target.kind === "OUTBOUND", isInitial);
+            if (isInitial) populateInitialSenderAccountSelect();
             const values = readManualValues();
             rec.baseline = values;
             refreshMeetingAttachmentCard();
@@ -2044,6 +2051,7 @@
                         <div class="mc-list-tools">
                             <div class="mc-search-row">
                                 <input type="search" aria-label="搜索专家" placeholder="搜索专家姓名、邮箱">
+                                <button class="mc-icon mc-initial-new-btn" type="button" data-action="mc-open-initial-picker" title="新建首次发信" aria-label="新建首次发信">＋</button>
                                 <button class="mc-icon mc-pending-trigger" type="button" data-action="mc-more-filters" title="更多筛选，待审核草稿数量不可用" aria-label="更多筛选，待审核草稿数量不可用" aria-expanded="false" aria-controls="mcFilterPopover">⋯<span class="mc-pending-count" aria-hidden="true" hidden></span></button>
                                 <div class="mc-filter-popover" id="mcFilterPopover" role="dialog" aria-label="更多筛选" hidden>
                                     <header><strong>更多筛选</strong><button class="mc-close" type="button" data-action="mc-close-filters" aria-label="关闭筛选">×</button></header>
@@ -2795,7 +2803,7 @@
                     const target = detail.target;
                     const row = delegated ? instance.selectedSummary || instance.options.summary : findSummaryByContactId(target.contactId);
                     const summary = row || { contactId: target.contactId, name: detail.expertName || detail.expertEmail || "原专家已不存在",
-                        email: detail.expertEmail || "", sentCount: target.kind === "OUTBOUND" ? 1 : 0,
+                        email: detail.expertEmail || "", sentCount: 0,
                         latestInbound: target.kind === "INBOUND" ? { processingId: target.processingId, accountCode: target.accountScope } : null };
                     selectExpert(summary, { force: true, draft: detail, skipDraftFlush: true, skipListReload: true });
                 } catch (err) { hostShowStatus("草稿加载失败，请重试", "error"); }
@@ -4128,6 +4136,9 @@
             instance.conversation.nextBefore = null;
             instance.conversation.hasMore = false;
             instance.conversation.contact = null;
+            instance.conversation.boundSenderAccountCode = item && item.boundSenderAccountCode ? String(item.boundSenderAccountCode) : "";
+            instance.conversation.hasSentOutbound = null;
+            instance.conversation.hasInbound = null;
             instance.manual = {
                 mode: "none",
                 targetProcessingId: null,
@@ -4175,6 +4186,18 @@
                     return;
                 }
                 instance.conversation.accountScope = accountFilter;
+                if (msgData && Object.prototype.hasOwnProperty.call(msgData, "boundSenderAccountCode")) {
+                    instance.conversation.boundSenderAccountCode = msgData.boundSenderAccountCode ? String(msgData.boundSenderAccountCode) : "";
+                }
+                if (msgData && typeof msgData.hasSentOutbound === "boolean") {
+                    instance.conversation.hasSentOutbound = msgData.hasSentOutbound;
+                    if (msgData.hasSentOutbound && instance.selectedSummary && !(Number(instance.selectedSummary.sentCount) > 0)) {
+                        instance.selectedSummary.sentCount = 1;
+                    }
+                }
+                if (msgData && typeof msgData.hasInbound === "boolean") {
+                    instance.conversation.hasInbound = msgData.hasInbound;
+                }
                 const serverItems = (msgData && Array.isArray(msgData.items)) ? msgData.items : [];
                 instance.conversation.nextBefore = (msgData && msgData.nextBefore) || null;
                 instance.conversation.hasMore = !!(msgData && msgData.hasMore);
@@ -6292,28 +6315,33 @@
             const latestInbound = restoredTarget
                 ? (restoredTarget.kind === "INBOUND" ? { processingId: restoredTarget.processingId, accountCode: restoredTarget.accountScope } : null)
                 : summary.latestInbound || null;
-            // 三态（I-1/I-2）：来信（真实 processingId）→ inbound；无来信但至少 1 封真实
-            // SENT 出站 → outbound（自由回信锚点资格由服务端再校验）；其余 → unavailable。
-            const hasInbound = latestInbound && latestInbound.processingId != null;
-            const sentCount = restoredTarget && restoredTarget.kind === "OUTBOUND" ? 1 : Number(summary.sentCount) || 0;
-            const mode = hasInbound ? "inbound" : (sentCount > 0 ? "outbound" : "unavailable");
+            // 四态：来信（真实 processingId）→ inbound；无来信但有真实 SENT 出站 → outbound；
+            // 无来信且无真实 SENT 出站 → initial（首次发信模式，必选启用发件账号）。
+            const hasInbound = !!(latestInbound && latestInbound.processingId != null);
+            const hasSentFromServer = instance.conversation.hasSentOutbound;
+            const sentCount = hasSentFromServer === true
+                ? Math.max(1, Number(summary.sentCount) || 0)
+                : (hasSentFromServer === false ? 0 : (Number(summary.sentCount) || 0));
+            const mode = hasInbound ? "inbound" : (sentCount > 0 ? "outbound" : "initial");
             const targetProcessingId = hasInbound ? Number(latestInbound.processingId) : null;
             const targetAccount = hasInbound ? (latestInbound.accountCode || "") : "";
-            // outbound 草稿 key 固定为 contactId:OUTBOUND:<accountScope>，不依赖可能变化的
-            // latest message id（草稿缓存恢复语义）。
+            // outbound/initial 草稿 key 固定为 contactId:OUTBOUND:<accountScope>，不依赖可能变化的
+            // latest message id（兼容既有 OUTBOUND 草稿恢复语义）。
             const scope = restoredTarget ? restoredTarget.accountScope : instance.conversation.accountScope || "";
             const targetKey = hasInbound
                 ? `${Number(instance.selectedContactId)}:${targetProcessingId}:${targetAccount}`
-                : (mode === "outbound" ? `${Number(instance.selectedContactId)}:OUTBOUND:${scope}` : null);
+                : `${Number(instance.selectedContactId)}:OUTBOUND:${scope}`;
             const targetMsg = hasInbound
                 ? latestInboundMessage(targetProcessingId)
                 : (mode === "outbound" ? (summary.latestMessage || null) : null);
-            // I-1：默认主题只在最新消息确为真实 SENT 出站时由其生成 Re:；失败消息不伪装成锚点。
+            // 默认主题：inbound/outbound 才由真实消息生成 Re:；initial 模式默认空主题。
             const defaultSubject = targetMsg && hasInbound
                 ? chatSubjectPrefill(targetMsg.subject)
-                : (mode === "outbound" && targetMsg && targetMsg.direction === "OUTBOUND" && targetMsg.sendStatus === "SENT"
-                    ? chatSubjectPrefill(targetMsg.subject)
-                    : "Re:");
+                : (mode === "outbound"
+                    ? (targetMsg && targetMsg.direction === "OUTBOUND" && targetMsg.sendStatus === "SENT"
+                        ? chatSubjectPrefill(targetMsg.subject)
+                        : "Re:")
+                    : "");
             const draft = targetKey != null ? getDraft(targetKey) : null;
 
             instance.manual.mode = mode;
@@ -6326,18 +6354,22 @@
 
             let manualContent;
             if (mode === "inbound") {
-                manualContent = manualComposeHtml(targetKey, targetProcessingId, targetAccount, draft, defaultSubject, false);
+                manualContent = manualComposeHtml(targetKey, targetProcessingId, targetAccount, draft, defaultSubject, false, false);
             } else if (mode === "outbound") {
-                manualContent = manualComposeHtml(targetKey, null, scope, draft, defaultSubject, true);
+                manualContent = manualComposeHtml(targetKey, null, scope, draft, defaultSubject, true, false);
             } else {
-                manualContent = manualFollowUpHtml();
+                manualContent = manualComposeHtml(targetKey, null, scope, draft, defaultSubject, true, true);
             }
             scroll.insertAdjacentHTML("beforeend", `
                 <details class="mc-section" data-section="manual" open>
-                    <summary>人工回复</summary>
+                    <summary>${mode === "initial" ? "首次发送邮件" : "人工回复"}</summary>
                     <div class="mc-section-content">${manualContent}</div>
                 </details>
             `);
+            if (mode === "initial") {
+                populateInitialSenderAccountSelect();
+                loadInitialAccountOptions();
+            }
             // 会议卡（组件缺席时无容器，refresh 为空操作）
             refreshMeetingAttachmentCard();
             // 通用附件卡：渲染后按草稿字段重建（含上传中/失败态）并刷新发送可用性
@@ -6783,13 +6815,111 @@
             return `<div class="${mcCls("attachment")}" data-role="meeting-attachment" data-state="${stateAttr}">${inner}</div>`;
         }
 
-        function manualComposeHtml(targetKey, processingId, account, draft, defaultSubject, outbound) {
+        function currentBoundAccountCode() {
+            const fromMsg = instance.conversation && instance.conversation.boundSenderAccountCode
+                ? String(instance.conversation.boundSenderAccountCode).trim()
+                : "";
+            if (fromMsg) return fromMsg;
+            const fromContact = instance.conversation && instance.conversation.contact && instance.conversation.contact.boundSenderAccountCode
+                ? String(instance.conversation.contact.boundSenderAccountCode).trim()
+                : "";
+            return fromContact;
+        }
+
+        function currentInitialSenderAccountCode(draft, accountScope) {
+            const bound = currentBoundAccountCode();
+            if (bound) return bound;
+            const select = host.querySelector ? host.querySelector('[data-role="initial-sender-account"]') : null;
+            if (select && typeof select.value === "string" && select.value.trim()) return select.value.trim();
+            if (draft && draft.initialSenderAccountCode) return String(draft.initialSenderAccountCode).trim();
+            if (accountScope && String(accountScope).trim()) return String(accountScope).trim();
+            return "";
+        }
+
+        function buildInitialSenderAccountOptionsHtml(selectedCode, boundCode) {
+            const list = Array.isArray(instance.initialOptions.items) ? instance.initialOptions.items : [];
+            const seen = new Set();
+            const options = [];
+            if (!boundCode) {
+                options.push(`<option value=""${selectedCode ? "" : " selected"}>请选择发件账号</option>`);
+            }
+            list.forEach((acc) => {
+                if (!acc || !acc.accountCode) return;
+                const code = String(acc.accountCode);
+                seen.add(code);
+                const label = acc.senderEmail ? `${code} (${acc.senderEmail})` : code;
+                options.push(`<option value="${escapeText(code)}"${code === selectedCode ? " selected" : ""}>${escapeText(label)}</option>`);
+            });
+            if (selectedCode && !seen.has(selectedCode)) {
+                options.push(`<option value="${escapeText(selectedCode)}" selected>${escapeText(selectedCode)}</option>`);
+            }
+            return options.join("");
+        }
+
+        function populateInitialSenderAccountSelect() {
+            const compose = manualComposeEl();
+            if (!compose || !compose.querySelector) return;
+            const select = compose.querySelector('[data-role="initial-sender-account"]');
+            if (!select) return;
+            const key = currentTargetKey();
+            const draft = key ? getDraft(key) : null;
+            const bound = currentBoundAccountCode();
+            const selected = currentInitialSenderAccountCode(draft, instance.conversation.accountScope || "");
+            select.innerHTML = buildInitialSenderAccountOptionsHtml(selected, bound);
+            select.value = selected;
+            select.disabled = !!bound;
+            const info = compose.querySelector('[data-role="target-info"]');
+            if (info && instance.manual.mode === "initial") {
+                info.textContent = delegated
+                    ? "当前专家首次发信"
+                    : `首次发信账号：${selected || "未选择"} · 发送后自动绑定并推进状态`;
+            }
+        }
+
+        function loadInitialAccountOptions() {
+            if (instance.initialOptions.loaded || instance.initialOptions.loading) {
+                populateInitialSenderAccountSelect();
+                return Promise.resolve(instance.initialOptions.items);
+            }
+            instance.initialOptions.loading = true;
+            return hostApi()("/api/mail/mailbox/conversations/initial-options").then((data) => {
+                if (instance.disposed) return [];
+                const accounts = data && Array.isArray(data.accounts) ? data.accounts : [];
+                instance.initialOptions.items = accounts;
+                instance.initialOptions.loaded = true;
+                populateInitialSenderAccountSelect();
+                return accounts;
+            }).catch(() => {
+                return [];
+            }).finally(() => {
+                instance.initialOptions.loading = false;
+            });
+        }
+
+        function manualComposeHtml(targetKey, processingId, account, draft, defaultSubject, outbound, initial) {
+            const isInitial = initial === true;
             const isOutbound = outbound === true;
             const subjectValue = draft ? draft.subject : defaultSubject;
             const editorText = draft ? draft.text : "";
-            const targetInfo = isOutbound
-                ? `${manualTargetInfoText(null, account)} · 回复最近成功发件线程`
-                : manualTargetInfoText(processingId, account);
+            const boundCode = isInitial ? currentBoundAccountCode() : "";
+            const selectedInitialAccount = isInitial
+                ? (boundCode || (draft && draft.initialSenderAccountCode ? String(draft.initialSenderAccountCode).trim() : "") || (account ? String(account).trim() : ""))
+                : "";
+            const targetInfo = isInitial
+                ? `首次发信账号：${selectedInitialAccount || "未选择"} · 发送后自动绑定并推进状态`
+                : (isOutbound
+                    ? `${manualTargetInfoText(null, account)} · 回复最近成功发件线程`
+                    : manualTargetInfoText(processingId, account));
+            const initialAccountRow = isInitial ? `
+                <div class="mc-initial-account-row">
+                    <label class="mc-initial-account-label">
+                        <span>发件账号 *</span>
+                        <span class="mc-initial-account-hint">${boundCode ? "该联系人已绑定发件账号" : "仅展示已启用的非模拟账号"}</span>
+                    </label>
+                    <select class="mc-initial-account-select" data-role="initial-sender-account" aria-label="首次发信账号"${boundCode ? " disabled" : ""}>
+                        ${buildInitialSenderAccountOptionsHtml(selectedInitialAccount, boundCode)}
+                    </select>
+                </div>` : "";
             const templateFollowButton = isOutbound && !delegated
                 ? `<button class="button" type="button" data-action="mc-template-follow" data-contact-id="${escapeText(instance.selectedContactId)}">选择模板发送跟进邮件</button>`
                 : "";
@@ -6815,7 +6945,7 @@
                 : `<button class="button reply-template-trigger" type="button" data-action="mc-open-template-reference">引用模板</button>`;
             // S-1：跟进按钮只在当前专家确有成功发件时渲染，固定紧随既有会议按钮之后，
             // class 严格为 button（不新增按钮 class、不改会议按钮顺序）。
-            const followUpButton = Number(instance.selectedSummary && instance.selectedSummary.sentCount) > 0
+            const followUpButton = !isInitial && Number(instance.selectedSummary && instance.selectedSummary.sentCount) > 0
                 ? `<button class="button" type="button" data-action="mc-open-followup">↗ 跟进邮件</button>`
                 : "";
             // S-3：草稿携带跟进锚点时，在 .mc-editor 之后、会议附件之前显示所选邮件提示。
@@ -6837,7 +6967,8 @@
                     </div>` : ""}
                     <p class="mc-note" data-role="review-context" hidden></p>
                     <p class="mc-error" data-role="review-error" role="alert" hidden></p>
-                    <details class="mc-subject"><summary>主题</summary><label>主题<input aria-label="回复主题" value="${escapeText(subjectValue)}"></label></details>
+                    ${initialAccountRow}
+                    <details class="mc-subject"${isInitial ? " open" : ""}><summary>主题</summary><label>主题<input aria-label="回复主题" value="${escapeText(subjectValue)}"></label></details>
                     <div class="mc-editor-tools">
                         <button class="button" type="button" data-action="mc-rich-command" data-command="bold">B</button>
                         <button class="button" type="button" data-action="mc-rich-command" data-command="italic">I</button>
@@ -6884,9 +7015,9 @@
                         <button class="button danger" type="button" data-action="mc-discard-draft">放弃草稿</button>
                     </div>
                     <div class="mc-compose-footer">
-                        <span data-role="target-info">${delegated ? "当前专家人工回复" : `回复账号与目标来信信息：${targetInfo}`}</span>
+                        <span data-role="target-info">${delegated ? (isInitial ? "当前专家首次发信" : "当前专家人工回复") : (isInitial ? targetInfo : `回复账号与目标来信信息：${targetInfo}`)}</span>
                         ${templateFollowButton}
-                        <button class="button primary" type="button" data-action="mc-send-manual">发送人工回复</button>
+                        <button class="button primary" type="button" data-action="mc-send-manual">${isInitial ? "发送首次邮件" : "发送人工回复"}</button>
                     </div>
                 </div>
             `;
@@ -7148,6 +7279,150 @@
             `;
         }
 
+        function openInitialPickerDialog() {
+            if (delegated) return;
+            closeManageOverlay({ restoreFocus: false });
+            closeFollowUpDialog({ restoreFocus: false });
+            closeMaterialRequestDialog({ restoreFocus: false });
+            closeTemplateReferenceDialog({ restoreFocus: false });
+            closeOutboundAttachmentPicker(false);
+            const root = ensurePortalRoot();
+            if (!root) {
+                hostShowStatus("新建发信弹窗挂载失败", "error");
+                return;
+            }
+            instance.initialPicker.open = true;
+            instance.initialPicker.query = "";
+            instance.initialPicker.items = [];
+            instance.initialPicker.error = "";
+            root.innerHTML = `
+                <div class="mc-manage-overlay" data-role="initial-picker-overlay">
+                    <div class="mc-manage-dialog" role="dialog" aria-modal="true" aria-label="新建首次发信" tabindex="-1">
+                        <header>
+                            <div>
+                                <h3>新建首次发信</h3>
+                                <p>搜索任意联系人（0 消息联系人优先），进入收发件箱编辑并发送首封邮件</p>
+                            </div>
+                            <button class="mc-close" type="button" data-action="mc-close-initial-picker" aria-label="关闭">×</button>
+                        </header>
+                        <div class="mc-initial-picker-body">
+                            <input class="mc-initial-picker-search" type="search" data-role="initial-picker-search" aria-label="搜索联系人姓名、邮箱、ORCID 或编号" placeholder="输入姓名、邮箱、ORCID 或编号搜索…">
+                            <div class="mc-initial-picker-list" data-role="initial-picker-list"><div class="mc-empty">正在加载联系人…</div></div>
+                        </div>
+                        <div class="mc-dialog-actions">
+                            <button class="button" type="button" data-action="mc-close-initial-picker">取消</button>
+                        </div>
+                    </div>
+                </div>
+            `;
+            loadInitialPickerCandidates("");
+            const input = root.querySelector('[data-role="initial-picker-search"]');
+            if (input && typeof input.focus === "function") input.focus();
+        }
+
+        function closeInitialPickerDialog() {
+            if (instance.initialPicker.timer) {
+                clearTimeout(instance.initialPicker.timer);
+                instance.initialPicker.timer = null;
+            }
+            if (!instance.initialPicker.open) return;
+            instance.initialPicker.open = false;
+            const root = portalRoot();
+            if (root && root.querySelector && root.querySelector('[data-role="initial-picker-overlay"]')) {
+                root.innerHTML = "";
+            }
+        }
+
+        function loadInitialPickerCandidates(query) {
+            const seq = ++instance.initialPicker.seq;
+            instance.initialPicker.query = String(query || "");
+            instance.initialPicker.loading = true;
+            instance.initialPicker.error = "";
+            renderInitialPickerList();
+            const params = new URLSearchParams();
+            if (instance.initialPicker.query.trim()) params.set("q", instance.initialPicker.query.trim());
+            params.set("limit", "20");
+            return hostApi()(`/api/mail/mailbox/conversations/initial-candidates?${params.toString()}`).then((data) => {
+                if (instance.disposed || !instance.initialPicker.open || seq !== instance.initialPicker.seq) return;
+                instance.initialPicker.items = data && Array.isArray(data.items) ? data.items : [];
+                instance.initialPicker.loading = false;
+                renderInitialPickerList();
+            }).catch((err) => {
+                if (instance.disposed || !instance.initialPicker.open || seq !== instance.initialPicker.seq) return;
+                instance.initialPicker.loading = false;
+                instance.initialPicker.error = (err && err.message) || "联系人加载失败，请重试";
+                renderInitialPickerList();
+            });
+        }
+
+        function renderInitialPickerList() {
+            const root = portalRoot();
+            const listEl = root && root.querySelector ? root.querySelector('[data-role="initial-picker-list"]') : null;
+            if (!listEl) return;
+            if (instance.initialPicker.loading) {
+                listEl.innerHTML = '<div class="mc-empty">正在搜索联系人…</div>';
+                return;
+            }
+            if (instance.initialPicker.error) {
+                listEl.innerHTML = `<div class="mc-error">${escapeText(instance.initialPicker.error)}</div>`;
+                return;
+            }
+            const items = instance.initialPicker.items || [];
+            if (!items.length) {
+                listEl.innerHTML = '<div class="mc-empty">未找到匹配的联系人</div>';
+                return;
+            }
+            listEl.innerHTML = items.map((item) => {
+                const sent = Number(item.sentCount) || 0;
+                const received = Number(item.receivedCount) || 0;
+                const isFirst = sent === 0 && received === 0;
+                const actionLabel = isFirst ? "写首封信" : "打开会话";
+                const meta = `#${Number(item.contactId)} · ${item.email || ""} · 收 ${received} / 发 ${sent}${item.boundSenderAccountCode ? ` · 账号 ${item.boundSenderAccountCode}` : ""}`;
+                return `
+                    <div class="mc-initial-picker-item">
+                        <div class="mc-initial-picker-meta">
+                            <strong>${escapeText(item.name || item.email || `#${item.contactId}`)}</strong>
+                            <small>${escapeText(meta)}</small>
+                        </div>
+                        <button class="button${isFirst ? " primary" : ""}" type="button" data-action="mc-pick-initial-contact" data-contact-id="${Number(item.contactId)}">${escapeText(actionLabel)}</button>
+                    </div>
+                `;
+            }).join("");
+        }
+
+        function onInitialPickerInput(event) {
+            if (instance.disposed || !instance.initialPicker.open) return;
+            const target = event.target;
+            if (!target || !target.getAttribute || target.getAttribute("data-role") !== "initial-picker-search") return;
+            const value = String(target.value || "");
+            if (instance.initialPicker.timer) clearTimeout(instance.initialPicker.timer);
+            instance.initialPicker.timer = setTimeout(() => {
+                instance.initialPicker.timer = null;
+                if (!instance.disposed && instance.initialPicker.open) loadInitialPickerCandidates(value);
+            }, 220);
+        }
+
+        function pickInitialCandidate(contactId) {
+            const item = (instance.initialPicker.items || []).find((row) => Number(row.contactId) === Number(contactId));
+            if (!item) return;
+            closeInitialPickerDialog();
+            const summary = {
+                contactId: Number(item.contactId),
+                name: item.name || item.email || "",
+                email: item.email || "",
+                orcid: item.orcid || "",
+                accountCodes: item.boundSenderAccountCode ? [item.boundSenderAccountCode] : [],
+                boundSenderAccountCode: item.boundSenderAccountCode || "",
+                sentCount: Number(item.sentCount) || 0,
+                receivedCount: Number(item.receivedCount) || 0,
+                failedCount: 0,
+                pendingCount: 0,
+                latestInbound: null,
+                latestMessage: null
+            };
+            selectExpert(summary, { force: true });
+        }
+
         function openManageOverlay() {
             const contactId = Number(instance.selectedContactId);
             if (!Number.isFinite(contactId) || contactId <= 0) return;
@@ -7165,6 +7440,7 @@
                 instance.manage.open = true;
                 instance.manage.trigger = trigger;
                 // 唯一 portal 只承载一个 overlay：管理面板打开前关闭跟进弹窗与材料索取（不触碰草稿状态）。
+                closeInitialPickerDialog();
                 closeFollowUpDialog({ restoreFocus: false });
                 closeMaterialRequestDialog({ restoreFocus: false });
                 closeTemplateReferenceDialog({ restoreFocus: false });
@@ -8031,7 +8307,7 @@
         function currentTargetKey() {
             if (instance.review.mode !== "manual") return null;
             const mode = instance.manual.mode;
-            return (mode === "inbound" || mode === "outbound") && instance.manual.targetKey
+            return (mode === "inbound" || mode === "outbound" || mode === "initial") && instance.manual.targetKey
                 ? instance.manual.targetKey
                 : null;
         }
@@ -8089,13 +8365,23 @@
             // I-4/I-12：主题、正文或锚点相对上次保存有任何变化 → 旧 requestId 失效（置 null，
             // 下次发送生成新值）；逐字未变化（重挂载/程序性重存）保留，保证失败重试仍
             // 收敛到同一 attempt。成功删除草稿时 requestId 一并删除。
+            const initialSelect = host.querySelector ? host.querySelector('[data-role="initial-sender-account"]') : null;
+            const hasInitialAccountPatch = Object.prototype.hasOwnProperty.call(patch, "initialSenderAccountCode");
+            const initialSenderAccountCode = hasInitialAccountPatch
+                ? (patch.initialSenderAccountCode ? String(patch.initialSenderAccountCode).trim() : null)
+                : (instance.manual.mode === "initial"
+                    ? ((initialSelect && typeof initialSelect.value === "string" && initialSelect.value.trim())
+                        || currentBoundAccountCode()
+                        || (existing && existing.initialSenderAccountCode ? String(existing.initialSenderAccountCode).trim() : null))
+                    : (existing && existing.initialSenderAccountCode ? String(existing.initialSenderAccountCode).trim() : null));
             const contentChanged = !existing
                 || existing.subject !== values.subject
                 || existing.html !== values.html
                 || existing.text !== values.text
                 || (existing.followUpAnchorMailRecordId != null
                     ? Number(existing.followUpAnchorMailRecordId)
-                    : null) !== anchor;
+                    : null) !== anchor
+                || (existing.initialSenderAccountCode || null) !== (initialSenderAccountCode || null);
             const requestId = contentChanged ? null : (existing.requestId || null);
             // 会议快照（T3/S-3）：输入保存时随草稿持久化 —— 无显式 meeting patch 则沿用
             // 既有草稿快照（不清除）；切专家/换 accountScope/target 时 targetKey 隔离，
@@ -8114,6 +8400,7 @@
                 text: values.text,
                 qa: values.qa,
                 requestId,
+                initialSenderAccountCode: initialSenderAccountCode || null,
                 updatedAt: new Date().toISOString(),
                 meeting,
                 meetingAccountCode,
@@ -8158,7 +8445,7 @@
             if (!key) return null;
             const existing = getDraft(key);
             const anchored = !!(existing && existing.followUpAnchorMailRecordId != null);
-            if (instance.manual.mode !== "outbound" && !anchored) return null;
+            if (instance.manual.mode !== "outbound" && instance.manual.mode !== "initial" && !anchored) return null;
             if (existing && existing.requestId) return existing.requestId;
             const requestId = createRequestId();
             const values = existing || readManualValues();
@@ -8860,6 +9147,25 @@
             if (!values || !key) return null;
             const draft = getDraft(key);
             const anchorId = draft && draft.followUpAnchorMailRecordId != null ? Number(draft.followUpAnchorMailRecordId) : null;
+            const isInitial = instance.manual.mode === "initial" && anchorId == null;
+            if (isInitial) {
+                const initialAccount = currentInitialSenderAccountCode(draft, instance.conversation.accountScope || "");
+                if (!initialAccount) return null;
+                const context = {
+                    sourceKind: "INITIAL",
+                    contactId: Number(instance.selectedContactId),
+                    inboundProcessingId: null,
+                    senderAccountCode: initialAccount,
+                    accountScope: null,
+                    anchorMailRecordId: null
+                };
+                return {
+                    user: instance.user, sessionEpoch: draftSessionEpoch, draftsMap: currentDraftsMap(),
+                    ownerKey: conversationCacheKey(instance.user, instance.conversation.accountScope || "", context.contactId),
+                    targetKey: key, convEpoch: instance.convEpoch, revision: instance.meeting.editorRevision,
+                    context, values, editor: manualInputs().editor
+                };
+            }
             const account = templateReferenceSenderAccount(anchorId);
             if (!account.ok) return null;
             const context = {
@@ -8880,9 +9186,9 @@
 
         function replyIdentityRequestContext(context) {
             const { sourceKind, contactId, inboundProcessingId, senderAccountCode, accountScope, anchorMailRecordId } = context;
-            return sourceKind === "INBOUND"
-                ? { sourceKind, contactId, inboundProcessingId, senderAccountCode }
-                : { sourceKind, contactId, accountScope, anchorMailRecordId };
+            if (sourceKind === "INBOUND") return { sourceKind, contactId, inboundProcessingId, senderAccountCode };
+            if (sourceKind === "INITIAL") return { sourceKind, contactId, senderAccountCode };
+            return { sourceKind, contactId, accountScope, anchorMailRecordId };
         }
 
         function replyIdentityMatches(captured) {
@@ -10118,10 +10424,11 @@
             const followUpAnchorId = draftSnapshot && draftSnapshot.followUpAnchorMailRecordId != null
                 ? Number(draftSnapshot.followUpAnchorMailRecordId)
                 : null;
+            const initialSend = mode === "initial" && followUpAnchorId == null;
             const conversationSend = mode === "outbound" || followUpAnchorId != null;
             // 会议快照发送（T4）：只属于来信人工回复（inbound）且未选跟进锚点 —— 快照存在且
-            // state ready 且当前会议块文本与基线一致才允许带附件发送；outbound/跟进路径无 meeting。
-            const meeting = mode === "inbound" && !conversationSend ? manualMeetingSnapshot() : null;
+            // state ready 且当前会议块文本与基线一致才允许带附件发送；outbound/initial/跟进路径无 meeting。
+            const meeting = mode === "inbound" && !conversationSend && !initialSend ? manualMeetingSnapshot() : null;
             if (meeting) {
                 if (meeting.state !== "ready") {
                     hostShowStatus("会议正文或回复目标已变化，请编辑会议重新生成，或移除日历附件。", "error");
@@ -10144,7 +10451,27 @@
                 return;
             }
             const attachmentIds = outboundAttachmentIds(draftSnapshot);
-            if (!conversationSend) {
+            if (initialSend) {
+                const requestId = draftSnapshot.requestId;
+                if (!requestId) {
+                    hostShowStatus("无法生成发送请求标识", "error");
+                    return;
+                }
+                const senderAccountCode = currentInitialSenderAccountCode(draftSnapshot, rec.target.accountScope || "");
+                if (!senderAccountCode) {
+                    hostShowStatus("请先选择发件账号", "error");
+                    return;
+                }
+                requestBody = {
+                    requestId,
+                    senderAccountCode,
+                    subject,
+                    htmlBody,
+                    textBody,
+                    operatorName: operatorName()
+                };
+                if (attachmentIds.length > 0) requestBody.attachmentIds = attachmentIds.slice();
+            } else if (!conversationSend) {
                 // 来信路径：既有 processingId adapter，保留 QA/RAG payload（I-8）。
                 requestBody = {
                     senderAccountCode: null,
@@ -10224,9 +10551,11 @@
             refreshDraftStatus();
             setSendButtonDisabled(true);
             if (lockedCompose) setManualComposeSending(true);
-            const adapter = conversationSend
-                ? hostFn("mcHostSendConversationRichReply")
-                : hostFn("mcHostSendRichReply");
+            const adapter = initialSend
+                ? hostFn("mcHostSendConversationInitialRichMail")
+                : (conversationSend
+                    ? hostFn("mcHostSendConversationRichReply")
+                    : hostFn("mcHostSendRichReply"));
             const onResult = (result) => {
                 if (!draftOwnerLive(rec) || rec.seq !== sentSeq) return;
                 rec.delayedReply = result.delayedReply || null;
@@ -10235,7 +10564,7 @@
                 if (currentTargetKey() === key) refreshDraftStatus();
             };
             const request = adapter
-                ? (conversationSend
+                ? ((initialSend || conversationSend)
                     ? adapter(contactId, requestBody, onResult)
                     : adapter(processingId, requestBody, onResult))
                 : Promise.reject(new Error("发送能力不可用"));
@@ -10747,8 +11076,20 @@
                 saveManageSettings(button);
                 return;
             }
+            if (action === "mc-close-initial-picker") {
+                closeInitialPickerDialog();
+                return;
+            }
+            if (action === "mc-pick-initial-contact") {
+                pickInitialCandidate(Number(button.dataset.contactId));
+                return;
+            }
             if (action === "mc-close-manage") {
                 closeManageOverlay({ restoreFocus: true });
+                return;
+            }
+            if (action === "mc-open-initial-picker") {
+                openInitialPickerDialog();
                 return;
             }
             if (action === "mc-send-manual") {
@@ -10839,6 +11180,14 @@
             }
             if (action === "mc-save-settings") {
                 saveManageSettings(button);
+                return;
+            }
+            if (action === "mc-close-initial-picker") {
+                closeInitialPickerDialog();
+                return;
+            }
+            if (action === "mc-pick-initial-contact") {
+                pickInitialCandidate(Number(button.dataset.contactId));
                 return;
             }
             if (action === "mc-close-manage") {
@@ -11242,6 +11591,18 @@
                 selectAdminReview(target.value);
                 return;
             }
+            if (target.getAttribute && target.getAttribute("data-role") === "initial-sender-account") {
+                const compose = manualComposeEl();
+                const info = compose && compose.querySelector ? compose.querySelector('[data-role="target-info"]') : null;
+                const val = String(target.value || "").trim();
+                if (info && instance.manual.mode === "initial") {
+                    info.textContent = delegated
+                        ? "当前专家首次发信"
+                        : `首次发信账号：${val || "未选择"} · 发送后自动绑定并推进状态`;
+                }
+                saveDraftFromInputs({ initialSenderAccountCode: val || null });
+                return;
+            }
             // S-1/I-1：隐藏 input 的选择结果只入草稿队列；取消选择（零文件）不改任何状态。
             if (target.getAttribute && target.getAttribute("data-role") === "outbound-file-input") {
                 handleOutboundFileSelection(target);
@@ -11576,6 +11937,7 @@
             listenPortal("change", onMaterialRequestOptionChange);
             listenPortal("change", onTemplateReferenceChange);
             listenPortal("input", onTemplateReferenceInput);
+            listenPortal("input", onInitialPickerInput);
             listenPortal("keydown", onPortalKeyDown);
             bindDetails(host);
             setRefined(true);

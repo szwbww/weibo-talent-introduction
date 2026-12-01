@@ -61,6 +61,8 @@ class ManualReplySendAttemptService(
         const val CONVERSATION_REQUEST_HEX_LENGTH = 30
         /** 会话回信线程/审计锚点类型前缀（真实 mail_record，绝不伪造 inbound id）。 */
         const val SOURCE_ANCHOR_PREFIX = "MAIL_RECORD:"
+        /** 会话首次发信锚点类型前缀（无历史入站/出站锚点，域隔离于 MAIL_RECORD: 与来信数字 ID）。 */
+        const val SOURCE_ANCHOR_INITIAL_PREFIX = "INITIAL_CONTACT:"
     }
 
     data class SendPayload(
@@ -986,17 +988,25 @@ class ManualReplySendAttemptService(
      */
     fun recordConversationSendAudit(
         contactId: Long,
-        anchorMailRecordId: Long,
+        anchorMailRecordId: Long?,
         mailRecordId: Long,
         delivered: DeliveredMail,
         sendSubject: String,
         bodyPreviewText: String,
         operatorName: String?,
-        note: String
+        note: String,
+        senderAccountCode: String? = null
     ) {
         fun auditTask() {
             try {
-                val before = mapOf("anchorMailRecordId" to anchorMailRecordId)
+                val before = if (anchorMailRecordId != null) {
+                    mapOf("anchorMailRecordId" to anchorMailRecordId)
+                } else {
+                    buildMap<String, Any> {
+                        put("initialOutreach", true)
+                        if (!senderAccountCode.isNullOrBlank()) put("senderAccountCode", senderAccountCode)
+                    }
+                }
                 val after = mapOf(
                     "mailRecordId" to mailRecordId,
                     "sendStatus" to delivered.status,

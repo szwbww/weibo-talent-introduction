@@ -1156,6 +1156,108 @@ class MailboxConversationRepository(
         return ts.toLocalDateTime()
     }
 
+    data class ContactAnchorPresence(
+        val hasSentOutbound: Boolean,
+        val hasInbound: Boolean
+    )
+
+    data class InitialCandidateSqlRow(
+        val contactId: Long,
+        val expertName: String?,
+        val expertEmail: String,
+        val orcidId: String,
+        val currentStatus: String,
+        val boundSenderAccountCode: String?,
+        val sentCount: Long,
+        val receivedCount: Long
+    )
+
+    fun contactAnchorPresence(contactId: Long, accountCodes: List<String>): ContactAnchorPresence {
+        if (accountCodes.isEmpty()) return ContactAnchorPresence(false, false)
+        val params = MapSqlParameterSource()
+            .addValue("contactId", contactId)
+            .addValue("accountCodes", accountCodes)
+        val sql = """
+            SELECT
+                EXISTS (
+                    SELECT 1 FROM mail_record mr
+                     WHERE mr.expert_contact_id = :contactId
+                       AND mr.direction = 'OUTBOUND'
+                       AND mr.send_status = 'SENT'
+                       AND mr.sender_account_code IN (:accountCodes)
+                ) AS has_sent_outbound,
+                EXISTS (
+                    SELECT 1 FROM inbound_mail_processing imp
+                     WHERE imp.expert_contact_id = :contactId
+                       AND imp.sender_account_code IN (:accountCodes)
+                ) AS has_inbound
+        """.trimIndent()
+        return jdbcTemplate.queryForObject(sql, params) { rs, _ ->
+            ContactAnchorPresence(
+                hasSentOutbound = rs.getInt("has_sent_outbound") > 0,
+                hasInbound = rs.getInt("has_inbound") > 0
+            )
+        } ?: ContactAnchorPresence(false, false)
+    }
+
+    fun searchInitialCandidates(q: String?, accountCodes: List<String>, limit: Int): List<InitialCandidateSqlRow> {
+        val trimmed = q?.trim().orEmpty()
+        val numericId = trimmed.toLongOrNull()?.takeIf { it > 0 }
+        val boundedLimit = limit.coerceIn(1, 50)
+        val hasAccounts = accountCodes.isNotEmpty()
+        val sentExpr = if (hasAccounts) {
+            """(SELECT COUNT(*) FROM mail_record mr
+                WHERE mr.expert_contact_id = ec.id
+                  AND mr.direction = 'OUTBOUND'
+                  AND mr.send_status = 'SENT'
+                  AND mr.sender_account_code IN (:accountCodes))"""
+        } else "0"
+        val receivedExpr = if (hasAccounts) {
+            """(SELECT COUNT(*) FROM inbound_mail_processing imp
+                WHERE imp.expert_contact_id = ec.id
+                  AND imp.sender_account_code IN (:accountCodes))"""
+        } else "0"
+        val params = MapSqlParameterSource()
+            .addValue("q", trimmed)
+            .addValue("numericId", numericId)
+            .addValue("limit", boundedLimit)
+        if (hasAccounts) params.addValue("accountCodes", accountCodes)
+        val sql = """
+            SELECT ec.id,
+                   ec.expert_name,
+                   ec.expert_email,
+                   ec.orcid_id,
+                   ec.current_status,
+                   ec.bound_sender_account_code,
+                   $sentExpr AS sent_count,
+                   $receivedExpr AS received_count
+              FROM expert_contact ec
+             WHERE ec.expert_email IS NOT NULL
+               AND TRIM(ec.expert_email) <> ''
+               AND (
+                   :q = ''
+                   OR (:numericId IS NOT NULL AND ec.id = :numericId)
+                   OR ec.expert_name LIKE CONCAT('%', :q, '%')
+                   OR ec.expert_email LIKE CONCAT('%', :q, '%')
+                   OR ec.orcid_id LIKE CONCAT('%', :q, '%')
+               )
+             ORDER BY (CASE WHEN $sentExpr = 0 AND $receivedExpr = 0 THEN 0 ELSE 1 END), ec.updated_at DESC, ec.id DESC
+             LIMIT :limit
+        """.trimIndent()
+        return jdbcTemplate.query(sql, params) { rs, _ ->
+            InitialCandidateSqlRow(
+                contactId = rs.getLong("id"),
+                expertName = rs.getString("expert_name"),
+                expertEmail = rs.getString("expert_email"),
+                orcidId = rs.getString("orcid_id"),
+                currentStatus = rs.getString("current_status"),
+                boundSenderAccountCode = rs.getString("bound_sender_account_code"),
+                sentCount = rs.getLong("sent_count"),
+                receivedCount = rs.getLong("received_count")
+            )
+        }
+    }
+
     companion object {
         const val DIRECTION_INBOUND = "INBOUND"
         const val DIRECTION_OUTBOUND = "OUTBOUND"

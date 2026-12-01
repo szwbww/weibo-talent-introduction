@@ -1912,4 +1912,154 @@ class PendingMailOperationServiceTest {
         assertFalse(hasInvocation(manualReplySendAttemptService, "findExistingByPayload"))
         assertFalse(hasInvocation(mailDeliveryService, "send"))
     }
+
+    @Test fun `initial rich mail sends without anchor, uses INITIAL_CONTACT domain, sets isReply false and rejects duplicates`() {
+        stubConversationRequestCanonical()
+        Mockito.`when`(
+            mailRecordRepository.findLatestSentOutboundAnchor(1L, null, MailSenderAccountService.SIMULATOR_ACCOUNT_CODE)
+        ).thenReturn(null)
+        Mockito.`when`(manualReplySendAttemptService.prepareAndClaim(anyValue(sendPayload())))
+            .thenReturn(
+                ManualReplySendAttemptService.ClaimedAttempt(
+                    attemptId = 901L,
+                    messageId = "<initial-901@weibo.com>",
+                    result = ManualReplySendAttemptService.ClaimResult.CLAIMED
+                )
+            )
+        val account = senderAccount()
+        Mockito.`when`(mailDeliveryService.send(eqValue(account), anyValue(ComposedMail("x@y.com", "s", "b"))))
+            .thenReturn(DeliveredMail(messageId = "<initial-901@weibo.com>", status = "SENT"))
+        Mockito.`when`(
+            manualReplySendAttemptService.finalizeSuccess(anyValue(sendPayload()), Mockito.eq(901L), eqValue("<initial-901@weibo.com>"))
+        ).thenReturn(501L)
+
+        val result = service.sendConversationInitialRichMail(
+            contactId = 1L,
+            requestId = conversationRequestId,
+            senderAccountCode = "sender-1",
+            subject = "Collaboration Opportunity",
+            htmlBody = "<p>Hello Prof.</p>",
+            textBody = "Hello Prof.",
+            operatorName = "op",
+            authenticatedUsername = "admin"
+        )
+
+        assertEquals("SENT", result.sendStatus)
+        assertEquals("sender-1", result.senderAccountCode)
+        assertEquals("<initial-901@weibo.com>", result.messageId)
+        val claimPayload = Mockito.mockingDetails(manualReplySendAttemptService)
+            .invocations.single { it.method.name == "prepareAndClaim" }
+            .arguments[0] as ManualReplySendAttemptService.SendPayload
+        assertEquals("INITIAL_CONTACT:1", claimPayload.sourceAnchor)
+        assertNull(claimPayload.inboundProcessingId)
+        assertNull(claimPayload.inReplyTo)
+        assertEquals(conversationRequestId, claimPayload.idempotencyRequestId)
+
+        val sentMail = Mockito.mockingDetails(mailDeliveryService)
+            .invocations.single { it.method.name == "send" }
+            .arguments[1] as ComposedMail
+        assertFalse(sentMail.isReply)
+        assertNull(sentMail.inReplyTo)
+        assertNull(sentMail.references)
+    }
+
+    @Test fun `initial rich mail rejects existing sent anchor, disabled account and bound account mismatch`() {
+        stubConversationRequestCanonical()
+        // 1) Existing real SENT anchor -> 409 CONFLICT
+        Mockito.`when`(
+            mailRecordRepository.findLatestSentOutboundAnchor(1L, null, MailSenderAccountService.SIMULATOR_ACCOUNT_CODE)
+        ).thenReturn(sentAnchor())
+        val conflict = assertThrows(ResponseStatusException::class.java) {
+            service.sendConversationInitialRichMail(
+                contactId = 1L,
+                requestId = conversationRequestId,
+                senderAccountCode = "sender-1",
+                subject = "Collaboration",
+                htmlBody = "<p>Hello</p>",
+                textBody = "Hello",
+                operatorName = "op",
+                authenticatedUsername = "admin"
+            )
+        }
+        assertEquals(HttpStatus.CONFLICT, conflict.status)
+        assertEquals("CONVERSATION_ALREADY_HAS_SENT_ANCHOR", conflict.reason)
+
+        // 2) Disabled sender account -> 422 SENDER_ACCOUNT_DISABLED
+        Mockito.`when`(
+            mailRecordRepository.findLatestSentOutboundAnchor(1L, null, MailSenderAccountService.SIMULATOR_ACCOUNT_CODE)
+        ).thenReturn(null)
+        Mockito.`when`(mailSenderAccountService.getManualSendAccount("disabled-1"))
+            .thenReturn(senderAccount().copy(accountCode = "disabled-1", enabled = false))
+        val disabled = assertThrows(ResponseStatusException::class.java) {
+            service.sendConversationInitialRichMail(
+                contactId = 1L,
+                requestId = conversationRequestId,
+                senderAccountCode = "disabled-1",
+                subject = "Collaboration",
+                htmlBody = "<p>Hello</p>",
+                textBody = "Hello",
+                operatorName = "op",
+                authenticatedUsername = "admin"
+            )
+        }
+        assertEquals(HttpStatus.UNPROCESSABLE_ENTITY, disabled.status)
+        assertEquals("SENDER_ACCOUNT_DISABLED", disabled.reason)
+
+        // 3) Bound sender account mismatch -> 422 INITIAL_SENDER_ACCOUNT_MISMATCH
+        Mockito.`when`(expertContactRepository.findById(1L))
+            .thenReturn(Optional.of(contact.copy(boundSenderAccountCode = "other-account")))
+        val mismatch = assertThrows(ResponseStatusException::class.java) {
+            service.sendConversationInitialRichMail(
+                contactId = 1L,
+                requestId = conversationRequestId,
+                senderAccountCode = "sender-1",
+                subject = "Collaboration",
+                htmlBody = "<p>Hello</p>",
+                textBody = "Hello",
+                operatorName = "op",
+                authenticatedUsername = "admin"
+            )
+        }
+        assertEquals(HttpStatus.UNPROCESSABLE_ENTITY, mismatch.status)
+        assertEquals("INITIAL_SENDER_ACCOUNT_MISMATCH", mismatch.reason)
+        assertFalse(hasInvocation(mailDeliveryService, "send"))
+    }
+
+    @Test fun `enabled delayed initial rich mail enqueues INITIAL_CONTACT snapshot without anchor`() {
+        stubConversationRequestCanonical()
+        Mockito.`when`(
+            mailRecordRepository.findLatestSentOutboundAnchor(1L, null, MailSenderAccountService.SIMULATOR_ACCOUNT_CODE)
+        ).thenReturn(null)
+        stubEnqueue()
+        val result = createService(true, delayService).sendConversationInitialRichMail(
+            contactId = 1L,
+            requestId = conversationRequestId,
+            senderAccountCode = "sender-1",
+            subject = "Collaboration",
+            htmlBody = "<p>Hello</p>",
+            textBody = "Hello",
+            operatorName = "op",
+            authenticatedUsername = "admin"
+        )
+        assertEquals("WAITING", result.sendStatus)
+        val call = Mockito.mockingDetails(delayService).invocations.single { it.method.name == "enqueue" }
+        val snapshot = call.arguments[0] as DelayedManualReplySnapshot
+        assertEquals("INITIAL_CONTACT:1", snapshot.payload.sourceAnchor)
+        assertNull(snapshot.source.anchorMailRecordId)
+        assertEquals("sender-1", (snapshot.restore as DelayedLegacyRestore).originalInitialInput?.senderAccountCode)
+        assertFalse(hasInvocation(mailDeliveryService, "send"))
+    }
+
+    @Test fun `resolveIdentitySource supports INITIAL source kind with explicit sender account`() {
+        val resolved = service.resolveIdentitySource(
+            ReplyIdentityContextRequest(
+                sourceKind = ReplyIdentitySourceKind.INITIAL,
+                contactId = 1L,
+                senderAccountCode = "sender-1"
+            )
+        )
+        assertEquals("sender-1", resolved.account.accountCode)
+        assertNull(resolved.context.inboundProcessingId)
+        assertNull(resolved.context.anchorMailRecordId)
+    }
 }

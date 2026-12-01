@@ -242,7 +242,7 @@ data class ReplyIdentityResult(val context: ReplyIdentityContext,val defaultsFin
 data class ReplyIdentityDefaultsPreview(val context: ReplyIdentityContext,val renderedTexts: Map<String,String?>,
     val missingVariables: List<String>,val warnings: List<String>)
 
-enum class ReplyIdentitySourceKind { INBOUND, CONVERSATION }
+enum class ReplyIdentitySourceKind { INBOUND, CONVERSATION, INITIAL }
 data class ReplyIdentityContextRequest(val sourceKind: ReplyIdentitySourceKind,val contactId: Long,
     val inboundProcessingId: Long? = null,val senderAccountCode: String? = null,
     val accountScope: String? = null,val anchorMailRecordId: Long? = null) {
@@ -250,10 +250,15 @@ data class ReplyIdentityContextRequest(val sourceKind: ReplyIdentitySourceKind,v
         require(contactId > 0) { "contactId must be positive" }
         require(inboundProcessingId == null || inboundProcessingId > 0) { "inboundProcessingId must be positive" }
         require(anchorMailRecordId == null || anchorMailRecordId > 0) { "anchorMailRecordId must be positive" }
-        if (sourceKind == ReplyIdentitySourceKind.INBOUND) {
-            require(inboundProcessingId != null && anchorMailRecordId == null && accountScope == null) { "Invalid inbound identity context" }
-        } else {
-            require(inboundProcessingId == null && senderAccountCode == null) { "Invalid conversation identity context" }
+        when (sourceKind) {
+            ReplyIdentitySourceKind.INBOUND ->
+                require(inboundProcessingId != null && anchorMailRecordId == null && accountScope == null) { "Invalid inbound identity context" }
+            ReplyIdentitySourceKind.CONVERSATION ->
+                require(inboundProcessingId == null && senderAccountCode == null) { "Invalid conversation identity context" }
+            ReplyIdentitySourceKind.INITIAL ->
+                require(inboundProcessingId == null && anchorMailRecordId == null && accountScope == null && !senderAccountCode.isNullOrBlank()) {
+                    "Invalid initial identity context"
+                }
         }
     }
 }

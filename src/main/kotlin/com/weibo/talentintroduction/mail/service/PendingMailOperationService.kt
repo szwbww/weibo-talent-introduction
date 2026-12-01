@@ -7,10 +7,14 @@ import com.weibo.talentintroduction.auth.config.MailReadOnlyPolicy
 import com.weibo.talentintroduction.campaign.domain.ExpertContact
 import com.weibo.talentintroduction.campaign.domain.MailSendAttemptStatus
 import com.weibo.talentintroduction.campaign.domain.MeetingCalendarInput
+import com.weibo.talentintroduction.campaign.domain.OperatorStatus
 import com.weibo.talentintroduction.campaign.repository.ExpertContactRepository
+import com.weibo.talentintroduction.campaign.service.ConversationStateService
 import com.weibo.talentintroduction.campaign.service.ExpertIndexLevelOperationService
 import com.weibo.talentintroduction.campaign.service.ExpertOperatorStatusService
+import com.weibo.talentintroduction.common.domain.ConversationStatus
 import com.weibo.talentintroduction.config.ManualReplyDelayProperties
+import com.weibo.talentintroduction.mail.controller.ConversationInitialRichMailRequest
 import com.weibo.talentintroduction.mail.controller.ConversationManualRichReplyRequest
 import com.weibo.talentintroduction.mail.domain.MailRecord
 import com.weibo.talentintroduction.mail.domain.MailRecordQaRule
@@ -21,6 +25,7 @@ import com.weibo.talentintroduction.mail.repository.InboundMailProcessingReposit
 import com.weibo.talentintroduction.mail.repository.MailRecordQaRuleRepository
 import com.weibo.talentintroduction.mail.repository.MailRecordRagFactRepository
 import com.weibo.talentintroduction.mail.repository.MailRecordRepository
+import com.weibo.talentintroduction.mail.repository.MailSenderAccountRepository
 import com.weibo.talentintroduction.llm.controller.IntentCoverageResponse
 import com.weibo.talentintroduction.llm.controller.RequestCoverageItem
 import com.weibo.talentintroduction.llm.service.AiReplyAction
@@ -105,7 +110,10 @@ class PendingMailOperationService(
     private val mailReplyDraftService: MailReplyDraftService? = null,
     private val mailReviewDraftService: MailReviewDraftService? = null,
     private val manualReplyDelayProperties: ManualReplyDelayProperties? = null,
-    private val delayedManualReplyService: DelayedManualReplyService? = null
+    private val delayedManualReplyService: DelayedManualReplyService? = null,
+    private val senderAccountBindingService: SenderAccountBindingService? = null,
+    private val conversationStateService: ConversationStateService? = null,
+    private val mailSenderAccountRepository: MailSenderAccountRepository? = null
 ) {
     init {
         check(manualReplyDelayProperties?.enabled != true || delayedManualReplyService != null) {
@@ -549,6 +557,152 @@ class PendingMailOperationService(
         )
     }
 
+    /**
+     * 会话首次发信入口（0 来信 0 成功出站的联系人）：
+     * 必须显式选择已启用的非模拟发件账号（若联系人已绑定账号则必须一致）；若联系人已有
+     * 真实 SENT 出站锚点则以 409 拒绝并引导走会话跟进。复用统一富文本发送管线
+     * （变量渲染、两级安全确认、退订抑制、通用附件、草稿 CAS、60s 延迟发送与幂等去重）。
+     */
+    fun sendConversationInitialRichMail(
+        contactId: Long,
+        requestId: String,
+        senderAccountCode: String,
+        subject: String,
+        htmlBody: String,
+        textBody: String?,
+        operatorName: String?,
+        safetyWarningConfirmed: Boolean = false,
+        strongConfirmationText: String? = null,
+        attachmentIds: List<String> = emptyList(),
+        authenticatedUsername: String? = null,
+        draftRef: MailReplyDraftRef? = null,
+        delayExpectedRevision: Long? = null
+    ): PendingMailSendResult {
+        require(delayExpectedRevision == null || delayExpectedRevision > 0) { "Invalid delayExpectedRevision" }
+        val contact = expertContactRepository.findById(contactId)
+            .orElseThrow { error("Expert contact not found: $contactId") }
+        expertMailPermissionGuard.requireFull(authenticatedUsername, contactId)
+        require(contact.expertEmail.isNotBlank()) { "Expert email is required" }
+        val trimmedAccountCode = senderAccountCode.trim()
+        require(trimmedAccountCode.isNotBlank()) { "senderAccountCode is required" }
+        require(subject.isNotBlank()) { "Subject is required" }
+        require(htmlBody.isNotBlank()) { "HTML body is required" }
+        require(subject.trim().length <= 255) { "Subject exceeds 255 characters" }
+        require(requestId.isNotBlank()) { "requestId is required" }
+        val canonicalRequestId = try {
+            manualReplySendAttemptService.canonicalConversationRequestId(requestId)
+        } catch (ex: IllegalArgumentException) {
+            throw IllegalArgumentException("requestId must be a valid UUID", ex)
+        }
+
+        val completed = manualReplySendAttemptService.findCompletedByRequestId(
+            contact.orcidId, canonicalRequestId
+        )
+        val trustedDraftAttempt = draftRef?.let {
+            requireNotNull(mailReplyDraftService) { "Draft sending is not wired" }.completedInitialBinding(
+                authenticatedUsername.orEmpty(), it, contactId, trimmedAccountCode, completed?.attemptId
+            )
+        }
+        if (completed != null && (draftRef == null || trustedDraftAttempt == completed.attemptId)) {
+            val record = completed.mailRecord
+            val originalSnapshots = OutboundAttachmentSnapshotCodec.parseOrThrow(
+                record.outboundAttachmentsJson
+            )
+            val requestedSnapshots = resolveRequestedAttachmentSnapshots(
+                contactId = contactId,
+                attachmentIds = attachmentIds,
+                authenticatedUsername = authenticatedUsername
+            )
+            if ((originalSnapshots != null || requestedSnapshots.isNotEmpty()) &&
+                !sameOutboundAttachmentSet(originalSnapshots.orEmpty(), requestedSnapshots)
+            ) {
+                throw OutboundAttachmentException.conflict(CONVERSATION_SENT_ATTACHMENTS_CHANGED)
+            }
+            return PendingMailSendResult(
+                contactId = contactId,
+                senderAccountCode = record.senderAccountCode ?: completed.attemptAccountCode,
+                mailType = "MANUAL_RICH_REPLY",
+                subject = record.subject ?: subject,
+                sendStatus = "SENT",
+                messageId = record.messageId ?: completed.attemptMessageId
+            )
+        }
+
+        val validatedDraft = draftRef?.let {
+            requireNotNull(mailReplyDraftService).validateInitialConversationSend(
+                authenticatedUsername.orEmpty(), it, contactId, trimmedAccountCode,
+                canonicalRequestId, subject, htmlBody, textBody, attachmentIds
+            )
+        }
+
+        val existingSent = mailRecordRepository.findLatestSentOutboundAnchor(
+            contactId, null, MailSenderAccountService.SIMULATOR_ACCOUNT_CODE
+        )
+        if (existingSent != null) {
+            throw ResponseStatusException(
+                HttpStatus.CONFLICT,
+                "CONVERSATION_ALREADY_HAS_SENT_ANCHOR"
+            )
+        }
+        val boundAccount = contact.boundSenderAccountCode?.trim()?.takeIf { it.isNotEmpty() }
+        if (boundAccount != null && boundAccount != trimmedAccountCode) {
+            throw ResponseStatusException(
+                HttpStatus.UNPROCESSABLE_ENTITY,
+                "INITIAL_SENDER_ACCOUNT_MISMATCH"
+            )
+        }
+        val account = mailSenderAccountService.getManualSendAccount(trimmedAccountCode)
+        if (!account.enabled) {
+            throw ResponseStatusException(
+                HttpStatus.UNPROCESSABLE_ENTITY,
+                "SENDER_ACCOUNT_DISABLED"
+            )
+        }
+
+        val source = ManualRichSendSource(
+            contact = contact,
+            contactId = contactId,
+            inboundProcessingId = null,
+            inboundRecord = null,
+            account = account,
+            accountCode = account.accountCode,
+            persistInReplyTo = null,
+            smtpInReplyTo = null,
+            smtpReferences = null,
+            anchorMailRecordId = null,
+            requestId = canonicalRequestId,
+            identityAnchor = null,
+            initialOutreach = true
+        )
+        return executeManualRichSend(
+            source = source,
+            rawSubject = subject,
+            htmlBody = htmlBody,
+            textBody = textBody,
+            operatorName = if (com.weibo.talentintroduction.auth.config.MailReadOnlyPolicy.isReader(authenticatedUsername))
+                authenticatedUsername else operatorName,
+            safetyWarningConfirmed = safetyWarningConfirmed,
+            strongConfirmationText = strongConfirmationText,
+            evidence = ManualReplyEvidenceContext(runInboundSemanticChecks = false),
+            attachmentIds = attachmentIds,
+            authenticatedUsername = authenticatedUsername,
+            draftSendRef = validatedDraft,
+            delayExpectedRevision = delayExpectedRevision,
+            originalInitialInput = ConversationInitialRichMailRequest(
+                requestId = requestId,
+                senderAccountCode = trimmedAccountCode,
+                subject = subject,
+                htmlBody = htmlBody,
+                textBody = textBody,
+                operatorName = operatorName,
+                safetyWarningConfirmed = safetyWarningConfirmed,
+                strongConfirmationText = strongConfirmationText,
+                attachmentIds = attachmentIds,
+                draftRef = draftRef
+            )
+        )
+    }
+
     fun inspectReplyIdentity(request: ReplyIdentityInspectRequest): ReplyIdentityResult =
         replyIdentityService.inspect(resolveIdentitySource(request.contextRequest()), request.textBody, request.htmlBody)
 
@@ -577,6 +731,10 @@ class PendingMailOperationService(
             return ReplyIdentitySource(contact, account,
                 ReplyIdentityContext(request.contactId, processing.id, null, account.accountCode, contact.expertEmail, account.senderName),
                 processing.cleanedBody?.takeIf { it.isNotBlank() } ?: processing.body, null)
+        }
+        if (request.sourceKind == ReplyIdentitySourceKind.INITIAL) {
+            val account = mailSenderAccountService.getManualSendAccount(requireNotNull(request.senderAccountCode).trim())
+            return identitySource(contact, account, null, null)
         }
         val anchor = resolveIdentityConversationAnchor(request.contactId, request.accountScope, request.anchorMailRecordId)
         val account = mailSenderAccountService.getManualSendAccount(requireNotNull(anchor.senderAccountCode))
@@ -657,7 +815,8 @@ class PendingMailOperationService(
         draftSendRef: ValidatedDraftSendRef? = null,
         reviewSendRef: MailReviewSendRef? = null,
         originalInput: PendingManualRichReplyRequest? = null,
-        originalConversationInput: ConversationManualRichReplyRequest? = null
+        originalConversationInput: ConversationManualRichReplyRequest? = null,
+        originalInitialInput: ConversationInitialRichMailRequest? = null
     ): PreparedManualReplyOutcome {
         val contact = source.contact
         require(rawSubject.isNotBlank()) { "Subject is required" }
@@ -828,12 +987,15 @@ class PendingMailOperationService(
             inReplyTo = source.persistInReplyTo,
             canonicalQaRuleIds = evidence.canonicalFactIds,
             primaryRuleId = if (evidence.ragMode) null else evidence.canonicalFactIds.firstOrNull(),
-            // I-3：会话回信锚点只以真实 mail_record.id 表达，绝不伪造 inbound id。
-            sourceAnchor = if (source.inboundProcessingId == null) {
-                requireNotNull(source.anchorMailRecordId) {
+            // I-3：会话回信锚点只以真实 mail_record.id 表达，绝不伪造 inbound id；
+            // 会话首次发信使用独立域隔离前缀 INITIAL_CONTACT:<contactId>，不与既有指纹混淆。
+            sourceAnchor = when {
+                source.inboundProcessingId != null -> null
+                source.initialOutreach -> "${ManualReplySendAttemptService.SOURCE_ANCHOR_INITIAL_PREFIX}${source.contactId}"
+                else -> requireNotNull(source.anchorMailRecordId) {
                     "Conversation rich reply requires a real anchor mail record"
                 }.let { "${ManualReplySendAttemptService.SOURCE_ANCHOR_PREFIX}$it" }
-            } else null,
+            },
             idempotencyRequestId = source.requestId,
             // 03 (I-3): 与 ComposedMail 共用同一 01 快照实例，绝不独立生成第二份。
             calendarAttachment = calendarSnapshot,
@@ -914,7 +1076,8 @@ class PendingMailOperationService(
                 draftSendRef = draftSendRef,
                 reviewSendRef = reviewSendRef,
                 originalInput = originalInput,
-                originalConversationInput = originalConversationInput
+                originalConversationInput = originalConversationInput,
+                originalInitialInput = originalInitialInput
             )
         )
     }
@@ -937,6 +1100,7 @@ class PendingMailOperationService(
         reviewSendRef: MailReviewSendRef? = null,
         originalInput: PendingManualRichReplyRequest? = null,
         originalConversationInput: ConversationManualRichReplyRequest? = null,
+        originalInitialInput: ConversationInitialRichMailRequest? = null,
         delayExpectedRevision: Long? = null
     ): PendingMailSendResult {
         val outcome = prepareManualRichSend(
@@ -955,7 +1119,8 @@ class PendingMailOperationService(
             draftSendRef = draftSendRef,
             reviewSendRef = reviewSendRef,
             originalInput = originalInput,
-            originalConversationInput = originalConversationInput
+            originalConversationInput = originalConversationInput,
+            originalInitialInput = originalInitialInput
         )
         val prepared = when (outcome) {
             is PreparedManualReplyOutcome.Completed -> return outcome.result
@@ -1081,6 +1246,20 @@ class PendingMailOperationService(
                 }
             }
         }
+        val isInitialOutreach = p.inboundProcessingId == null &&
+            p.sourceAnchor == "${ManualReplySendAttemptService.SOURCE_ANCHOR_INITIAL_PREFIX}${p.contactId}"
+        if (isInitialOutreach) {
+            checked(DelayedReplyPublicError.SOURCE_CHANGED) {
+                require(s.anchorMailRecordId == null && p.inReplyTo == null && s.smtpInReplyTo == null && s.smtpReferences == null)
+                val bound = contact.boundSenderAccountCode?.trim()?.takeIf { it.isNotEmpty() }
+                require(bound == null || bound == p.accountCode)
+                require(
+                    mailRecordRepository.findLatestSentOutboundAnchor(
+                        p.contactId, null, MailSenderAccountService.SIMULATOR_ACCOUNT_CODE
+                    ) == null
+                )
+            }
+        }
         val anchor = s.anchorMailRecordId?.let { id ->
             checked(DelayedReplyPublicError.SOURCE_CHANGED) {
                 resolveIdentityConversationAnchor(p.contactId, p.accountCode, id).also {
@@ -1142,7 +1321,7 @@ class PendingMailOperationService(
         return PreparedManualReply(
             source = ManualRichSendSource(contact, p.contactId, p.inboundProcessingId, inbound, account,
                 p.accountCode, p.inReplyTo, s.smtpInReplyTo, s.smtpReferences, s.anchorMailRecordId,
-                p.idempotencyRequestId, anchor),
+                p.idempotencyRequestId, anchor, initialOutreach = isInitialOutreach),
             payload = payload, renderedSubject = p.subject, finalTextBody = p.finalText, finalHtmlBody = p.finalHtml,
             calendarSnapshot = p.calendarAttachment, attachmentFileSet = files,
             evidence = ManualReplyEvidenceContext(frozenAssembly = e.assembly, carriesQa = e.carriesQa,
@@ -1199,7 +1378,7 @@ class PendingMailOperationService(
                     // 06 (I-1)：同一文件集合的原件（已核尺寸/hash），SMTP 在 ICS 之后按
                     // 选择顺序以 multipart/mixed 携带。
                     outboundAttachments = attachmentFileSet.files,
-                    isReply = true
+                    isReply = !source.initialOutreach
                 )
 
                 try {
@@ -1238,15 +1417,14 @@ class PendingMailOperationService(
                             } else {
                                 manualReplySendAttemptService.recordConversationSendAudit(
                                     contactId = source.contactId,
-                                    anchorMailRecordId = requireNotNull(source.anchorMailRecordId) {
-                                        "Conversation rich reply audit requires the anchor mail record"
-                                    },
+                                    anchorMailRecordId = source.anchorMailRecordId,
                                     mailRecordId = id,
                                     delivered = delivered,
                                     sendSubject = renderedSubject,
                                     bodyPreviewText = bodyPreviewText,
                                     operatorName = operatorName,
-                                    note = auditNote
+                                    note = auditNote,
+                                    senderAccountCode = source.accountCode
                                 )
                             }
                             // fast-p 02 (T3/I-5): RAG 存证已随 payload.ragEvidence 移入
@@ -1273,6 +1451,9 @@ class PendingMailOperationService(
                                 HttpStatus.CONFLICT,
                                 "发送状态未知，请勿重复发送 (Message-ID: ${claim.messageId})"
                             )
+                        }
+                        if (source.initialOutreach) {
+                            applyInitialOutreachPostSend(source)
                         }
                         // 归档只属来信语义链（verifiedAssembly 非空才可能产生样本）；会话回信
                         // 路径 verifiedAssembly 恒 null，直接返回默认 NOT_APPLICABLE（I-8/I-11）。
@@ -2248,6 +2429,48 @@ class PendingMailOperationService(
             checkedTextHash = checkedTextHash
         )
     }
+
+    /**
+     * 首次发信成功后的状态闭环（与同步/延迟投递共用同一入口，best-effort 防影响已提交的 SENT 记录）：
+     * 1) 若尚未绑定发件账号，则固化绑定；
+     * 2) 更新账号 lastSentAt；
+     * 3) 联系人仍为 NEW 时经 ConversationStateService 推进到 INTRO_SENT 并刷新 lastMailAt，
+     *    再经唯一写入口 ExpertOperatorStatusService 推进为 CONTACTED。
+     */
+    private fun applyInitialOutreachPostSend(source: ManualRichSendSource) {
+        try {
+            val now = LocalDateTime.now()
+            val latestContact = expertContactRepository.findById(source.contactId).orElse(source.contact)
+            if (latestContact.boundSenderAccountCode.isNullOrBlank()) {
+                senderAccountBindingService?.bindIfAbsent(source.contactId, source.accountCode, now)
+            }
+            mailSenderAccountRepository?.findByAccountCode(source.accountCode)?.let { freshAccount ->
+                mailSenderAccountRepository.save(freshAccount.copy(lastSentAt = now))
+            }
+            val contactAfterBind = expertContactRepository.findById(source.contactId).orElse(latestContact)
+            val wasNew = contactAfterBind.currentStatus == ConversationStatus.NEW.name
+            val targetStatus = if (wasNew) ConversationStatus.INTRO_SENT else ConversationStatus.fromName(contactAfterBind.currentStatus)
+            val transitioned = conversationStateService?.transition(
+                contact = contactAfterBind,
+                toStatus = targetStatus,
+                reason = "MAILBOX_INITIAL_RICH_MAIL",
+                source = "MAILBOX_INITIAL_RICH_MAIL",
+                now = now
+            ) { it.copy(lastMailAt = now) } ?: contactAfterBind
+            if (wasNew) {
+                expertOperatorStatusService.updateAutomatically(
+                    transitioned,
+                    OperatorStatus.CONTACTED,
+                    "MAILBOX_INITIAL_RICH_MAIL"
+                )
+            }
+        } catch (ex: Exception) {
+            log.warn(
+                "Post-send state update failed after initial rich mail for contact {}: {}",
+                source.contactId, ex.message
+            )
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -2296,7 +2519,8 @@ internal data class PreparedManualReply(
     val draftSendRef: ValidatedDraftSendRef?,
     val reviewSendRef: MailReviewSendRef?,
     val originalInput: PendingManualRichReplyRequest? = null,
-    val originalConversationInput: ConversationManualRichReplyRequest? = null
+    val originalConversationInput: ConversationManualRichReplyRequest? = null,
+    val originalInitialInput: ConversationInitialRichMailRequest? = null
 )
 
 /**
@@ -2321,7 +2545,8 @@ internal data class ManualRichSendSource(
     val anchorMailRecordId: Long?,
     /** 会话回信幂等 requestId（已规范化 UUID）；来信路径恒 null（I-4）。 */
     val requestId: String?,
-    val identityAnchor: MailRecord? = null
+    val identityAnchor: MailRecord? = null,
+    val initialOutreach: Boolean = false
 )
 
 /**

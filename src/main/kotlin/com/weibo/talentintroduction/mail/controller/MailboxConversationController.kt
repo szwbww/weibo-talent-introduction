@@ -150,6 +150,49 @@ data class ConversationManualRichReplyRequest(
     val delayExpectedRevision: Long? = null
 )
 
+/**
+ * 会话首次发信请求（0 来信 0 发信的联系人）：必须显式选择已启用的非模拟发件账号，
+ * 复用人工富文本发信管线（变量渲染/安全确认/退订抑制/通用附件/草稿/60s 延迟发送）。
+ */
+data class ConversationInitialRichMailRequest(
+    val requestId: String,
+    val senderAccountCode: String,
+    val subject: String,
+    val htmlBody: String,
+    val textBody: String? = null,
+    val operatorName: String? = null,
+    val safetyWarningConfirmed: Boolean = false,
+    val strongConfirmationText: String? = null,
+    val attachmentIds: List<String> = emptyList(),
+    val draftRef: MailReplyDraftRef? = null,
+    val delayExpectedRevision: Long? = null
+)
+
+data class ConversationInitialAccountItem(
+    val accountCode: String,
+    val senderEmail: String,
+    val senderName: String
+)
+
+data class ConversationInitialOptionsResponse(
+    val accounts: List<ConversationInitialAccountItem>
+)
+
+data class ConversationInitialCandidateItem(
+    val contactId: Long,
+    val name: String?,
+    val email: String,
+    val orcid: String,
+    val currentStatus: String,
+    val boundSenderAccountCode: String?,
+    val sentCount: Long,
+    val receivedCount: Long
+)
+
+data class ConversationInitialCandidatesResponse(
+    val items: List<ConversationInitialCandidateItem>
+)
+
 enum class ConversationProjection { FULL, SUMMARY, COUNT, TAGS, COUNTS }
 
 data class ConversationListResponse(
@@ -211,7 +254,10 @@ data class ConversationMessageListResponse(
     val nextBefore: String?,
     val hasMore: Boolean,
     val accessLevel: ExpertMailAccessLevel = ExpertMailAccessLevel.NONE,
-    val serverNowMs: Long = System.currentTimeMillis()
+    val serverNowMs: Long = System.currentTimeMillis(),
+    val boundSenderAccountCode: String? = null,
+    val hasSentOutbound: Boolean = false,
+    val hasInbound: Boolean = false
 )
 
 /**
@@ -462,6 +508,39 @@ class MailboxConversationController(
         safetyWarningConfirmed = body.safetyWarningConfirmed,
         strongConfirmationText = body.strongConfirmationText,
         // 06 (I-1/I-2)：附件 id 与会话身份；identity 绝不取请求体 operatorName。
+        attachmentIds = body.attachmentIds,
+        authenticatedUsername = servletRequest?.let { sessionUsername(it) },
+        draftRef = body.draftRef,
+        delayExpectedRevision = body.delayExpectedRevision
+    )
+
+    @GetMapping("/initial-options")
+    fun initialOptions(request: HttpServletRequest): ConversationInitialOptionsResponse =
+        conversationService.listInitialOptions(sessionUsername(request))
+
+    @GetMapping("/initial-candidates")
+    fun initialCandidates(
+        request: HttpServletRequest,
+        @RequestParam(required = false) q: String?,
+        @RequestParam(defaultValue = "20") limit: Int
+    ): ConversationInitialCandidatesResponse =
+        conversationService.searchInitialCandidates(sessionUsername(request), q, limit)
+
+    @PostMapping("/{contactId}/initial-rich-mail")
+    fun conversationInitialRichMail(
+        @PathVariable contactId: Long,
+        @RequestBody body: ConversationInitialRichMailRequest,
+        servletRequest: HttpServletRequest? = null
+    ): PendingMailSendResult = pendingMailOperationService.sendConversationInitialRichMail(
+        contactId = contactId,
+        requestId = body.requestId,
+        senderAccountCode = body.senderAccountCode,
+        subject = body.subject,
+        htmlBody = body.htmlBody,
+        textBody = body.textBody,
+        operatorName = body.operatorName,
+        safetyWarningConfirmed = body.safetyWarningConfirmed,
+        strongConfirmationText = body.strongConfirmationText,
         attachmentIds = body.attachmentIds,
         authenticatedUsername = servletRequest?.let { sessionUsername(it) },
         draftRef = body.draftRef,

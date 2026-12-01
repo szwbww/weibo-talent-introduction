@@ -904,6 +904,7 @@ function createChatSandbox(options) {
         badgeRefresh: 0,
         sendRich: [],
         sendConversation: [],
+        sendInitial: [],
         unmounts: [],
         inboundTagModals: [],
         tagMutations: [],
@@ -1028,6 +1029,30 @@ function createChatSandbox(options) {
             return Promise.resolve({ contactId: id, progressStatus: status, followed: status === "FOLLOWING" });
         }
         // fast-p c3：所在地目录 / 配置 / 推荐时间（只读消费 + 唯一写路径 PUT /{contactId}）。
+        if (url === "/api/mail/mailbox/conversations/initial-options") {
+            return Promise.resolve(opts.initialOptions || {
+                accounts: [
+                    { accountCode: "WuWei_QF", senderEmail: "wuwei@qingfeitech.com", senderName: "WuWei" },
+                    { accountCode: "LiMing_QF", senderEmail: "liming@qingfeitech.com", senderName: "LiMing" }
+                ]
+            });
+        }
+        if (url.startsWith("/api/mail/mailbox/conversations/initial-candidates")) {
+            return Promise.resolve(opts.initialCandidates || {
+                items: [
+                    {
+                        contactId: 17609,
+                        name: "Jorge Antonio Sánchez Molina",
+                        email: "jorgesanchez@ual.es",
+                        orcid: "0000-0001-9035-9778",
+                        currentStatus: "NEW",
+                        boundSenderAccountCode: null,
+                        sentCount: 0,
+                        receivedCount: 0
+                    }
+                ]
+            });
+        }
         if (url === "/api/mail/contact-locations/countries") {
             if (opts.contactCatalogError) return Promise.reject(new Error(opts.contactCatalogError));
             return Promise.resolve(opts.contactCatalog || CONTACT_TIMING_CATALOG);
@@ -1148,6 +1173,13 @@ function createChatSandbox(options) {
             calls.sendConversation.push({ contactId: Number(contactId), body });
             if (opts.sendConversationResult === false) return Promise.resolve(false);
             if (opts.sendConversationError) return Promise.reject(new Error(opts.sendConversationError));
+            if (body.draftRef) draftServer.sent(owner(), body.draftRef);
+            return Promise.resolve(true);
+        },
+        mcHostSendConversationInitialRichMail: (contactId, body) => {
+            calls.sendInitial.push({ contactId: Number(contactId), body });
+            if (opts.sendInitialResult === false) return Promise.resolve(false);
+            if (opts.sendInitialError) return Promise.reject(new Error(opts.sendInitialError));
             if (body.draftRef) draftServer.sent(owner(), body.draftRef);
             return Promise.resolve(true);
         },
@@ -2383,8 +2415,7 @@ describe("mailbox chat 既有业务（I-7）：workbench/manual/drafts/adopt/sen
         assert.strictEqual(ctx.calls.sendConversation.length, 0);
     });
 
-    it("仅失败发件（sentCount=0）：不显示编辑器，保留说明与模板跟进", async () => {
-        // I-1/S-2：无来信 + 无真实 SENT 发件不开放自由回信（FAILED 不算锚点）。
+    it("仅失败发件（sentCount=0）：进入首次发信模式，选账号走 initial adapter 且保留模板跟进", async () => {
         const onlyFailed = expertB({ sentCount: 0, failedCount: 3, waitingReply: false });
         const conversations = { items: [onlyFailed, expertA()], total: 2 };
         const ctx = await bootChat({ conversations, messages: [], contact: contactB() });
@@ -2392,14 +2423,58 @@ describe("mailbox chat 既有业务（I-7）：workbench/manual/drafts/adopt/sen
         click(b.querySelector(".mc-person-main"));
         await flush();
         const conversation = ctx.host.querySelector(".mc-conversation");
-        assert.ok(!conversation.querySelector(".mc-compose"), "仅失败发件不显示编辑器");
-        assert.match(conversation.textContent, /系统不会在没有真实来信时伪造可生成的人工富文本回复/);
+        const compose = conversation.querySelector(".mc-compose");
+        assert.ok(compose, "无真实 SENT 时开放首次发信编辑器");
+        const accountSelect = compose.querySelector('[data-role="initial-sender-account"]');
+        assert.ok(accountSelect, "首次发信模式显示发件账号选择器");
+        const subjectInput = compose.querySelector('input[aria-label="回复主题"]');
+        assert.strictEqual(subjectInput.value, "", "首次发信模式默认空主题，不预填 Re:");
         const followBtn = conversation.querySelector('[data-action="mc-template-follow"]');
-        assert.ok(followBtn);
+        assert.ok(followBtn, "footer 仍保留模板跟进入口");
         click(followBtn);
         await flush();
         assert.deepStrictEqual(ctx.calls.followUp, [2]);
+        // 未选发件账号时拦截发送
+        subjectInput.value = "Collaboration Inquiry";
+        inputEvent(subjectInput);
+        const editor = compose.querySelector('[aria-label="人工回复正文"]');
+        editor.innerText = "Hello Professor";
+        inputEvent(editor);
+        click(compose.querySelector('[data-action="mc-send-manual"]'));
+        await flush();
+        assert.strictEqual(ctx.calls.sendInitial.length, 0, "未选发件账号不得提交");
+        assert.strictEqual(ctx.calls.sendConversation.length, 0, "不误走会话跟进 adapter");
+        // 选择发件账号后走首次发信 adapter
+        accountSelect.value = "WuWei_QF";
+        changeEvent(accountSelect);
+        await flush();
+        click(compose.querySelector('[data-action="mc-send-manual"]'));
+        await flush();
+        assert.strictEqual(ctx.calls.sendInitial.length, 1, "已选账号后走首次发信 adapter");
+        assert.strictEqual(ctx.calls.sendInitial[0].contactId, 2);
+        assert.strictEqual(ctx.calls.sendInitial[0].body.senderAccountCode, "WuWei_QF");
+        assert.strictEqual(ctx.calls.sendInitial[0].body.subject, "Collaboration Inquiry");
+        assert.ok(ctx.calls.sendInitial[0].body.requestId, "携带幂等 requestId");
         assert.strictEqual(ctx.calls.sendConversation.length, 0);
+    });
+
+    it("新建首次发信弹窗（mc-open-initial-picker）：搜索 0 消息联系人并直接进入首次发信模式", async () => {
+        const ctx = await bootChat({ conversations: { items: [expertA()], total: 1 }, messages: [] });
+        const newBtn = ctx.host.querySelector('[data-action="mc-open-initial-picker"]');
+        assert.ok(newBtn, "搜索行存在新建首次发信按钮");
+        click(newBtn);
+        await flush();
+        const portal = ctx.doc.querySelector(".mail-chat.mc-overlay-root");
+        assert.ok(portal && portal.querySelector('[data-role="initial-picker-overlay"]'), "在 portal 中打开新建发信弹窗");
+        const pickBtn = portal.querySelector('[data-action="mc-pick-initial-contact"]');
+        assert.ok(pickBtn, "渲染候选 0 消息联系人");
+        assert.strictEqual(pickBtn.dataset.contactId, "17609");
+        click(pickBtn);
+        await flush();
+        assert.strictEqual(portal.querySelector('[data-role="initial-picker-overlay"]'), null, "选中后关闭弹窗");
+        const select = ctx.host.querySelector('[data-role="initial-sender-account"]');
+        assert.ok(select, "0 消息联系人进入首次发信模式");
+        assert.strictEqual(ctx.host.querySelector('[data-action="mc-send-manual"]').textContent, "发送首次邮件");
     });
 
     it("outbound 草稿 requestId：失败/取消复用、编辑后换新、跨专家切换恢复", async () => {
@@ -4119,7 +4194,8 @@ describe("followup 01：人工选择引用邮件与自然正文（I-1..I-8/S-1/S
         click(b.querySelector(".mc-person-main"));
         await flush();
         assert.strictEqual(noSent.host.querySelector('[data-action="mc-open-followup"]'), null, "无成功发件不显示跟进入口");
-        assert.ok(noSent.host.querySelector('[data-role="manual-followup"]'), "保留既有无来信提示与模板跟进");
+        assert.ok(noSent.host.querySelector('[data-role="initial-sender-account"]'), "无成功发件进入首次发信模式");
+        assert.ok(noSent.host.querySelector('[data-action="mc-template-follow"]'), "保留模板跟进按钮");
     });
 
     it("I-1/I-2：弹窗默认不选择、只列合法 SENT，且不改变主题与正文", async () => {

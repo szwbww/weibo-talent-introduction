@@ -337,6 +337,91 @@ class DelayedManualReplySnapshotTest {
         assertNull((decoded.restore as DelayedLegacyRestore).originalInput)
     }
 
+    @Test fun `initial outreach snapshot round-trips and rejects mismatched contactId or non-null anchor`() {
+        val requestId = UUID.randomUUID().toString()
+        val input = com.weibo.talentintroduction.mail.controller.ConversationInitialRichMailRequest(
+            requestId = requestId,
+            senderAccountCode = "sender-1",
+            subject = unicodeSubject,
+            htmlBody = unicodeHtml,
+            textBody = unicodeText,
+            operatorName = "admin"
+        )
+        val testContact = contact()
+        val testAccount = account()
+        val initialPrepared = PreparedManualReply(
+            source = ManualRichSendSource(
+                contact = testContact,
+                contactId = 1L,
+                inboundProcessingId = null,
+                inboundRecord = null,
+                account = testAccount,
+                accountCode = "sender-1",
+                persistInReplyTo = null,
+                smtpInReplyTo = null,
+                smtpReferences = null,
+                anchorMailRecordId = null,
+                requestId = requestId,
+                identityAnchor = null,
+                initialOutreach = true
+            ),
+            payload = ManualReplySendAttemptService.SendPayload(
+                orcidId = testContact.orcidId,
+                contactId = 1L,
+                inboundProcessingId = null,
+                accountCode = "sender-1",
+                normalizedRecipient = testContact.expertEmail,
+                subject = unicodeSubject,
+                finalText = unicodeText,
+                finalHtml = unicodeHtml,
+                inReplyTo = null,
+                canonicalQaRuleIds = emptyList(),
+                primaryRuleId = null,
+                sourceAnchor = "INITIAL_CONTACT:1",
+                idempotencyRequestId = requestId
+            ),
+            renderedSubject = unicodeSubject,
+            finalTextBody = unicodeText,
+            finalHtmlBody = unicodeHtml,
+            calendarSnapshot = null,
+            attachmentFileSet = OutboundAttachmentFileSet(emptyList(), emptyList()),
+            evidence = ManualReplyEvidenceContext(runInboundSemanticChecks = false),
+            operatorName = "admin",
+            authenticatedUsername = "admin",
+            requiresStrong = false,
+            safetyWarningConfirmed = true,
+            strongConfirmationText = null,
+            bodyPreviewText = unicodeText,
+            auditNote = "initial",
+            rawSubject = unicodeSubject,
+            rawHtmlBody = unicodeHtml,
+            rawTextBody = unicodeText,
+            draftSendRef = null,
+            reviewSendRef = null,
+            originalInitialInput = input
+        )
+        val snapshot = DelayedManualReplySnapshotFactory.fromPrepared(initialPrepared)
+        val encoded = DelayedManualReplySnapshotCodec.encode(snapshot)
+        val decoded = DelayedManualReplySnapshotCodec.decode(encoded)
+        assertEquals(snapshot, decoded)
+        assertEquals("INITIAL_CONTACT:1", decoded.payload.sourceAnchor)
+        assertNull(decoded.source.anchorMailRecordId)
+        assertEquals(input, (decoded.restore as DelayedLegacyRestore).originalInitialInput)
+
+        // Fail-closed: wrong contactId in INITIAL_CONTACT:<id>
+        assertThrows(DelayedManualReplySnapshotException::class.java) {
+            DelayedManualReplySnapshotCodec.encode(
+                snapshot.copy(payload = snapshot.payload.copy(sourceAnchor = "INITIAL_CONTACT:999"))
+            )
+        }
+        // Fail-closed: non-null anchorMailRecordId on initial outreach
+        assertThrows(DelayedManualReplySnapshotException::class.java) {
+            DelayedManualReplySnapshotCodec.encode(
+                snapshot.copy(source = snapshot.source.copy(anchorMailRecordId = 77L))
+            )
+        }
+    }
+
     // ------------------------------------------------------------------
     // builders
     // ------------------------------------------------------------------

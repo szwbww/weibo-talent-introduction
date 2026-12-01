@@ -21666,7 +21666,9 @@ function isMailReadOnlyRequestAllowed(path, options) {
         ["POST", /^\/api\/mail\/reply-identity\/inspect$/],
         ["GET", /^\/api\/mail\/mailbox\/conversations\/pending-badge$/],
         ["GET", /^\/api\/operator-action-logs$/],
+        ["GET", /^\/api\/mail\/mailbox\/conversations\/initial-options$/],
         ["POST", /^\/api\/mail\/mailbox\/conversations\/[1-9][0-9]*\/manual-rich-reply$/],
+        ["POST", /^\/api\/mail\/mailbox\/conversations\/[1-9][0-9]*\/initial-rich-mail$/],
         ["PUT", /^\/api\/mail\/mailbox\/conversations\/[1-9][0-9]*\/(follow|progress-status|replied-dismissal|suspension)$/],
         ["DELETE", /^\/api\/mail\/mailbox\/conversations\/[1-9][0-9]*\/(follow|suspension)$/],
         ["GET", /^\/api\/mail\/mailbox\/conversations\/[1-9][0-9]*\/suspension$/],
@@ -22236,6 +22238,13 @@ async function mcHostSendConversationRichReply(contactId, requestBody, onResult)
     const id = Number(contactId);
     if (!Number.isFinite(id) || id <= 0) return false;
     return submitManualRichReply(`/api/mail/mailbox/conversations/${id}/manual-rich-reply`, requestBody, onResult);
+}
+
+// 会话首次发信（0 来信 0 发信联系人）：复用统一富文本发送与两级安全确认。
+async function mcHostSendConversationInitialRichMail(contactId, requestBody, onResult) {
+    const id = Number(contactId);
+    if (!Number.isFinite(id) || id <= 0) return false;
+    return submitManualRichReply(`/api/mail/mailbox/conversations/${id}/initial-rich-mail`, requestBody, onResult);
 }
 
 // 按 URL 提交人工富文本回复并处理两级安全确认（I-9/I-10：失败提示不泄露 SMTP 诊断，

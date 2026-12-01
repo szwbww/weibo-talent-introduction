@@ -257,6 +257,11 @@ class MailSenderAccountService(
     fun listSendableAccounts(ignoreWarmup: Boolean = false): List<MailSenderAccount> =
         repository.findAllByEnabledTrue().filter { isSendable(it, ignoreWarmup) }
 
+    fun listManualSendableAccounts(): List<MailSenderAccount> =
+        repository.findAllByAccountCodeNot(SIMULATOR_ACCOUNT_CODE)
+            .filter { isManualSendable(it) }
+            .sortedBy { it.accountCode }
+
     fun remainingDailyCapacity(ignoreWarmup: Boolean = false): Int =
         listEnabledAccounts()
             .filter { it.accountCode != SIMULATOR_ACCOUNT_CODE && !it.autoSendPaused }

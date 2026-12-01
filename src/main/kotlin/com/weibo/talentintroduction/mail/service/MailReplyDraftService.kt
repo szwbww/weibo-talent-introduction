@@ -144,6 +144,21 @@ class MailReplyDraftService(
         return validated(row,content)
     }
 
+    internal fun validateInitialConversationSend(owner: String, ref: MailReplyDraftRef, contactId: Long,
+        senderAccountCode: String, requestId: String, subject: String, html: String, text: String?,
+        attachmentIds: List<String>): ValidatedDraftSendRef {
+        val row = activeSend(owner, ref)
+        val content = content(row)
+        val scopeMatches = row.target.accountScope.isEmpty() || row.target.accountScope == senderAccountCode
+        val draftAccountMatches = content.context.initialSenderAccountCode.isNullOrEmpty() ||
+            content.context.initialSenderAccountCode == senderAccountCode
+        if (row.target.contactId != contactId || row.target.kind != MailReplyDraftKind.OUTBOUND ||
+            !scopeMatches || !draftAccountMatches || !sameBody(content, subject, html, text) ||
+            content.context.requestId != requestId || content.context.followUpAnchorMailRecordId != null ||
+            content.context.meeting != null || !sameAttachments(content, attachmentIds)) mismatch(row)
+        return validated(row, content)
+    }
+
     /** Body-free terminal retries are admitted only by the durable binding, never by requestId alone. */
     internal fun completedBinding(owner: String, ref: MailReplyDraftRef, contactId: Long,
         processingId: Long?, scope: String?, attemptId: Long? = null): Long? {
@@ -151,6 +166,21 @@ class MailReplyDraftService(
         val row = authorizedOwned(owner,ref.id)
         val targetMatches = if (processingId != null) row.target == MailReplyDraftTarget(contactId,MailReplyDraftKind.INBOUND,processingId,scope.orEmpty())
             else conversationTarget(row,contactId,scope)
+        if (!targetMatches) mismatch(row)
+        return row.sendAttemptId?.takeIf {
+            row.state == MailReplyDraftState.SENT && row.sendVersion == ref.version &&
+                row.version == ref.version + 1 && row.sendAttemptStatus == MailSendAttemptStatus.SENT &&
+                (attemptId == null || it == attemptId)
+        }
+    }
+
+    internal fun completedInitialBinding(owner: String, ref: MailReplyDraftRef, contactId: Long,
+        senderAccountCode: String, attemptId: Long? = null): Long? {
+        identity(owner)
+        val row = authorizedOwned(owner, ref.id)
+        val targetMatches = row.target.contactId == contactId &&
+            row.target.kind == MailReplyDraftKind.OUTBOUND &&
+            (row.target.accountScope.isEmpty() || row.target.accountScope == senderAccountCode)
         if (!targetMatches) mismatch(row)
         return row.sendAttemptId?.takeIf {
             row.state == MailReplyDraftState.SENT && row.sendVersion == ref.version &&

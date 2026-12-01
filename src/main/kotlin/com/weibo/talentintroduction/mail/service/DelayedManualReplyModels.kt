@@ -1,5 +1,6 @@
 package com.weibo.talentintroduction.mail.service
 
+import com.fasterxml.jackson.annotation.JsonInclude
 import com.fasterxml.jackson.annotation.JsonSubTypes
 import com.fasterxml.jackson.annotation.JsonTypeInfo
 import com.fasterxml.jackson.databind.DeserializationFeature
@@ -12,6 +13,7 @@ import com.weibo.talentintroduction.campaign.domain.MeetingCalendarInput
 import com.weibo.talentintroduction.llm.service.TrustReplyDiagnostics
 import com.weibo.talentintroduction.llm.service.TrustReplyItemVersion
 import com.weibo.talentintroduction.llm.service.TrustReplySourceRef
+import com.weibo.talentintroduction.mail.controller.ConversationInitialRichMailRequest
 import com.weibo.talentintroduction.mail.controller.ConversationManualRichReplyRequest
 import java.util.UUID
 
@@ -203,7 +205,9 @@ data class DelayedLegacyRestore(
     val outboundAttachments: List<OutboundAttachmentSnapshot>,
     /** Restore-only request; historical v1 snapshots omit it. Never used as delivery evidence. */
     val originalInput: PendingManualRichReplyRequest? = null,
-    val originalConversationInput: ConversationManualRichReplyRequest? = null
+    val originalConversationInput: ConversationManualRichReplyRequest? = null,
+    @get:JsonInclude(JsonInclude.Include.NON_NULL)
+    val originalInitialInput: ConversationInitialRichMailRequest? = null
 ) : DelayedReplyRestore
 
 /** restore 判别联合；未知 kind 由 Jackson 解码失败，即 fail closed。 */
@@ -277,6 +281,7 @@ object DelayedManualReplySnapshotCodec {
 
     private val HEX64 = Regex("^[0-9a-f]{64}$")
     private val MAIL_RECORD_ANCHOR = Regex("^MAIL_RECORD:([0-9]{1,18})$")
+    private val INITIAL_CONTACT_ANCHOR = Regex("^INITIAL_CONTACT:([0-9]{1,18})$")
 
     private val mapper: ObjectMapper = ObjectMapper()
         .registerModule(
@@ -299,6 +304,7 @@ object DelayedManualReplySnapshotCodec {
     }
     private val originalInputReader = originalInputMapper.readerFor(PendingManualRichReplyRequest::class.java)
     private val originalConversationInputReader = originalInputMapper.readerFor(ConversationManualRichReplyRequest::class.java)
+    private val originalInitialInputReader = originalInputMapper.readerFor(ConversationInitialRichMailRequest::class.java)
 
     fun encode(snapshot: DelayedManualReplySnapshot): String {
         validate(snapshot)
@@ -321,6 +327,9 @@ object DelayedManualReplySnapshotCodec {
             }
             root.path("restore").get("originalConversationInput")?.takeUnless { it.isNull }?.let {
                 originalConversationInputReader.readValue<ConversationManualRichReplyRequest>(it.traverse())
+            }
+            root.path("restore").get("originalInitialInput")?.takeUnless { it.isNull }?.let {
+                originalInitialInputReader.readValue<ConversationInitialRichMailRequest>(it.traverse())
             }
             mapper.treeToValue(root, DelayedManualReplySnapshot::class.java)
         } catch (ex: Exception) {
@@ -378,8 +387,19 @@ object DelayedManualReplySnapshotCodec {
                 fail("payload.idempotencyRequestId must be null for inbound replies")
             }
         } else {
-            val match = MAIL_RECORD_ANCHOR.matchEntire(anchor!!) ?: fail("payload.sourceAnchor is malformed")
-            if (match.groupValues[1].toLong() <= 0) fail("payload.sourceAnchor record id must be positive")
+            val mailRecordMatch = MAIL_RECORD_ANCHOR.matchEntire(anchor!!)
+            val initialContactMatch = INITIAL_CONTACT_ANCHOR.matchEntire(anchor)
+            when {
+                mailRecordMatch != null -> {
+                    if (mailRecordMatch.groupValues[1].toLong() <= 0) fail("payload.sourceAnchor record id must be positive")
+                }
+                initialContactMatch != null -> {
+                    if (initialContactMatch.groupValues[1].toLong() != payload.contactId) {
+                        fail("payload.sourceAnchor initial contact id must match payload.contactId")
+                    }
+                }
+                else -> fail("payload.sourceAnchor is malformed")
+            }
             requireUuid(payload.idempotencyRequestId, "payload.idempotencyRequestId")
         }
 
@@ -434,12 +454,20 @@ object DelayedManualReplySnapshotCodec {
         if (source.inboundProcessingId != payload.inboundProcessingId) {
             fail("source.inboundProcessingId must match payload.inboundProcessingId")
         }
-        source.anchorMailRecordId?.let { id ->
-            val expected = payload.sourceAnchor?.let { MAIL_RECORD_ANCHOR.matchEntire(it)?.groupValues?.get(1)?.toLong() }
-            if (expected != id) fail("source.anchorMailRecordId must match payload.sourceAnchor")
-        }
-        if (payload.sourceAnchor != null && source.anchorMailRecordId == null) {
-            fail("source.anchorMailRecordId is required for conversation replies")
+        val isInitialAnchor = payload.sourceAnchor?.let { INITIAL_CONTACT_ANCHOR.matches(it) } == true
+        if (isInitialAnchor) {
+            if (source.anchorMailRecordId != null) fail("source.anchorMailRecordId must be null for initial outreach")
+            if (source.smtpInReplyTo != null || source.smtpReferences != null) {
+                fail("SMTP thread headers must be null for initial outreach")
+            }
+        } else {
+            source.anchorMailRecordId?.let { id ->
+                val expected = payload.sourceAnchor?.let { MAIL_RECORD_ANCHOR.matchEntire(it)?.groupValues?.get(1)?.toLong() }
+                if (expected != id) fail("source.anchorMailRecordId must match payload.sourceAnchor")
+            }
+            if (payload.sourceAnchor != null && source.anchorMailRecordId == null) {
+                fail("source.anchorMailRecordId is required for conversation replies")
+            }
         }
         source.smtpInReplyTo?.let { requireText(it, "source.smtpInReplyTo", 998) }
         source.smtpReferences?.let {
@@ -488,9 +516,33 @@ object DelayedManualReplySnapshotCodec {
                 }
                 if (payload.inboundProcessingId != null) {
                     requirePositive(payload.inboundProcessingId, "restore.inboundProcessingId")
-                    if (restore.originalConversationInput != null) fail("Inbound restore cannot carry conversation input")
+                    if (restore.originalConversationInput != null || restore.originalInitialInput != null) {
+                        fail("Inbound restore cannot carry conversation input")
+                    }
+                } else if (payload.sourceAnchor?.let { INITIAL_CONTACT_ANCHOR.matches(it) } == true) {
+                    if (restore.originalInput != null || restore.originalConversationInput != null) {
+                        fail("Initial outreach restore cannot carry reply input")
+                    }
+                    val input = restore.originalInitialInput ?: fail("Original initial request is required")
+                    if (input.draftRef != null) fail("Legacy initial outreach cannot carry a draft reference")
+                    requireUuid(input.requestId.trim(), "restore.originalInitialInput.requestId")
+                    if (UUID.fromString(input.requestId.trim()).toString() != payload.idempotencyRequestId)
+                        fail("Initial outreach request identity does not match frozen payload")
+                    if (input.senderAccountCode.trim() != payload.accountCode)
+                        fail("Initial outreach account does not match frozen account")
+                    requireText(input.subject.trim(), "restore.originalInitialInput.subject", MAX_SUBJECT_LENGTH)
+                    requireNonEmpty(input.htmlBody, "restore.originalInitialInput.htmlBody")
+                    if (input.subject.trim() != restore.subject || input.htmlBody != restore.html ||
+                        input.textBody.orEmpty() != restore.text) fail("Initial outreach raw content does not match restore")
+                    if (input.attachmentIds != payload.outboundAttachments.map { it.id } ||
+                        restore.outboundAttachments != payload.outboundAttachments)
+                        fail("Initial outreach attachment order does not match frozen payload")
+                    if (restore.qaRuleIds.isNotEmpty() || restore.ragFactCodes.isNotEmpty() ||
+                        restore.assembly != null || restore.templateTextBody != null ||
+                        restore.calendarAttachment != null || restore.meetingEvent != null)
+                        fail("Initial outreach restore cannot carry inbound evidence")
                 } else {
-                    if (restore.originalInput != null) fail("Conversation restore cannot carry inbound input")
+                    if (restore.originalInput != null || restore.originalInitialInput != null) fail("Conversation restore cannot carry inbound input")
                     val input = restore.originalConversationInput ?: fail("Original conversation request is required")
                     if (input.draftRef != null) fail("Legacy conversation cannot carry a draft reference")
                     requireUuid(input.requestId.trim(), "restore.originalConversationInput.requestId")
@@ -790,8 +842,10 @@ internal object DelayedManualReplySnapshotFactory {
             )
         }
         val inboundId = prepared.payload.inboundProcessingId
+        val isInitial = prepared.source.initialOutreach
         if (inboundId != null && prepared.originalInput == null ||
-            inboundId == null && prepared.originalConversationInput == null)
+            inboundId == null && isInitial && prepared.originalInitialInput == null ||
+            inboundId == null && !isInitial && prepared.originalConversationInput == null)
             throw DelayedManualReplySnapshotException("Original legacy request is required")
         return DelayedLegacyRestore(
             inboundProcessingId = inboundId,
@@ -806,7 +860,8 @@ internal object DelayedManualReplySnapshotFactory {
             meetingEvent = meetingEventOf(prepared.payload.meetingEvent),
             outboundAttachments = prepared.payload.outboundAttachments,
             originalInput = prepared.originalInput,
-            originalConversationInput = prepared.originalConversationInput
+            originalConversationInput = prepared.originalConversationInput,
+            originalInitialInput = prepared.originalInitialInput
         )
     }
 
