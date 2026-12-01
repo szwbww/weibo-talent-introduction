@@ -74,8 +74,8 @@
         { key: CHIP_UNMATCHED, label: "待确认" }
     ];
 
-    // Tab 专家数计数 span（待处理/待追进/已挂起）；不可用时隐藏，绝不伪造 0。
-    const CHIP_COUNT_KEYS = [CHIP_PENDING, CHIP_STALE, CHIP_SUSPENDED];
+    // Tab 专家数计数 span（待处理/已挂起）；不可用时隐藏，绝不伪造 0。
+    const CHIP_COUNT_KEYS = [CHIP_PENDING, CHIP_SUSPENDED];
 
     // 02（I-1）：progressStatus 三态唯一真值（NONE=未标记）。旧响应完全缺字段才可从
     // followed 派生；字段存在但非法一律显示「状态不可用」，不冒充 NONE。
@@ -885,8 +885,8 @@
             },
             initialized: false,
             legacyFilterState: null,
-            // 02（T1）：Tab 专家数计数（pending/stale/suspended 各一个独立请求序号）。
-            chipCounts: { pending: null, stale: null, suspended: null, seq: 0 },
+            // 02（T1）：Tab 专家数计数（pending/suspended 各一个独立请求序号）。
+            chipCounts: { pending: null, suspended: null, seq: 0 },
             moreChipsOpen: false,
             // 02（T2/I-2）：当前选中专家的挂起真值（只来自 01 GET/PUT/DELETE 回包）。
             suspension: {

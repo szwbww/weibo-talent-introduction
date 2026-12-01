@@ -7473,7 +7473,7 @@ describe("单行四核心 Tab + 更多下拉 + 待追进 Tab", () => {
         ctx.api.unmount();
     });
 
-    it("待追进请求 staleFollowUpOnly=true、展示角标并在卡片标注未回天数", async () => {
+    it("待追进请求 staleFollowUpOnly=true、不显示角标并在卡片标注未回天数", async () => {
         const staleDate = new Date(Date.now() - 18 * 86400000).toISOString().slice(0, 19);
         const staleExpert = expertA({
             contactId: 9,
@@ -7487,16 +7487,13 @@ describe("单行四核心 Tab + 更多下拉 + 待追进 Tab", () => {
             conversations: { items: [expertA()], total: 1 },
             route(url, method, body, entry, next) {
                 if (url.includes("/api/mail/mailbox/conversations?") && url.includes("staleFollowUpOnly=true")) {
-                    if (url.includes("projection=COUNT")) return { items: [], total: 5, page: 0, size: 1 };
                     return { items: [staleExpert], total: 5, page: 0, size: 20 };
                 }
                 return next(url, method, body);
             }
         });
 
-        const staleCountEl = ctx.host.querySelector('.mailbox-suspend-count[data-chip-count="stale"]');
-        assert.ok(staleCountEl && !staleCountEl.hidden, "待追进角标可见");
-        assert.strictEqual(staleCountEl.textContent, "5", "待追进角标显示服务端计数");
+        assert.strictEqual(ctx.host.querySelector('.mailbox-suspend-count[data-chip-count="stale"]'), null, "待追进不显示角标");
 
         click(chipButton(ctx, "stale"));
         await flush();
