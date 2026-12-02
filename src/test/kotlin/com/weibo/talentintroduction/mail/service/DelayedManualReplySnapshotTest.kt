@@ -235,6 +235,33 @@ class DelayedManualReplySnapshotTest {
     }
 
     @Test
+    fun `cc recipients roundtrip in snapshot and reject invalid or unnormalized entries`() {
+        val cc = listOf("hr@beliefbiomed.com", "ceo@beliefbiomed.com")
+        val withCc = DelayedManualReplySnapshotFactory.fromPrepared(
+            prepared(payload = sendPayload().copy(cc = cc))
+        )
+        val encoded = DelayedManualReplySnapshotCodec.encode(withCc)
+        val decoded = DelayedManualReplySnapshotCodec.decode(encoded)
+        assertEquals(cc, decoded.payload.cc)
+
+        val base = DelayedManualReplySnapshotFactory.fromPrepared(prepared())
+        assertTrue(base.confirmation.verifiedContentSha256 != withCc.confirmation.verifiedContentSha256)
+
+        listOf(
+            listOf("bad-email"),
+            listOf("HR@BeliefBioMed.com"),
+            listOf("hr@beliefbiomed.com", "hr@beliefbiomed.com"),
+            listOf(base.payload.normalizedRecipient)
+        ).forEach { invalidCc ->
+            assertThrows(DelayedManualReplySnapshotException::class.java) {
+                DelayedManualReplySnapshotCodec.encode(
+                    withCc.copy(payload = withCc.payload.copy(cc = invalidCc))
+                )
+            }
+        }
+    }
+
+    @Test
     fun `legacy conversation without original input fails closed`() {
         val conversation = prepared(
             source = ManualRichSendSource(

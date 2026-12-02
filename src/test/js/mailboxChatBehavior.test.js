@@ -2477,6 +2477,114 @@ describe("mailbox chat 既有业务（I-7）：workbench/manual/drafts/adopt/sen
         assert.strictEqual(ctx.host.querySelector('[data-action="mc-send-manual"]').textContent, "发送首次邮件");
     });
 
+    it("新建首次发信弹窗支持直接输入外部邮箱创建外部联系人并显示外部邮箱标记与抄送发送", async () => {
+        const externalRequests = [];
+        const ctx = await bootChat({
+            conversations: { items: [expertA()], total: 1 },
+            messages: [],
+            route(url, method, body, entry, next) {
+                if (url === "/api/mail/mailbox/conversations/external-contacts" && method === "POST") {
+                    externalRequests.push(JSON.parse(body));
+                    return {
+                        contactId: 88001,
+                        name: "信念医药 GR",
+                        email: "gr_bbm@beliefbiomed.com",
+                        orcid: "EXT-abc123",
+                        currentIndexLevel: "EXTERNAL",
+                        boundSenderAccountCode: null,
+                        sentCount: 0,
+                        receivedCount: 0,
+                        created: true
+                    };
+                }
+                if (url.startsWith("/api/mail/mailbox/conversations/88001/messages")) {
+                    return {
+                        contactId: 88001,
+                        items: [{
+                            source: "MAIL_RECORD",
+                            id: 9901,
+                            direction: "OUTBOUND",
+                            accountCode: "WuWei_QF",
+                            subject: "专家推荐",
+                            body: "您好",
+                            sendStatus: "SENT",
+                            ccRecipients: ["hr@beliefbiomed.com", "ceo@beliefbiomed.com"],
+                            eventAt: "2026-12-02T10:00:00"
+                        }],
+                        hasMore: false,
+                        boundSenderAccountCode: null,
+                        hasSentOutbound: false,
+                        hasInbound: false,
+                        currentIndexLevel: "EXTERNAL"
+                    };
+                }
+                if (url === "/api/expert-contacts/88001") {
+                    return {
+                        contact: {
+                            id: 88001,
+                            orcidId: "EXT-abc123",
+                            expertName: "信念医药 GR",
+                            expertEmail: "gr_bbm@beliefbiomed.com",
+                            currentIndexLevel: "EXTERNAL"
+                        }
+                    };
+                }
+                return next(url, method, body);
+            }
+        });
+        click(ctx.host.querySelector('[data-action="mc-open-initial-picker"]'));
+        await flush();
+        const portal = ctx.doc.querySelector(".mail-chat.mc-overlay-root");
+        const emailInput = portal.querySelector('[data-role="external-email-input"]');
+        const nameInput = portal.querySelector('[data-role="external-name-input"]');
+        const createBtn = portal.querySelector('[data-action="mc-create-external-contact"]');
+        assert.ok(emailInput && nameInput && createBtn, "弹窗顶部存在外部邮箱直发表单");
+
+        emailInput.value = "GR_BBM@beliefbiomed.com";
+        nameInput.value = "信念医药 GR";
+        click(createBtn);
+        await flush();
+
+        assert.strictEqual(externalRequests.length, 1);
+        assert.deepStrictEqual(externalRequests[0], { email: "gr_bbm@beliefbiomed.com", name: "信念医药 GR" });
+        assert.strictEqual(portal.querySelector('[data-role="initial-picker-overlay"]'), null, "创建后关闭弹窗");
+        assert.match(ctx.host.querySelector(".mc-header h2").textContent, /外部邮箱/, "头部显示外部邮箱标识");
+
+        const ccDisplay = ctx.host.querySelector(".mc-cc-display");
+        assert.ok(ccDisplay, "时间线气泡显示抄送列表");
+        assert.strictEqual(ccDisplay.textContent, "抄送：hr@beliefbiomed.com, ceo@beliefbiomed.com");
+
+        const select = ctx.host.querySelector('[data-role="initial-sender-account"]');
+        assert.ok(select, "外部联系人进入首次发信模式");
+        select.value = "WuWei_QF";
+        select.dispatchEvent({ type: "change", target: select });
+
+        const subjectInput = ctx.host.querySelector('input[aria-label="回复主题"]');
+        const ccInput = ctx.host.querySelector('[data-role="cc-input"]');
+        const editor = ctx.host.querySelector('[aria-label="人工回复正文"]');
+        subjectInput.value = "高层次专家推荐";
+        inputEvent(subjectInput);
+        editor.innerText = "推荐材料见正文";
+        editor.innerHTML = "<p>推荐材料见正文</p>";
+        inputEvent(editor);
+
+        // 非法抄送邮箱应阻断发送
+        ccInput.value = "not-an-email";
+        inputEvent(ccInput);
+        click(ctx.host.querySelector('[data-action="mc-send-manual"]'));
+        await flush();
+        assert.strictEqual(ctx.calls.sendInitial.length, 0, "非法抄送邮箱阻断发送");
+
+        // 合法多个抄送邮箱（含中文逗号、重复项）应归一化并在发送时携带 body.cc
+        ccInput.value = "HR@beliefbiomed.com，ceo@beliefbiomed.com, hr@beliefbiomed.com";
+        inputEvent(ccInput);
+        click(ctx.host.querySelector('[data-action="mc-send-manual"]'));
+        await flush();
+        assert.strictEqual(ctx.calls.sendInitial.length, 1, "携带合法抄送邮箱发送成功");
+        assert.deepStrictEqual(Array.from(ctx.calls.sendInitial[0].body.cc), ["hr@beliefbiomed.com", "ceo@beliefbiomed.com"]);
+        ctx.api.unmount();
+    });
+
     it("outbound 草稿 requestId：失败/取消复用、编辑后换新、跨专家切换恢复", async () => {
         // I-4/I-12：发送失败保留 requestId → 重试同一 requestId；用户再次编辑正文清空
         // requestId → 下一次发送生成新值；切换专家/重挂载按 OUTBOUND key 恢复草稿。

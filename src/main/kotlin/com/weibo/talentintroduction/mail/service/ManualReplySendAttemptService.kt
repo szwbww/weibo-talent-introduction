@@ -55,6 +55,8 @@ class ManualReplySendAttemptService(
         private const val MAX_ERROR_SUMMARY_LENGTH = 500
         /** 通用附件指纹段域标记（fast-p 05，I-2）：独立版本段，不复用 calendar 段。 */
         private const val OUTBOUND_ATTACHMENTS_SEGMENT = "outbound-attachments-v1"
+        /** 抄送地址指纹段域标记：仅在 cc 非空时追加，空 cc 不影响历史指纹。 */
+        private const val CC_RECIPIENTS_SEGMENT = "cc-recipients-v1"
         // 无来信会话自由回信的 attempt 短键：requestId 派生、内容无关（I-4）。
         // mail_type 列宽 VARCHAR(50)：前缀 20 字符 + sha256 前 30 位 = 恰好 50。
         const val CONVERSATION_REQUEST_PREFIX = "MANUAL_RICH_REQUEST:"
@@ -104,7 +106,9 @@ class ManualReplySendAttemptService(
          * 不变；非空时追加 outbound-attachments-v1 段，并在两个 finalize 的四分支
          * 显式写入本次快照（空即显式 null）。
          */
-        val outboundAttachments: List<OutboundAttachmentSnapshot> = emptyList()
+        val outboundAttachments: List<OutboundAttachmentSnapshot> = emptyList(),
+        /** 可选规范化抄送地址列表；空列表不进入指纹、落库为 NULL。 */
+        val cc: List<String> = emptyList()
     ) {
         // Server-only raw snapshot, deliberately absent from the fingerprint byte stream.
         internal var draftSendRef: ValidatedDraftSendRef? = null
@@ -359,6 +363,11 @@ class ManualReplySendAttemptService(
             appendLengthPrefix(data, "review-draft-v1")
             appendLengthPrefix(data, it.draft.id.toString())
             appendLengthPrefix(data, it.draft.version.toString())
+        }
+        if (payload.cc.isNotEmpty()) {
+            appendLengthPrefix(data, CC_RECIPIENTS_SEGMENT)
+            appendLengthPrefix(data, payload.cc.size.toString())
+            payload.cc.forEach { appendLengthPrefix(data, it) }
         }
         val fullHex = sha256Hex(data.toByteArray())
         val shortKey = if (inboundId != null) {
@@ -688,6 +697,7 @@ class ManualReplySendAttemptService(
         val outboundSnapshotJson = payload.outboundAttachments
             .takeIf { it.isNotEmpty() }
             ?.let { OutboundAttachmentSnapshotCodec.serialize(it) }
+        val ccRecipientsJson = CcRecipientsCodec.serialize(payload.cc)
         val existingRecord = mailRecordRepository.findByMailSendAttemptId(attemptId)
 
         val mailRecord = if (existingRecord != null) {
@@ -702,7 +712,8 @@ class ManualReplySendAttemptService(
                 sentAt = now,
                 errorSummary = null,
                 calendarAttachmentJson = snapshotJson,
-                outboundAttachmentsJson = outboundSnapshotJson
+                outboundAttachmentsJson = outboundSnapshotJson,
+                ccRecipients = ccRecipientsJson
             )
         } else {
             MailRecord(
@@ -723,7 +734,8 @@ class ManualReplySendAttemptService(
                 mailSendAttemptId = attemptId,
                 createdAt = existingRecord?.createdAt ?: now,
                 calendarAttachmentJson = snapshotJson,
-                outboundAttachmentsJson = outboundSnapshotJson
+                outboundAttachmentsJson = outboundSnapshotJson,
+                ccRecipients = ccRecipientsJson
             )
         }
         val savedRecord = mailRecordRepository.save(mailRecord)
@@ -847,6 +859,7 @@ class ManualReplySendAttemptService(
         val outboundSnapshotJson = payload.outboundAttachments
             .takeIf { it.isNotEmpty() }
             ?.let { OutboundAttachmentSnapshotCodec.serialize(it) }
+        val ccRecipientsJson = CcRecipientsCodec.serialize(payload.cc)
         val existingRecord = mailRecordRepository.findByMailSendAttemptId(attemptId)
 
         val mailRecord = if (existingRecord != null) {
@@ -861,7 +874,8 @@ class ManualReplySendAttemptService(
                 sentAt = null,
                 errorSummary = boundedError,
                 calendarAttachmentJson = snapshotJson,
-                outboundAttachmentsJson = outboundSnapshotJson
+                outboundAttachmentsJson = outboundSnapshotJson,
+                ccRecipients = ccRecipientsJson
             )
         } else {
             MailRecord(
@@ -883,7 +897,8 @@ class ManualReplySendAttemptService(
                 mailSendAttemptId = attemptId,
                 createdAt = now,
                 calendarAttachmentJson = snapshotJson,
-                outboundAttachmentsJson = outboundSnapshotJson
+                outboundAttachmentsJson = outboundSnapshotJson,
+                ccRecipients = ccRecipientsJson
             )
         }
         val savedRecord = mailRecordRepository.save(mailRecord)
@@ -1163,7 +1178,7 @@ class ManualReplySendAttemptService(
         if (payload.draftSendRef != null || payload.contactId != row.contactId || payload.accountCode != row.accountCode ||
             payload.subject != row.subject || payload.finalHtml != row.html || payload.finalText != row.text ||
             payload.canonicalQaRuleIds.isNotEmpty() || payload.primaryRuleId != null || payload.calendarAttachment != null ||
-            payload.meetingEvent != null || payload.outboundAttachments.isNotEmpty() ||
+            payload.meetingEvent != null || payload.outboundAttachments.isNotEmpty() || payload.cc.isNotEmpty() ||
             (row.targetKind == "INBOUND" && (payload.inboundProcessingId != row.targetId || payload.sourceAnchor != null)) ||
             (row.targetKind == "OUTBOUND" && (payload.inboundProcessingId != null ||
                 payload.sourceAnchor != "$SOURCE_ANCHOR_PREFIX${row.targetId}" || payload.idempotencyRequestId != row.sendRequestId)))

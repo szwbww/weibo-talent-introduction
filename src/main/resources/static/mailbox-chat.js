@@ -140,6 +140,53 @@
         return `/api/mail/mailbox/drafts/target?${params.toString()}`;
     }
 
+    const MAX_CC_RECIPIENTS = 10;
+    const MAX_EMAIL_LENGTH = 254;
+    const SIMPLE_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+    function isValidEmailAddress(email) {
+        const value = String(email || "").trim().toLowerCase();
+        return value.length > 0 && value.length <= MAX_EMAIL_LENGTH && SIMPLE_EMAIL_RE.test(value);
+    }
+
+    function parseCcList(raw) {
+        const tokens = Array.isArray(raw)
+            ? raw.map((item) => String(item || "").trim().toLowerCase()).filter(Boolean)
+            : String(raw || "").split(/[\s,;，；]+/).map((item) => item.trim().toLowerCase()).filter(Boolean);
+        const seen = new Set();
+        const result = [];
+        tokens.forEach((email) => {
+            if (!seen.has(email)) {
+                seen.add(email);
+                result.push(email);
+            }
+        });
+        return result;
+    }
+
+    function validateCcList(list) {
+        const items = Array.isArray(list) ? list : parseCcList(list);
+        if (items.length > MAX_CC_RECIPIENTS) {
+            return `抄送邮箱最多支持 ${MAX_CC_RECIPIENTS} 个`;
+        }
+        for (let i = 0; i < items.length; i += 1) {
+            if (!isValidEmailAddress(items[i])) {
+                return `抄送邮箱格式不正确：${items[i]}`;
+            }
+        }
+        return "";
+    }
+
+    function sameCcList(a, b) {
+        const left = parseCcList(a);
+        const right = parseCcList(b);
+        if (left.length !== right.length) return false;
+        for (let i = 0; i < left.length; i += 1) {
+            if (left[i] !== right[i]) return false;
+        }
+        return true;
+    }
+
     function draftContent(draft) {
         const d = draft || {};
         const attachments = d.outboundAttachmentDraft || { revision: 0, items: [] };
@@ -160,6 +207,7 @@
         return { subject: d.subject || "", html: d.html || "", text: d.text || "", context: {
             schemaVersion: 1, recipientEmail: d.recipientEmail || null,
             initialSenderAccountCode: d.initialSenderAccountCode || null,
+            cc: parseCcList(d.cc),
             qa: d.qa ? { ragFactCodes: (d.qa.ragFactCodes || []).slice(),
                 ragCorpusFingerprint: d.qa.ragCorpusFingerprint || "", baselineText: d.qa.baselineText || "" } : null,
             requestId: d.requestId || null, meeting: savedMeeting, meetingAccountCode: d.meetingAccountCode || "",
@@ -4137,6 +4185,7 @@
             instance.conversation.hasMore = false;
             instance.conversation.contact = null;
             instance.conversation.boundSenderAccountCode = item && item.boundSenderAccountCode ? String(item.boundSenderAccountCode) : "";
+            instance.conversation.currentIndexLevel = item && item.currentIndexLevel ? String(item.currentIndexLevel) : "";
             instance.conversation.hasSentOutbound = null;
             instance.conversation.hasInbound = null;
             instance.manual = {
@@ -4188,6 +4237,9 @@
                 instance.conversation.accountScope = accountFilter;
                 if (msgData && Object.prototype.hasOwnProperty.call(msgData, "boundSenderAccountCode")) {
                     instance.conversation.boundSenderAccountCode = msgData.boundSenderAccountCode ? String(msgData.boundSenderAccountCode) : "";
+                }
+                if (msgData && Object.prototype.hasOwnProperty.call(msgData, "currentIndexLevel")) {
+                    instance.conversation.currentIndexLevel = msgData.currentIndexLevel ? String(msgData.currentIndexLevel) : "";
                 }
                 if (msgData && typeof msgData.hasSentOutbound === "boolean") {
                     instance.conversation.hasSentOutbound = msgData.hasSentOutbound;
@@ -4311,9 +4363,15 @@
             if (!head) return;
             const identity = head.querySelector(".mc-identity");
             if (identity) {
+                const isExternal = !delegated && (
+                    instance.conversation.currentIndexLevel === "EXTERNAL"
+                    || (instance.conversation.contact && instance.conversation.contact.currentIndexLevel === "EXTERNAL")
+                    || (summary.orcid && String(summary.orcid).startsWith("EXT-"))
+                );
+                const externalBadge = isExternal ? ' <span class="mc-badge">外部邮箱</span>' : "";
                 identity.innerHTML = delegated
                     ? `<h2>${escapeText(summary.name || "未填写姓名")} <span class="mc-badge mc-access-full">可写</span></h2><p>${headerEmailInfo(summary)}</p><span class="mailbox-reply-detail" data-role="last-reply-time">${lastReplyDetailInner({ kind: "unavailable", text: LAST_REPLY_UNAVAILABLE_TEXT })}</span><span class="calendar-summary" data-role="meeting-summary"></span>`
-                    : `<h2>${escapeText(summary.name || summary.email || "-")}</h2><p>${headerEmailInfo(summary)}</p><span class="mailbox-reply-detail" data-role="last-reply-time">${lastReplyDetailInner({ kind: "unavailable", text: LAST_REPLY_UNAVAILABLE_TEXT })}</span><span class="calendar-summary" data-role="meeting-summary"></span>`;
+                    : `<h2>${escapeText(summary.name || summary.email || "-")}${externalBadge}</h2><p>${headerEmailInfo(summary)}</p><span class="mailbox-reply-detail" data-role="last-reply-time">${lastReplyDetailInner({ kind: "unavailable", text: LAST_REPLY_UNAVAILABLE_TEXT })}</span><span class="calendar-summary" data-role="meeting-summary"></span>`;
             }
             // I-4：优先取当前页同一行，回退身份匹配的 selectedSummary；都不可用保留默认文案。
             const selectedRow = contactId ? findSummaryByContactId(contactId) : null;
@@ -5689,10 +5747,15 @@
                 ? `<footer${message.delayedReply ? ' class="mc-delay-footer"' : ""}>${footerButtons.join("")}</footer>`
                 : "";
             const completionHtml = instance.completion.anchorKey === key ? completionLineHtml() : "";
+            const ccList = Array.isArray(message.ccRecipients) ? message.ccRecipients.filter(Boolean) : [];
+            const ccHtml = ccList.length > 0
+                ? `<div class="mc-cc-display">抄送：${escapeText(ccList.join(", "))}</div>`
+                : "";
             return `
                 <article class="mc-message" data-direction="${direction}" data-source="${escapeText(message.source)}" data-id="${escapeText(message.id)}" data-message-key="${escapeText(key)}">
                     <header><span>${who}</span>${statusBadge ? `<span>${statusBadge}</span>` : ""}</header>
                     <h3>${escapeText(subject)}</h3>
+                    ${ccHtml}
                     ${bodyHtml}
                     ${sentMeetingHtml}
                     ${sentOutboundFilesHtml}
@@ -6904,6 +6967,7 @@
             const isInitial = initial === true;
             const isOutbound = outbound === true;
             const subjectValue = draft ? draft.subject : defaultSubject;
+            const ccValue = draft && Array.isArray(draft.cc) && draft.cc.length > 0 ? draft.cc.join(", ") : "";
             const editorText = draft ? draft.text : "";
             const boundCode = isInitial ? currentBoundAccountCode() : "";
             const selectedInitialAccount = isInitial
@@ -6973,6 +7037,12 @@
                     <p class="mc-error" data-role="review-error" role="alert" hidden></p>
                     ${initialAccountRow}
                     <details class="mc-subject"${isInitial ? " open" : ""}><summary>主题</summary><label>主题<input aria-label="回复主题" value="${escapeText(subjectValue)}"></label></details>
+                    <div class="mc-cc-row">
+                        <label class="mc-cc-label">
+                            <span>抄送 Cc</span>
+                            <input class="mc-cc-input" type="text" data-role="cc-input" aria-label="抄送邮箱" placeholder="可选，多个邮箱用逗号分隔" value="${escapeText(ccValue)}">
+                        </label>
+                    </div>
                     <div class="mc-editor-tools">
                         <button class="button" type="button" data-action="mc-rich-command" data-command="bold">B</button>
                         <button class="button" type="button" data-action="mc-rich-command" data-command="italic">I</button>
@@ -7305,11 +7375,21 @@
                         <header>
                             <div>
                                 <h3>新建首次发信</h3>
-                                <p>搜索任意联系人（0 消息联系人优先），进入收发件箱编辑并发送首封邮件</p>
+                                <p>输入外部邮箱直接写信，或搜索已有联系人进入收发件箱发送首封邮件</p>
                             </div>
                             <button class="mc-close" type="button" data-action="mc-close-initial-picker" aria-label="关闭">×</button>
                         </header>
                         <div class="mc-initial-picker-body">
+                            <div class="mc-external-form" data-role="external-contact-form">
+                                <p class="mc-external-title">直接向外部邮箱发信（不写入专家库，不进入自动外联与自动回复）</p>
+                                <div class="mc-external-fields">
+                                    <input class="mc-external-input" type="email" data-role="external-email-input" aria-label="外部收件邮箱" placeholder="输入收件邮箱，例如 hr@company.com">
+                                    <input class="mc-external-input" type="text" data-role="external-name-input" aria-label="外部联系人备注名" placeholder="备注名称（可选，例如 某企业 HR）">
+                                    <button class="button primary" type="button" data-action="mc-create-external-contact">开始写信</button>
+                                </div>
+                                <p class="mc-inline-error" data-role="external-contact-error" role="alert" hidden></p>
+                            </div>
+                            <div class="mc-external-divider">或搜索已有联系人</div>
                             <input class="mc-initial-picker-search" type="search" data-role="initial-picker-search" aria-label="搜索联系人姓名、邮箱、ORCID 或编号" placeholder="输入姓名、邮箱、ORCID 或编号搜索…">
                             <div class="mc-initial-picker-list" data-role="initial-picker-list"><div class="mc-empty">正在加载联系人…</div></div>
                         </div>
@@ -7415,6 +7495,7 @@
                 name: item.name || item.email || "",
                 email: item.email || "",
                 orcid: item.orcid || "",
+                currentIndexLevel: item.currentIndexLevel || "",
                 accountCodes: item.boundSenderAccountCode ? [item.boundSenderAccountCode] : [],
                 boundSenderAccountCode: item.boundSenderAccountCode || "",
                 sentCount: Number(item.sentCount) || 0,
@@ -7425,6 +7506,61 @@
                 latestMessage: null
             };
             selectExpert(summary, { force: true });
+        }
+
+        function createAndOpenExternalContact(button) {
+            if (delegated || !instance.initialPicker.open) return;
+            const root = portalRoot();
+            if (!root || !root.querySelector) return;
+            const emailInput = root.querySelector('[data-role="external-email-input"]');
+            const nameInput = root.querySelector('[data-role="external-name-input"]');
+            const errorEl = root.querySelector('[data-role="external-contact-error"]');
+            const showError = (message) => {
+                if (errorEl) {
+                    errorEl.textContent = message || "";
+                    errorEl.hidden = !message;
+                }
+            };
+            const rawEmail = emailInput && typeof emailInput.value === "string" ? emailInput.value.trim().toLowerCase() : "";
+            const rawName = nameInput && typeof nameInput.value === "string" ? nameInput.value.trim() : "";
+            if (!isValidEmailAddress(rawEmail)) {
+                showError("请输入有效的外部收件邮箱");
+                return;
+            }
+            showError("");
+            if (button) button.disabled = true;
+            return hostApi()("/api/mail/mailbox/conversations/external-contacts", {
+                method: "POST",
+                body: JSON.stringify({ email: rawEmail, name: rawName || null })
+            }).then((created) => {
+                if (instance.disposed) return;
+                if (!created || !created.contactId) {
+                    showError("创建外部联系人失败，请重试");
+                    return;
+                }
+                closeInitialPickerDialog();
+                const summary = {
+                    contactId: Number(created.contactId),
+                    name: created.name || created.email || rawEmail,
+                    email: created.email || rawEmail,
+                    orcid: created.orcid || "",
+                    currentIndexLevel: created.currentIndexLevel || "EXTERNAL",
+                    accountCodes: created.boundSenderAccountCode ? [created.boundSenderAccountCode] : [],
+                    boundSenderAccountCode: created.boundSenderAccountCode || "",
+                    sentCount: Number(created.sentCount) || 0,
+                    receivedCount: Number(created.receivedCount) || 0,
+                    failedCount: 0,
+                    pendingCount: 0,
+                    latestInbound: null,
+                    latestMessage: null
+                };
+                selectExpert(summary, { force: true });
+            }).catch((err) => {
+                if (instance.disposed) return;
+                showError((err && err.message) || "创建外部联系人失败，请重试");
+            }).finally(() => {
+                if (button) button.disabled = false;
+            });
         }
 
         function openManageOverlay() {
@@ -8333,6 +8469,9 @@
         function readManualValues(composeEl) {
             const inputs = manualInputs(composeEl);
             if (!inputs) return null;
+            const root = composeEl || manualComposeEl();
+            const ccInput = root && root.querySelector ? root.querySelector('[data-role="cc-input"]') : null;
+            const ccRaw = ccInput && typeof ccInput.value === "string" ? ccInput.value : null;
             return {
                 subject: inputs.subjectInput.value || "",
                 // 草稿持久化 canonical 正文（仅换行收敛，标签与文本逐字保留）。
@@ -8342,6 +8481,7 @@
                 text: normalizeManualTextLineBreaks(
                     typeof inputs.editor.innerText === "string" ? inputs.editor.innerText : String(inputs.editor.textContent || "")
                 ),
+                ccRaw,
                 qa: instance.manual.qa ? snapshotQa(instance.manual.qa) : null
             };
         }
@@ -8355,8 +8495,19 @@
             const patch = extra || {};
             const rec = draftRecord(key);
             if (!rec.loaded || rec.loading || rec.error === "load" || rec.readOnly || delayLocked(rec)) return;
+            const hasCcPatch = Object.prototype.hasOwnProperty.call(patch, "cc");
+            let cc = existing ? parseCcList(existing.cc) : [];
+            if (hasCcPatch) {
+                cc = parseCcList(patch.cc);
+            } else if (values.ccRaw != null) {
+                const candidateCc = parseCcList(values.ccRaw);
+                if (!validateCcList(candidateCc)) {
+                    cc = candidateCc;
+                }
+            }
             if (Object.keys(patch).every((name) => name === "force") && rec.baseline
                 && values.subject === rec.baseline.subject && values.html === rec.baseline.html && values.text === rec.baseline.text
+                && sameCcList(cc, rec.baseline.ccRaw != null ? rec.baseline.ccRaw : [])
                 && !existing && !patch.force) return;
             // 跟进锚点（I-4）：patch 显式给值才改（null = 清除，如采用可信草稿/应用会议），
             // 其余保存沿用既有草稿值。
@@ -8382,6 +8533,7 @@
                 || existing.subject !== values.subject
                 || existing.html !== values.html
                 || existing.text !== values.text
+                || !sameCcList(existing.cc, cc)
                 || (existing.followUpAnchorMailRecordId != null
                     ? Number(existing.followUpAnchorMailRecordId)
                     : null) !== anchor
@@ -8402,6 +8554,7 @@
                 subject: values.subject,
                 html: values.html,
                 text: values.text,
+                cc,
                 qa: values.qa,
                 requestId,
                 initialSenderAccountCode: initialSenderAccountCode || null,
@@ -10169,6 +10322,8 @@
                 subject: existing ? existing.subject : "",
                 html: existing ? existing.html : "",
                 text: existing ? existing.text : "",
+                cc: existing ? parseCcList(existing.cc) : [],
+                initialSenderAccountCode: existing && existing.initialSenderAccountCode ? existing.initialSenderAccountCode : null,
                 qa,
                 updatedAt: new Date().toISOString(),
                 meeting: deepCopyMeeting(meeting),
@@ -10363,6 +10518,15 @@
                 hostShowStatus("附件正在上传或上传失败，请等待上传完成或移除失败附件后再发送", "error");
                 return;
             }
+            const composeEl = manualComposeEl();
+            const ccInput = composeEl && composeEl.querySelector ? composeEl.querySelector('[data-role="cc-input"]') : null;
+            if (ccInput && typeof ccInput.value === "string") {
+                const ccError = validateCcList(parseCcList(ccInput.value));
+                if (ccError) {
+                    hostShowStatus(ccError, "error");
+                    return;
+                }
+            }
             if (rec.legacySource) {
                 saveDraftFromInputs({ force: true });
                 ensureOutboundRequestId();
@@ -10455,6 +10619,12 @@
                 return;
             }
             const attachmentIds = outboundAttachmentIds(draftSnapshot);
+            const ccList = parseCcList(draftSnapshot.cc);
+            const ccError = validateCcList(ccList);
+            if (ccError) {
+                hostShowStatus(ccError, "error");
+                return;
+            }
             if (initialSend) {
                 const requestId = draftSnapshot.requestId;
                 if (!requestId) {
@@ -10474,6 +10644,7 @@
                     textBody,
                     operatorName: operatorName()
                 };
+                if (ccList.length > 0) requestBody.cc = ccList.slice();
                 if (attachmentIds.length > 0) requestBody.attachmentIds = attachmentIds.slice();
             } else if (!conversationSend) {
                 // 来信路径：既有 processingId adapter，保留 QA/RAG payload（I-8）。
@@ -10484,6 +10655,7 @@
                     textBody,
                     operatorName: operatorName()
                 };
+                if (ccList.length > 0) requestBody.cc = ccList.slice();
                 const qa = instance.manual.qa;
                 if (qa && qa.ragFactCodes && qa.ragFactCodes.length) {
                     requestBody.ragFactCodes = qa.ragFactCodes.slice();
@@ -10521,6 +10693,7 @@
                     textBody,
                     operatorName: operatorName()
                 };
+                if (ccList.length > 0) requestBody.cc = ccList.slice();
                 if (followUpAnchorId != null) requestBody.anchorMailRecordId = followUpAnchorId;
                 // 07（I-3）：空数组省略字段，兼容未带附件的旧请求形态。
                 if (attachmentIds.length > 0) requestBody.attachmentIds = attachmentIds.slice();
@@ -11088,6 +11261,10 @@
                 pickInitialCandidate(Number(button.dataset.contactId));
                 return;
             }
+            if (action === "mc-create-external-contact") {
+                createAndOpenExternalContact(button);
+                return;
+            }
             if (action === "mc-close-manage") {
                 closeManageOverlay({ restoreFocus: true });
                 return;
@@ -11192,6 +11369,10 @@
             }
             if (action === "mc-pick-initial-contact") {
                 pickInitialCandidate(Number(button.dataset.contactId));
+                return;
+            }
+            if (action === "mc-create-external-contact") {
+                createAndOpenExternalContact(button);
                 return;
             }
             if (action === "mc-close-manage") {
@@ -11593,6 +11774,10 @@
             }
             if (target.dataset && target.dataset.role === "review-selection") {
                 selectAdminReview(target.value);
+                return;
+            }
+            if (target.getAttribute && target.getAttribute("data-role") === "cc-input") {
+                saveDraftFromInputs({});
                 return;
             }
             if (target.getAttribute && target.getAttribute("data-role") === "initial-sender-account") {

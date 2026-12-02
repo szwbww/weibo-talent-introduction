@@ -39,7 +39,9 @@ class ExpertOperatorStatusService(
             operatorName = operatorName,
             note = note
         )
-        expertIndexWriterService.syncOperatorStatus(updated.orcidId, target.name)
+        if (updated.currentIndexLevel != "EXTERNAL" && !updated.orcidId.startsWith("EXT-")) {
+            expertIndexWriterService.syncOperatorStatus(updated.orcidId, target.name)
+        }
         return updated
     }
 
@@ -62,7 +64,9 @@ class ExpertOperatorStatusService(
             return contact
         }
         val updated = expertContactRepository.save(contact.copy(operatorStatus = targetStatus.name))
-        expertIndexWriterService.syncOperatorStatus(updated.orcidId, targetStatus.name)
+        if (updated.currentIndexLevel != "EXTERNAL" && !updated.orcidId.startsWith("EXT-")) {
+            expertIndexWriterService.syncOperatorStatus(updated.orcidId, targetStatus.name)
+        }
         return updated
     }
 
@@ -86,7 +90,9 @@ class ExpertOperatorStatusService(
             return contact
         }
         val updated = expertContactRepository.save(contact.copy(operatorStatus = EMAIL_INVALID))
-        expertIndexWriterService.syncOperatorStatus(updated.orcidId, EMAIL_INVALID)
+        if (updated.currentIndexLevel != "EXTERNAL" && !updated.orcidId.startsWith("EXT-")) {
+            expertIndexWriterService.syncOperatorStatus(updated.orcidId, EMAIL_INVALID)
+        }
         // I-5：自动路径不写 CHANGE_OPERATOR_STATUS 审计
         return updated
     }

@@ -329,7 +329,8 @@ class MailboxConversationService(
                 emptyList(), null, false, accessLevel,
                 boundSenderAccountCode = boundSenderAccountCode,
                 hasSentOutbound = presence?.hasSentOutbound ?: false,
-                hasInbound = presence?.hasInbound ?: false
+                hasInbound = presence?.hasInbound ?: false,
+                currentIndexLevel = if (reader) null else contact.currentIndexLevel
             )
         }
         val before = decodeKeyset(beforeCursor, contactId, accountCode)
@@ -418,7 +419,9 @@ class MailboxConversationService(
                 // 06 (I-3)：同一批 findAllById 结果投影通用附件快照（零额外查询、不读磁盘）。
                 outboundAttachments = if (displayOnlyAttachments) outboundAttachments.map { it.copy(id = "", downloadUrl = "") } else outboundAttachments,
                 delayedReply = job?.view,
-                hasAttachments = attachments.isNotEmpty() || calendarAttachment != null || outboundAttachments.isNotEmpty()
+                hasAttachments = attachments.isNotEmpty() || calendarAttachment != null || outboundAttachments.isNotEmpty(),
+                ccRecipients = if (job != null && job.view.status != DelayedManualReplyStatus.SENT) job.ccRecipients
+                    else CcRecipientsCodec.parseOrEmpty(mailRecordRowsById[attachmentRow.id]?.ccRecipients)
             )
         }
         val nextBefore = if (page.hasMore) {
@@ -440,13 +443,15 @@ class MailboxConversationService(
             serverNowMs = nowMs,
             boundSenderAccountCode = boundSenderAccountCode,
             hasSentOutbound = presence?.hasSentOutbound ?: false,
-            hasInbound = presence?.hasInbound ?: false
+            hasInbound = presence?.hasInbound ?: false,
+            currentIndexLevel = if (reader) null else contact.currentIndexLevel
         )
     }
 
     private data class DelayedPageItem(
         val view: DelayedManualReplyView,
-        val attachments: List<ConversationOutboundAttachment>
+        val attachments: List<ConversationOutboundAttachment>,
+        val ccRecipients: List<String> = emptyList()
     )
 
     /** Private evidence is loaded once per page, never through per-job lifecycle/worker calls. */
@@ -505,7 +510,7 @@ class MailboxConversationService(
                 ConversationOutboundAttachment(it.id, it.fileName, it.contentType, it.byteLength,
                     "$CONVERSATION_API_BASE/$contactId/outbound-attachments/${it.id}/download")
             }
-            job.id to DelayedPageItem(view, attachments)
+            job.id to DelayedPageItem(view, attachments, snapshot?.payload?.cc.orEmpty())
         }
     }
 
@@ -867,7 +872,8 @@ class MailboxConversationService(
                     currentStatus = row.currentStatus,
                     boundSenderAccountCode = row.boundSenderAccountCode,
                     sentCount = row.sentCount,
-                    receivedCount = row.receivedCount
+                    receivedCount = row.receivedCount,
+                    currentIndexLevel = row.currentIndexLevel
                 )
             }
         )

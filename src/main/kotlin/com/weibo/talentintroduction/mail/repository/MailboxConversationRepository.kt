@@ -1169,7 +1169,8 @@ class MailboxConversationRepository(
         val currentStatus: String,
         val boundSenderAccountCode: String?,
         val sentCount: Long,
-        val receivedCount: Long
+        val receivedCount: Long,
+        val currentIndexLevel: String? = null
     )
 
     fun contactAnchorPresence(contactId: Long, accountCodes: List<String>): ContactAnchorPresence {
@@ -1228,6 +1229,7 @@ class MailboxConversationRepository(
                    ec.expert_email,
                    ec.orcid_id,
                    ec.current_status,
+                   ec.current_index_level,
                    ec.bound_sender_account_code,
                    $sentExpr AS sent_count,
                    $receivedExpr AS received_count
@@ -1253,7 +1255,8 @@ class MailboxConversationRepository(
                 currentStatus = rs.getString("current_status"),
                 boundSenderAccountCode = rs.getString("bound_sender_account_code"),
                 sentCount = rs.getLong("sent_count"),
-                receivedCount = rs.getLong("received_count")
+                receivedCount = rs.getLong("received_count"),
+                currentIndexLevel = rs.getString("current_index_level")
             )
         }
     }

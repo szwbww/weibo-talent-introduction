@@ -311,7 +311,7 @@ class UnmatchedInboundMailController(
             attachmentIds = request.attachmentIds,
             authenticatedUsername = servletRequest.sessionUsernameOrNull(),
             draftRef = request.draftRef,
-            delayExpectedRevision = request.delayExpectedRevision
+            delayExpectedRevision = request.delayExpectedRevision, cc = request.cc
         )
 
     @ExceptionHandler(MailReplyDraftException::class)

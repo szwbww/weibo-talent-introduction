@@ -131,7 +131,9 @@ data class DelayedSendPayloadSnapshot(
     val idempotencyRequestId: String?,
     val calendarAttachment: CalendarAttachmentSnapshot?,
     val meetingEvent: DelayedMeetingEventSnapshot?,
-    val outboundAttachments: List<OutboundAttachmentSnapshot>
+    val outboundAttachments: List<OutboundAttachmentSnapshot>,
+    @get:JsonInclude(JsonInclude.Include.NON_EMPTY)
+    val cc: List<String> = emptyList()
 )
 
 /**
@@ -423,6 +425,16 @@ object DelayedManualReplySnapshotCodec {
             validateOutboundAttachment(attachment, "payload.outboundAttachments[$index]")
             if (!attachmentIds.add(attachment.id)) {
                 fail("payload.outboundAttachments contains duplicate id")
+            }
+        }
+        if (payload.cc.isNotEmpty()) {
+            val normalized = try {
+                CcRecipientsCodec.normalizeAndValidate(payload.cc, payload.normalizedRecipient)
+            } catch (ex: IllegalArgumentException) {
+                fail(ex.message ?: "payload.cc is invalid")
+            }
+            if (normalized != payload.cc) {
+                fail("payload.cc must be normalized, unique and distinct from recipient")
             }
         }
     }
@@ -756,7 +768,8 @@ internal object DelayedManualReplySnapshotFactory {
             idempotencyRequestId = payload.idempotencyRequestId,
             calendarAttachment = payload.calendarAttachment,
             meetingEvent = meetingEventOf(payload.meetingEvent),
-            outboundAttachments = payload.outboundAttachments
+            outboundAttachments = payload.outboundAttachments,
+            cc = payload.cc
         )
         return DelayedManualReplySnapshot(
             schemaVersion = DELAYED_MANUAL_REPLY_SCHEMA_VERSION,
@@ -901,6 +914,10 @@ internal object DelayedManualReplySnapshotFactory {
         feed(payload.finalHtml)
         feed(payload.calendarAttachment?.semanticSha256)
         payload.outboundAttachments.forEach { feed(it.sha256) }
+        if (payload.cc.isNotEmpty()) {
+            feed("cc-v1")
+            payload.cc.forEach { feed(it) }
+        }
         return digest.digest().joinToString("") { "%02x".format(it) }
     }
 

@@ -147,7 +147,9 @@ data class ConversationManualRichReplyRequest(
      */
     val attachmentIds: List<String> = emptyList(),
     val draftRef: MailReplyDraftRef? = null,
-    val delayExpectedRevision: Long? = null
+    val delayExpectedRevision: Long? = null,
+    @get:JsonInclude(JsonInclude.Include.NON_EMPTY)
+    val cc: List<String> = emptyList()
 )
 
 /**
@@ -165,7 +167,14 @@ data class ConversationInitialRichMailRequest(
     val strongConfirmationText: String? = null,
     val attachmentIds: List<String> = emptyList(),
     val draftRef: MailReplyDraftRef? = null,
-    val delayExpectedRevision: Long? = null
+    val delayExpectedRevision: Long? = null,
+    @get:JsonInclude(JsonInclude.Include.NON_EMPTY)
+    val cc: List<String> = emptyList()
+)
+
+data class ExternalContactCreateRequest(
+    val email: String,
+    val name: String? = null
 )
 
 data class ConversationInitialAccountItem(
@@ -186,7 +195,8 @@ data class ConversationInitialCandidateItem(
     val currentStatus: String,
     val boundSenderAccountCode: String?,
     val sentCount: Long,
-    val receivedCount: Long
+    val receivedCount: Long,
+    val currentIndexLevel: String? = null
 )
 
 data class ConversationInitialCandidatesResponse(
@@ -246,7 +256,9 @@ data class ConversationMessageItemResponse(
     val outboundAttachments: List<ConversationOutboundAttachment> = emptyList(),
     val delayedReply: com.weibo.talentintroduction.mail.service.DelayedManualReplyView? = null,
     /** Attachment presence; READ receives display metadata but no identifiers or download URLs. */
-    val hasAttachments: Boolean = false
+    val hasAttachments: Boolean = false,
+    @get:JsonInclude(JsonInclude.Include.NON_EMPTY)
+    val ccRecipients: List<String> = emptyList()
 )
 
 data class ConversationMessageListResponse(
@@ -257,7 +269,8 @@ data class ConversationMessageListResponse(
     val serverNowMs: Long = System.currentTimeMillis(),
     val boundSenderAccountCode: String? = null,
     val hasSentOutbound: Boolean = false,
-    val hasInbound: Boolean = false
+    val hasInbound: Boolean = false,
+    val currentIndexLevel: String? = null
 )
 
 /**
@@ -304,7 +317,8 @@ class MailboxConversationController(
     private val expertRepliedDismissalService: ExpertRepliedDismissalService,
     private val pendingMailOperationService: PendingMailOperationService,
     // Independent suspension service; level projection does not change its behavior.
-    private val mailboxSuspensionService: MailboxSuspensionService
+    private val mailboxSuspensionService: MailboxSuspensionService,
+    private val externalMailContactService: com.weibo.talentintroduction.mail.service.ExternalMailContactService? = null
 ) {
     @GetMapping("/{contactId}/access")
     fun access(request: HttpServletRequest, @PathVariable contactId: Long): Any =
@@ -511,7 +525,8 @@ class MailboxConversationController(
         attachmentIds = body.attachmentIds,
         authenticatedUsername = servletRequest?.let { sessionUsername(it) },
         draftRef = body.draftRef,
-        delayExpectedRevision = body.delayExpectedRevision
+        delayExpectedRevision = body.delayExpectedRevision,
+        cc = body.cc
     )
 
     @GetMapping("/initial-options")
@@ -525,6 +540,14 @@ class MailboxConversationController(
         @RequestParam(defaultValue = "20") limit: Int
     ): ConversationInitialCandidatesResponse =
         conversationService.searchInitialCandidates(sessionUsername(request), q, limit)
+
+    @PostMapping("/external-contacts")
+    fun createExternalContact(
+        request: HttpServletRequest,
+        @RequestBody body: ExternalContactCreateRequest
+    ): ConversationInitialCandidateItem =
+        requireNotNull(externalMailContactService) { "External contact service is not wired" }
+            .findOrCreateExternalContact(sessionUsername(request), body.email, body.name)
 
     @PostMapping("/{contactId}/initial-rich-mail")
     fun conversationInitialRichMail(
@@ -544,7 +567,8 @@ class MailboxConversationController(
         attachmentIds = body.attachmentIds,
         authenticatedUsername = servletRequest?.let { sessionUsername(it) },
         draftRef = body.draftRef,
-        delayExpectedRevision = body.delayExpectedRevision
+        delayExpectedRevision = body.delayExpectedRevision,
+        cc = body.cc
     )
 
     @ExceptionHandler(MailReplyDraftException::class)

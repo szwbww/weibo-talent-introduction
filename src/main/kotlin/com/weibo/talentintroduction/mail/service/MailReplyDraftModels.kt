@@ -39,7 +39,8 @@ data class MailReplyDraftContext(
     val meeting: MailReplyDraftMeeting? = null, val meetingAccountCode: String? = null,
     val followUpAnchorMailRecordId: Long? = null, val outboundAttachmentDraft: MailReplyDraftAttachments? = null,
     val recipientEmail: String? = null,
-    val initialSenderAccountCode: String? = null
+    val initialSenderAccountCode: String? = null,
+    val cc: List<String> = emptyList()
 )
 data class MailReplyDraftContent(val subject: String = "", val html: String = "", val text: String = "", val context: MailReplyDraftContext = MailReplyDraftContext())
 data class MailReplyDraftSaveRequest(val expectedVersion: Long, val content: MailReplyDraftContent, val reopen: Boolean = false)
@@ -99,6 +100,13 @@ object MailReplyDraftContextCodec {
                 context.initialSenderAccountCode != context.initialSenderAccountCode.trim() ||
                 context.initialSenderAccountCode == "SIMULATOR_NOOP")) {
             invalid("非法首次发信账号")
+        }
+        if (context.cc.isNotEmpty()) {
+            try {
+                CcRecipientsCodec.normalizeAndValidate(context.cc)
+            } catch (ex: IllegalArgumentException) {
+                invalid(ex.message ?: "非法抄送邮箱")
+            }
         }
         if (context.schemaVersion != 1) invalid("不支持的草稿 schemaVersion")
         val attachments = context.outboundAttachmentDraft ?: return

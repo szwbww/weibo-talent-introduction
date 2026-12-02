@@ -216,7 +216,8 @@ class PendingMailOperationService(
         authenticatedUsername: String? = null,
         draftRef: MailReplyDraftRef? = null,
         reviewSendRef: MailReviewSendRef? = null,
-        delayExpectedRevision: Long? = null
+        delayExpectedRevision: Long? = null,
+        cc: List<String> = emptyList()
     ): PendingMailSendResult {
         require(delayExpectedRevision == null || delayExpectedRevision > 0) { "Invalid delayExpectedRevision" }
         if (draftRef != null && reviewSendRef != null)
@@ -357,7 +358,8 @@ class PendingMailOperationService(
                 previewAttachmentSha256,attachmentIds,
                 qaRuleIds != null || suggestedRuleIds != null || ackSnippetId != null || useVariants ||
                     trustReplyAssembly != null || templateTextBody?.let { raw -> raw != textBody } == true ||
-                    templateHtmlBody?.let { raw -> raw != htmlBody } == true)
+                    templateHtmlBody?.let { raw -> raw != htmlBody } == true,
+                cc = cc)
         }
 
         val manualSource = ManualRichSendSource(
@@ -407,12 +409,13 @@ class PendingMailOperationService(
             draftSendRef = validatedDraft,
             reviewSendRef = reviewSendRef,
             delayExpectedRevision = delayExpectedRevision,
+            cc = cc,
             originalInput = PendingManualRichReplyRequest(
                 senderAccountCode, subject, htmlBody, textBody, operatorName,
                 qaRuleIds, suggestedRuleIds, ackSnippetId, edited, freeTextPreview, useVariants,
                 templateTextBody, templateHtmlBody, trustReplyAssembly, ragFactCodes,
                 ragCorpusFingerprint, safetyWarningConfirmed, strongConfirmationText,
-                meeting, previewAttachmentSha256, attachmentIds, draftRef
+                meeting, previewAttachmentSha256, attachmentIds, draftRef, cc = cc
             )
         )
     }
@@ -443,7 +446,8 @@ class PendingMailOperationService(
         authenticatedUsername: String? = null,
         draftRef: MailReplyDraftRef? = null,
         reviewSendRef: MailReviewSendRef? = null,
-        delayExpectedRevision: Long? = null
+        delayExpectedRevision: Long? = null,
+        cc: List<String> = emptyList()
     ): PendingMailSendResult {
         require(delayExpectedRevision == null || delayExpectedRevision > 0) { "Invalid delayExpectedRevision" }
         if (draftRef != null && reviewSendRef != null)
@@ -499,7 +503,7 @@ class PendingMailOperationService(
         }
         val validatedDraft = draftRef?.let {
             requireNotNull(mailReplyDraftService).validateConversationSend(authenticatedUsername.orEmpty(),it,
-                contactId,accountScope,canonicalRequestId,anchorMailRecordId,subject,htmlBody,textBody,attachmentIds)
+                contactId,accountScope,canonicalRequestId,anchorMailRecordId,subject,htmlBody,textBody,attachmentIds,cc)
         }
 
         // I-1：真实 SENT 出站锚点（排除空账号/模拟器）；accountScope 非空时只在该账号内找，
@@ -550,9 +554,10 @@ class PendingMailOperationService(
             draftSendRef = validatedDraft,
             reviewSendRef = reviewSendRef,
             delayExpectedRevision = delayExpectedRevision,
+            cc = cc,
             originalConversationInput = ConversationManualRichReplyRequest(
                 requestId, accountScope, anchorMailRecordId, subject, htmlBody, textBody,
-                operatorName, safetyWarningConfirmed, strongConfirmationText, attachmentIds, draftRef
+                operatorName, safetyWarningConfirmed, strongConfirmationText, attachmentIds, draftRef, cc = cc
             )
         )
     }
@@ -576,7 +581,8 @@ class PendingMailOperationService(
         attachmentIds: List<String> = emptyList(),
         authenticatedUsername: String? = null,
         draftRef: MailReplyDraftRef? = null,
-        delayExpectedRevision: Long? = null
+        delayExpectedRevision: Long? = null,
+        cc: List<String> = emptyList()
     ): PendingMailSendResult {
         MailReadOnlyPolicy.requireAdmin(authenticatedUsername)
         require(delayExpectedRevision == null || delayExpectedRevision > 0) { "Invalid delayExpectedRevision" }
@@ -631,7 +637,7 @@ class PendingMailOperationService(
         val validatedDraft = draftRef?.let {
             requireNotNull(mailReplyDraftService).validateInitialConversationSend(
                 authenticatedUsername.orEmpty(), it, contactId, trimmedAccountCode,
-                canonicalRequestId, subject, htmlBody, textBody, attachmentIds
+                canonicalRequestId, subject, htmlBody, textBody, attachmentIds, cc
             )
         }
 
@@ -687,6 +693,7 @@ class PendingMailOperationService(
             authenticatedUsername = authenticatedUsername,
             draftSendRef = validatedDraft,
             delayExpectedRevision = delayExpectedRevision,
+            cc = cc,
             originalInitialInput = ConversationInitialRichMailRequest(
                 requestId = requestId,
                 senderAccountCode = trimmedAccountCode,
@@ -697,7 +704,8 @@ class PendingMailOperationService(
                 safetyWarningConfirmed = safetyWarningConfirmed,
                 strongConfirmationText = strongConfirmationText,
                 attachmentIds = attachmentIds,
-                draftRef = draftRef
+                draftRef = draftRef,
+                cc = cc
             )
         )
     }
@@ -815,9 +823,11 @@ class PendingMailOperationService(
         reviewSendRef: MailReviewSendRef? = null,
         originalInput: PendingManualRichReplyRequest? = null,
         originalConversationInput: ConversationManualRichReplyRequest? = null,
-        originalInitialInput: ConversationInitialRichMailRequest? = null
+        originalInitialInput: ConversationInitialRichMailRequest? = null,
+        cc: List<String> = emptyList()
     ): PreparedManualReplyOutcome {
         val contact = source.contact
+        val normalizedCc = CcRecipientsCodec.normalizeAndValidate(cc, contact.expertEmail)
         require(rawSubject.isNotBlank()) { "Subject is required" }
         require(htmlBody.isNotBlank()) { "HTML body is required" }
         val trimmedSubject = rawSubject.trim()
@@ -1002,7 +1012,8 @@ class PendingMailOperationService(
             meetingEvent = meetingCalendarInput,
             // 06 (I-1)：与 ComposedMail.outboundAttachments 同一文件集合导出的有序快照；
             // 05 的 finalize 四分支据此写 mail_record.outbound_attachments_json。
-            outboundAttachments = attachmentFileSet.snapshots
+            outboundAttachments = attachmentFileSet.snapshots,
+            cc = normalizedCc
         ).also {
             it.draftSendRef = draftSendRef
             it.reviewSendRef = reviewSendRef
@@ -1032,6 +1043,12 @@ class PendingMailOperationService(
             throw ResponseStatusException(
                 HttpStatus.BAD_REQUEST,
                 "收件人已退订，禁止外发：${contact.expertEmail}"
+            )
+        }
+        normalizedCc.firstOrNull { emailSuppressionService.isSuppressed(it) }?.let { suppressedCc ->
+            throw ResponseStatusException(
+                HttpStatus.BAD_REQUEST,
+                "抄送邮箱已退订，禁止外发：$suppressedCc"
             )
         }
 
@@ -1100,7 +1117,8 @@ class PendingMailOperationService(
         originalInput: PendingManualRichReplyRequest? = null,
         originalConversationInput: ConversationManualRichReplyRequest? = null,
         originalInitialInput: ConversationInitialRichMailRequest? = null,
-        delayExpectedRevision: Long? = null
+        delayExpectedRevision: Long? = null,
+        cc: List<String> = emptyList()
     ): PendingMailSendResult {
         val outcome = prepareManualRichSend(
             source = source,
@@ -1119,7 +1137,8 @@ class PendingMailOperationService(
             reviewSendRef = reviewSendRef,
             originalInput = originalInput,
             originalConversationInput = originalConversationInput,
-            originalInitialInput = originalInitialInput
+            originalInitialInput = originalInitialInput,
+            cc = cc
         )
         val prepared = when (outcome) {
             is PreparedManualReplyOutcome.Completed -> return outcome.result
@@ -1238,6 +1257,7 @@ class PendingMailOperationService(
             }
         }
         if (emailSuppressionService.isSuppressed(contact.expertEmail)) fail(DelayedReplyPublicError.RECIPIENT_SUPPRESSED)
+        if (p.cc.any { emailSuppressionService.isSuppressed(it) }) fail(DelayedReplyPublicError.RECIPIENT_SUPPRESSED)
         val inbound = p.inboundProcessingId?.let { id ->
             checked(DelayedReplyPublicError.SOURCE_CHANGED) {
                 inboundMailProcessingRepository.findById(id).orElseThrow().also {
@@ -1308,7 +1328,7 @@ class PendingMailOperationService(
             meetingEvent = p.meetingEvent?.let {
                 com.weibo.talentintroduction.campaign.domain.MeetingCalendarInput(
                     Instant.ofEpochMilli(it.startUtcMs), Instant.ofEpochMilli(it.endUtcMs), it.meetingLink)
-            }, outboundAttachments = p.outboundAttachments
+            }, outboundAttachments = p.outboundAttachments, cc = p.cc
         ).also {
             it.draftSendRef = draftRef
             it.reviewSendRef = reviewRef
@@ -1377,7 +1397,8 @@ class PendingMailOperationService(
                     // 06 (I-1)：同一文件集合的原件（已核尺寸/hash），SMTP 在 ICS 之后按
                     // 选择顺序以 multipart/mixed 携带。
                     outboundAttachments = attachmentFileSet.files,
-                    isReply = !source.initialOutreach
+                    isReply = !source.initialOutreach,
+                    cc = payload.cc
                 )
 
                 try {
@@ -2621,7 +2642,9 @@ data class PendingManualRichReplyRequest(
     // 不变；非空时服务端按 (专家 + 会话身份) 重读 04 元数据与原件，越权/缺失在 claim 前失败。
     val attachmentIds: List<String> = emptyList(),
     val draftRef: MailReplyDraftRef? = null,
-    val delayExpectedRevision: Long? = null
+    val delayExpectedRevision: Long? = null,
+    @get:com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_EMPTY)
+    val cc: List<String> = emptyList()
 )
 
 data class ComposedReplyRequest(

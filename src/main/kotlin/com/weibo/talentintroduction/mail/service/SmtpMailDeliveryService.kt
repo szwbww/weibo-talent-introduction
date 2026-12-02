@@ -22,6 +22,12 @@ class SmtpMailDeliveryService(
         if (!mail.allowSuppressedRecipient && emailSuppressionService.isSuppressed(mail.to)) {
             throw RecipientSuppressedException(mail.to)
         }
+        val normalizedCc = CcRecipientsCodec.normalizeAndValidate(mail.cc, mail.to)
+        if (!mail.allowSuppressedRecipient) {
+            normalizedCc.firstOrNull { emailSuppressionService.isSuppressed(it) }?.let { suppressed ->
+                throw RecipientSuppressedException(suppressed)
+            }
+        }
         val cleanedMail = if (mail.html) mail.copy(body = mailContentService.stripOpenTrackingImages(mail.body)) else mail
         var openTrackingId: Long? = null
         val wireMail = if (!mail.isReply &&
@@ -68,6 +74,12 @@ class SmtpMailDeliveryService(
             message.setFrom(account.senderEmail)
         }
         message.setRecipients(javax.mail.Message.RecipientType.TO, mail.to)
+        if (normalizedCc.isNotEmpty()) {
+            message.setRecipients(
+                javax.mail.Message.RecipientType.CC,
+                normalizedCc.map { javax.mail.internet.InternetAddress(it) }.toTypedArray()
+            )
+        }
         message.subject = mail.subject
         mail.inReplyTo?.takeIf { it.isNotBlank() }?.let { message.setHeader("In-Reply-To", it) }
         mail.references?.takeIf { it.isNotBlank() }?.let { message.setHeader("References", it) }

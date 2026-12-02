@@ -292,6 +292,7 @@ class AutoMailReplyService(
         val accountCode = account.accountCode
 
         val contact = expertEmailAliasService.findContactByEmailOrAlias(received.from)
+            ?: resolveExternalCcReplyContact(received)
         // I-7：已匹配专家即先锁定既有 contact 行（只锁不改），必须早于本封任何写入；
         // 未匹配路径不取锁。该锁只串行同一专家的事务，不改变原分支结果。
         contact?.id?.let { inboundAutoResponseDetector.lockContact(it) }
@@ -1611,6 +1612,25 @@ class AutoMailReplyService(
         val logical = groupMembers.firstOrNull { it.accountCode == logicalCode }
             ?: return RecipientRouting.Unresolved
         return RecipientRouting.Resolved(logical)
+    }
+
+    /**
+     * 外部非专家直连会话的 Cc 回信归属：当发件人未命中主邮箱/别名时，若 In-Reply-To 唯一命中
+     * 一封外部会话出站邮件且发件人在该邮件的 cc_recipients 中，归集到原外部会话（因 autoReplyEnabled=false，
+     * 恒进人工待处理，绝不触发自动回复，也不影响学术专家线程）。
+     */
+    private fun resolveExternalCcReplyContact(received: ReceivedMail): ExpertContact? {
+        val from = received.from.trim().lowercase()
+        val inReplyTo = received.inReplyTo?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        if (from.isEmpty()) return null
+        val matched = MessageIdNormalizer.candidatesFor(inReplyTo)
+            .flatMap { mailRecordRepository.findOutboundCandidatesByMessageId(it) }
+            .distinctBy { it.id }
+            .filter { from in CcRecipientsCodec.parseOrEmpty(it.ccRecipients) }
+        val contactIds = matched.map { it.expertContactId }.distinct()
+        if (contactIds.size != 1) return null
+        val candidate = expertContactRepository.findById(contactIds.single()).orElse(null) ?: return null
+        return candidate.takeIf { ExternalMailContactService.isExternalContact(it) }
     }
 
     /**

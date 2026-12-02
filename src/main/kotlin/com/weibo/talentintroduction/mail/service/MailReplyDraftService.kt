@@ -112,7 +112,7 @@ class MailReplyDraftService(
     internal fun validateInboundSend(owner: String, ref: MailReplyDraftRef, target: MailReplyDraftTarget,
         subject: String, html: String, text: String?, ragCodes: List<String>?, ragFingerprint: String?,
         edited: Boolean?, freeTextPreview: String?, meeting: MeetingInput?, previewSha: String?,
-        attachmentIds: List<String>, unsupportedQa: Boolean): ValidatedDraftSendRef {
+        attachmentIds: List<String>, unsupportedQa: Boolean, cc: List<String> = emptyList()): ValidatedDraftSendRef {
         val row = activeSend(owner,ref)
         val content = content(row)
         val qa = content.context.qa
@@ -128,25 +128,26 @@ class MailReplyDraftService(
             savedMeeting?.preview?.attachment?.sha256 != previewSha ||
             savedMeeting != null && savedMeeting.state != "ready" ||
             content.context.meetingAccountCode?.takeIf { it.isNotEmpty() }?.let { it != target.accountScope } == true ||
-            !sameAttachments(content,attachmentIds)) mismatch(row)
+            !sameAttachments(content,attachmentIds) || !sameCc(content, cc, row.expertEmail)) mismatch(row)
         return validated(row,content)
     }
 
     internal fun validateConversationSend(owner: String, ref: MailReplyDraftRef, contactId: Long, scope: String?,
         requestId: String, anchorId: Long?, subject: String, html: String, text: String?,
-        attachmentIds: List<String>): ValidatedDraftSendRef {
+        attachmentIds: List<String>, cc: List<String> = emptyList()): ValidatedDraftSendRef {
         val row = activeSend(owner,ref)
         val content = content(row)
         if (!conversationTarget(row,contactId,scope) || !sameBody(content,subject,html,text) ||
             content.context.requestId != requestId || content.context.followUpAnchorMailRecordId != anchorId ||
             row.target.kind == MailReplyDraftKind.INBOUND && anchorId == null ||
-            content.context.meeting != null || !sameAttachments(content,attachmentIds)) mismatch(row)
+            content.context.meeting != null || !sameAttachments(content,attachmentIds) ||
+            !sameCc(content, cc, row.expertEmail)) mismatch(row)
         return validated(row,content)
     }
 
     internal fun validateInitialConversationSend(owner: String, ref: MailReplyDraftRef, contactId: Long,
         senderAccountCode: String, requestId: String, subject: String, html: String, text: String?,
-        attachmentIds: List<String>): ValidatedDraftSendRef {
+        attachmentIds: List<String>, cc: List<String> = emptyList()): ValidatedDraftSendRef {
         val row = activeSend(owner, ref)
         val content = content(row)
         val scopeMatches = row.target.accountScope.isEmpty() || row.target.accountScope == senderAccountCode
@@ -155,7 +156,8 @@ class MailReplyDraftService(
         if (row.target.contactId != contactId || row.target.kind != MailReplyDraftKind.OUTBOUND ||
             !scopeMatches || !draftAccountMatches || !sameBody(content, subject, html, text) ||
             content.context.requestId != requestId || content.context.followUpAnchorMailRecordId != null ||
-            content.context.meeting != null || !sameAttachments(content, attachmentIds)) mismatch(row)
+            content.context.meeting != null || !sameAttachments(content, attachmentIds) ||
+            !sameCc(content, cc, row.expertEmail)) mismatch(row)
         return validated(row, content)
     }
 
@@ -312,6 +314,13 @@ class MailReplyDraftService(
         val items = content.context.outboundAttachmentDraft?.items.orEmpty()
         return items.all { it.state == "ready" } && items.mapNotNull { it.id } == ids
     }
+    private fun sameCc(content: MailReplyDraftContent, cc: List<String>, recipientEmail: String?): Boolean =
+        try {
+            CcRecipientsCodec.normalizeAndValidate(content.context.cc, recipientEmail) ==
+                CcRecipientsCodec.normalizeAndValidate(cc, recipientEmail)
+        } catch (_: IllegalArgumentException) {
+            false
+        }
     private fun mismatch(row: MailReplyDraftRow): Nothing = throw MailReplyDraftException(HttpStatus.CONFLICT,
         "DRAFT_CONTENT_MISMATCH","发送内容与已保存草稿不一致",row.version,row.state)
     /**

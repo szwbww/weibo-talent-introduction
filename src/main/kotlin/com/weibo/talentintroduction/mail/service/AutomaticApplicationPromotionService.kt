@@ -27,6 +27,7 @@ class AutomaticApplicationPromotionService(
         receivedAt: LocalDateTime,
         sourceInboundId: Long
     ): ExpertContact {
+        if (ExternalMailContactService.isExternalContact(contact)) return contact
         if (contact.applicationIndexed) return contact
         if (contact.orcidId.isBlank()) return contact
         val contactId = contact.id ?: return contact
@@ -43,6 +44,7 @@ class AutomaticApplicationPromotionService(
         sourceInboundId: Long,
         savedDocumentCount: Int
     ): ExpertContact {
+        if (ExternalMailContactService.isExternalContact(contact)) return contact
         if (savedDocumentCount <= 0) return contact
 
         val statusUpdated = expertOperatorStatusService.updateAutomatically(

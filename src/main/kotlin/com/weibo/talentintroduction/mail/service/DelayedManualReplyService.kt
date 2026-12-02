@@ -699,7 +699,8 @@ class DelayedManualReplyService(
                     meetingLink = it.meetingLink
                 )
             },
-            outboundAttachments = payload.outboundAttachments
+            outboundAttachments = payload.outboundAttachments,
+            cc = payload.cc
         ).also { rebuilt ->
             when (source) {
                 is SlottedSource.Draft -> rebuilt.draftSendRef = source.ref

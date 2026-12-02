@@ -406,6 +406,19 @@ class ManualReplySendAttemptServiceTest {
     }
 
     @Test
+    fun `fingerprint keeps legacy hash when cc is empty and isolates non-empty cc and order`() {
+        val fpBase = service.computeFingerprint(payload)
+        val fpEmptyCc = service.computeFingerprint(payload.copy(cc = emptyList()))
+        assertEquals(fpBase.fullHex, fpEmptyCc.fullHex)
+        assertEquals(fpBase.shortKey, fpEmptyCc.shortKey)
+
+        val fpCc1 = service.computeFingerprint(payload.copy(cc = listOf("hr@beliefbiomed.com", "ceo@beliefbiomed.com")))
+        val fpCc2 = service.computeFingerprint(payload.copy(cc = listOf("ceo@beliefbiomed.com", "hr@beliefbiomed.com")))
+        assertTrue(fpBase.fullHex != fpCc1.fullHex)
+        assertTrue(fpCc1.fullHex != fpCc2.fullHex)
+    }
+
+    @Test
     fun `fingerprint messageId is UUID-based`() {
         val fp = service.computeFingerprint(payload)
         assertTrue(fp.messageId.startsWith("<manual-rich-"))

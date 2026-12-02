@@ -363,6 +363,7 @@ test("precise frontend method/path pairs do not permit global, malformed, or app
     ]) assert.equal(allowed(url, { method }), true, method + " " + url);
     for (const url of ["/api/mail/sender-accounts", "/api/task-executions", "/api/experts", "/api/expert-contacts",
         "/api/mail/mailbox/conversations/initial-options", "/api/mail/mailbox/conversations/initial-candidates",
+        "/api/mail/mailbox/conversations/external-contacts",
         "/api/mail/mailbox/conversations/1/initial-rich-mail",
         "/api/mail/mailbox/reply-drafts/1", "/api/mail/mailbox/conversations/01/manual-rich-reply",
         "/api/mail/mailbox/conversations/1/manual-rich-reply/", "/api/mail/mailbox/conversations/1/read-access/user1",

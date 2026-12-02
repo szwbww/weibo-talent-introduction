@@ -533,6 +533,12 @@ class AuthInterceptorTest {
                         """"subject":"s","htmlBody":"<p>b</p>"}"""
                 )
         ).andExpect(status().isForbidden)
+        mockMvc.perform(
+            post("/api/mail/mailbox/conversations/external-contacts")
+                .session(session)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""{"email":"gr_bbm@beliefbiomed.com","name":"信念医药 GR"}""")
+        ).andExpect(status().isForbidden)
 
         Mockito.verifyNoInteractions(expertFollowService)
         Mockito.verifyNoInteractions(expertRepliedDismissalService)

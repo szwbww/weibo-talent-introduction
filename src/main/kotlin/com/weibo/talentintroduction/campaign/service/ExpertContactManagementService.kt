@@ -50,7 +50,7 @@ class ExpertContactManagementService(
     ): List<ExpertContact> =
         expertContactRepository.findFilteredContacts(
             campaignId, status, operatorStatus, needsAttention, replyMode, followUpMarked
-        )
+        ).filter { it.currentIndexLevel != "EXTERNAL" && !it.orcidId.startsWith("EXT-") }
 
     fun markFollowUp(contactId: Long): ExpertContact {
         val contact = getContact(contactId)

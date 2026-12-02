@@ -183,5 +183,7 @@ data class ComposedMail(
      *  ICS 之后按选择顺序以 multipart/mixed 携带。所有既有调用点保持默认不改。 */
     val outboundAttachments: List<OutboundMailFile> = emptyList(),
     /** Business reply context, independent of subject and SMTP thread headers. */
-    val isReply: Boolean = false
+    val isReply: Boolean = false,
+    /** 可选抄送邮箱列表（默认空，旧调用逐字不变）。 */
+    val cc: List<String> = emptyList()
 )
