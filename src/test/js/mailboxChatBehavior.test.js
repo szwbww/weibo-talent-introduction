@@ -2549,6 +2549,10 @@ describe("mailbox chat 既有业务（I-7）：workbench/manual/drafts/adopt/sen
         assert.deepStrictEqual(externalRequests[0], { email: "gr_bbm@beliefbiomed.com", name: "信念医药 GR" });
         assert.strictEqual(portal.querySelector('[data-role="initial-picker-overlay"]'), null, "创建后关闭弹窗");
         assert.match(ctx.host.querySelector(".mc-header h2").textContent, /外部邮箱/, "头部显示外部邮箱标识");
+        assert.strictEqual(ctx.host.querySelector(".mc-header .expert-tag"), null, "外部联系人不残留旧专家标签");
+        assert.strictEqual(ctx.host.querySelector('[data-action="mc-open-expert"]'), null, "外部联系人不显示查看专家详情");
+        assert.ok(!ctx.host.querySelector(".mc-header").textContent.includes("EXT-abc123"), "外部联系人不显示内部 EXT- ORCID");
+        assert.strictEqual(ctx.host.querySelector('[data-action="mc-template-follow"]'), null, "首次发信不显示选择模板发送跟进邮件");
 
         const ccDisplay = ctx.host.querySelector(".mc-cc-display");
         assert.ok(ccDisplay, "时间线气泡显示抄送列表");

@@ -4184,6 +4184,7 @@
             instance.conversation.nextBefore = null;
             instance.conversation.hasMore = false;
             instance.conversation.contact = null;
+            instance.headerTags = [];
             instance.conversation.boundSenderAccountCode = item && item.boundSenderAccountCode ? String(item.boundSenderAccountCode) : "";
             instance.conversation.currentIndexLevel = item && item.currentIndexLevel ? String(item.currentIndexLevel) : "";
             instance.conversation.hasSentOutbound = null;
@@ -4571,9 +4572,16 @@
             const statusBadge = statusText ? `<span class="mc-badge" data-tone="success">${escapeText(statusText)}</span>` : "";
             const levelBadge = levelText ? `<span class="mc-badge">${escapeText(levelText)}</span>` : "";
             const orcid = (contact && contact.orcidId) || summary.orcid || "";
-            const expertTagSpans = headerExpertTagSpans();
+            const isExternal = instance.conversation.currentIndexLevel === "EXTERNAL"
+                || (contact && contact.currentIndexLevel === "EXTERNAL")
+                || (orcid && String(orcid).startsWith("EXT-"));
+            const expertTagSpans = isExternal ? "" : headerExpertTagSpans();
+            const orcidSpan = !delegated && !isExternal && orcid ? `<span>ORCID ${escapeText(orcid)}</span>` : "";
+            const openExpertBtn = !delegated && !isExternal
+                ? `<button class="mc-text-button" type="button" data-action="mc-open-expert" data-contact-id="${escapeText(Number(instance.selectedContactId))}">查看专家详情 ↗</button>`
+                : "";
             metaEl.innerHTML = `
-                <div class="mc-note-tags">${statusBadge}${levelBadge}${expertTagSpans}${!delegated && orcid ? `<span>ORCID ${escapeText(orcid)}</span>` : ""}${delegated ? "" : `<button class="mc-text-button" type="button" data-action="mc-open-expert" data-contact-id="${escapeText(Number(instance.selectedContactId))}">查看专家详情 ↗</button>`}</div>
+                <div class="mc-note-tags">${statusBadge}${levelBadge}${expertTagSpans}${orcidSpan}${openExpertBtn}</div>
                 <div class="mc-note-row"><section class="mc-note-slot" aria-label="专家备注">${noteMarkup()}</section>${contactTimingMarkup()}</div>
             `;
         }
@@ -4773,11 +4781,11 @@
         function refreshHeaderExpertTags() {
             const contact = instance.conversation.contact || null;
             const orcidId = contact && (contact.orcidId || contact.expertOrcidId) ? String(contact.orcidId || contact.expertOrcidId) : "";
-            if (!orcidId) {
+            const level = contact && contact.currentIndexLevel ? String(contact.currentIndexLevel) : "CANDIDATE";
+            if (!orcidId || level === "EXTERNAL" || orcidId.startsWith("EXT-")) {
                 instance.headerTags = [];
                 return;
             }
-            const level = contact && contact.currentIndexLevel ? String(contact.currentIndexLevel) : "CANDIDATE";
             const fetchTags = hostFn("fetchExpertTagsFromEs");
             if (!fetchTags) return;
             fetchTags(orcidId, level).then((data) => {
@@ -4795,7 +4803,12 @@
                 }
             }).catch(() => {
                 if (instance.disposed) return;
-                instance.headerTags = instance.headerTags || [];
+                const currentContact = instance.conversation.contact || null;
+                const currentOrcid = currentContact && (currentContact.orcidId || currentContact.expertOrcidId)
+                    ? String(currentContact.orcidId || currentContact.expertOrcidId)
+                    : "";
+                if (currentOrcid !== orcidId) return;
+                instance.headerTags = [];
             });
         }
 
@@ -6988,7 +7001,12 @@
                         ${buildInitialSenderAccountOptionsHtml(selectedInitialAccount, boundCode)}
                     </select>
                 </div>` : "";
-            const templateFollowButton = isOutbound && !delegated
+            const currentContact = instance.conversation.contact || null;
+            const currentSummary = instance.selectedSummary || {};
+            const isExternal = instance.conversation.currentIndexLevel === "EXTERNAL"
+                || (currentContact && currentContact.currentIndexLevel === "EXTERNAL")
+                || (currentSummary.orcid && String(currentSummary.orcid).startsWith("EXT-"));
+            const templateFollowButton = isOutbound && !isExternal && !delegated
                 ? `<button class="button" type="button" data-action="mc-template-follow" data-contact-id="${escapeText(instance.selectedContactId)}">选择模板发送跟进邮件</button>`
                 : "";
             // 会议确认只用于真实来信目标（inbound）：组件在场且非 outbound 才渲染会议 UI。
