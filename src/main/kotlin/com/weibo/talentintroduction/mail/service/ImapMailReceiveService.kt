@@ -8,6 +8,9 @@ import org.slf4j.LoggerFactory
 import org.springframework.stereotype.Service
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
+import java.nio.ByteBuffer
+import java.nio.charset.Charset
+import java.nio.charset.CodingErrorAction
 import java.time.LocalDateTime
 import java.time.ZoneId
 import java.util.Properties
@@ -24,6 +27,7 @@ import javax.mail.Part
 import javax.mail.Session
 import javax.mail.Store
 import javax.mail.UIDFolder
+import javax.mail.internet.ContentType
 import javax.mail.internet.InternetAddress
 import javax.mail.internet.MimeMessage
 import javax.mail.internet.MimeUtility
@@ -657,16 +661,19 @@ class ImapMailReceiveService(
      * 正文读取（I-3）：字节读取期间即按上限截断（metadataOnly 上限
      * metadataMaxBodyBytes；legacy 无上限）；绝不在 getContent 拿完整
      * String 后再截断。text/plain、text/html、DSN machine 段共用。
+     * 解码时按 MIME Content-Type charset（中文编码统一升格 GB18030）优先，
+     * 缺失/非法时依次嗅探 HTML meta charset、严格 UTF-8、最后回退 GB18030。
      */
     private fun readBoundedText(part: Part, metadataOnly: Boolean, deadlineNanos: Long): BoundedText {
         checkDeadline(deadlineNanos)
         val maxBytes = if (metadataOnly) properties.metadataMaxBodyBytes else Int.MAX_VALUE
+        val rawContentType = runCatching { part.contentType }.getOrNull()
         return try {
             val stream = part.inputStream
             if (stream == null) {
                 BoundedText("", false)
             } else {
-                stream.use { readBoundedFromStream(it, maxBytes, deadlineNanos) }
+                stream.use { readBoundedFromStream(it, maxBytes, deadlineNanos, rawContentType) }
             }
         } catch (e: MetadataTimeoutException) {
             // 元数据预算到点：明确可重试失败，不能吞成空正文
@@ -681,7 +688,8 @@ class ImapMailReceiveService(
     private fun readBoundedFromStream(
         stream: InputStream,
         maxBytes: Int,
-        deadlineNanos: Long
+        deadlineNanos: Long,
+        rawContentType: String?
     ): BoundedText {
         val buffer = ByteArray(8192)
         val output = ByteArrayOutputStream()
@@ -703,7 +711,96 @@ class ImapMailReceiveService(
             output.write(buffer, 0, n)
             total += n
         }
-        return BoundedText(output.toString(Charsets.UTF_8), truncated)
+        val bytes = output.toByteArray()
+        return BoundedText(decodeTextBytes(bytes, rawContentType, truncated), truncated)
+    }
+
+    private fun decodeTextBytes(bytes: ByteArray, rawContentType: String?, truncated: Boolean): String {
+        if (bytes.isEmpty()) return ""
+        val headerCharset = extractCharsetFromContentType(rawContentType)?.let(::resolveCharset)
+        if (headerCharset != null) {
+            return String(bytes, headerCharset)
+        }
+        val isHtml = rawContentType?.substringBefore(";")?.trim()?.equals("text/html", ignoreCase = true) == true
+        if (isHtml) {
+            val metaCharset = extractCharsetFromHtmlMeta(bytes)?.let(::resolveCharset)
+            if (metaCharset != null) {
+                return String(bytes, metaCharset)
+            }
+        }
+        if (isValidUtf8(bytes, truncated)) {
+            return String(bytes, Charsets.UTF_8)
+        }
+        return String(bytes, GB18030_CHARSET)
+    }
+
+    private fun extractCharsetFromContentType(rawContentType: String?): String? {
+        if (rawContentType.isNullOrBlank()) return null
+        val parsed = runCatching { ContentType(rawContentType).getParameter("charset") }
+            .getOrNull()
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+        if (parsed != null) return parsed
+        return CHARSET_PARAM_REGEX.find(rawContentType)?.groupValues?.getOrNull(1)?.trim()?.takeIf { it.isNotEmpty() }
+    }
+
+    private fun extractCharsetFromHtmlMeta(bytes: ByteArray): String? {
+        val probeLen = minOf(bytes.size, HTML_META_PROBE_BYTES)
+        val head = String(bytes, 0, probeLen, Charsets.ISO_8859_1)
+        return HTML_META_CHARSET_REGEX.find(head)?.groupValues?.getOrNull(1)?.trim()?.takeIf { it.isNotEmpty() }
+    }
+
+    private fun resolveCharset(rawCharset: String): Charset? {
+        val cleaned = rawCharset.trim().trim('"', '\'')
+        if (cleaned.isEmpty()) return null
+        if (cleaned.lowercase() in GB_CHARSET_ALIASES) {
+            return GB18030_CHARSET
+        }
+        val javaName = runCatching { MimeUtility.javaCharset(cleaned) }.getOrDefault(cleaned)
+        if (javaName.lowercase() in GB_CHARSET_ALIASES) {
+            return GB18030_CHARSET
+        }
+        return runCatching { Charset.forName(javaName) }.getOrNull()
+            ?: runCatching { Charset.forName(cleaned) }.getOrNull()
+    }
+
+    private fun isValidUtf8(bytes: ByteArray, truncated: Boolean): Boolean {
+        val probeLength = if (truncated) trimTrailingIncompleteUtf8Length(bytes) else bytes.size
+        if (probeLength <= 0) return true
+        val decoder = Charsets.UTF_8.newDecoder()
+            .onMalformedInput(CodingErrorAction.REPORT)
+            .onUnmappableCharacter(CodingErrorAction.REPORT)
+        return try {
+            decoder.decode(ByteBuffer.wrap(bytes, 0, probeLength))
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /**
+     * 仅在字节流被有界截断时使用：若末尾 1..3 字节恰好落在 UTF-8 多字节字符中间，
+     * 去掉该不完整尾序列后再做严格 UTF-8 探测，避免合法 UTF-8 正文因截断误判为 GB18030。
+     */
+    private fun trimTrailingIncompleteUtf8Length(bytes: ByteArray): Int {
+        val size = bytes.size
+        var contCount = 0
+        var idx = size - 1
+        while (idx >= 0 && contCount < 3 && (bytes[idx].toInt() and 0xC0) == 0x80) {
+            contCount++
+            idx--
+        }
+        if (idx < 0) return size
+        val lead = bytes[idx].toInt() and 0xFF
+        val expectedBytes = when {
+            lead and 0x80 == 0 -> 1
+            lead and 0xE0 == 0xC0 -> 2
+            lead and 0xF0 == 0xE0 -> 3
+            lead and 0xF8 == 0xF0 -> 4
+            else -> return size
+        }
+        val actualBytes = size - idx
+        return if (actualBytes < expectedBytes) idx else size
     }
 
     private fun stripHtml(html: String): String =
@@ -722,6 +819,26 @@ class ImapMailReceiveService(
         }
 
     companion object {
+        private const val HTML_META_PROBE_BYTES = 4096
+        private val GB18030_CHARSET: Charset =
+            runCatching { Charset.forName("GB18030") }.getOrElse { Charset.forName("GBK") }
+        private val GB_CHARSET_ALIASES = setOf(
+            "gb2312",
+            "gbk",
+            "gb18030",
+            "gb_2312-80",
+            "gb_2312",
+            "csgb2312",
+            "x-gbk",
+            "cp936",
+            "ms936",
+            "windows-936",
+            "chinese",
+            "iso-ir-58"
+        )
+        private val CHARSET_PARAM_REGEX = Regex("""(?i)(?:^|;)\s*charset\s*=\s*"?([^";\s]+)"?""")
+        private val HTML_META_CHARSET_REGEX = Regex("""(?i)<meta\b[^>]*\bcharset\s*=\s*["']?([^"'\s;/>]+)""")
+
         /** 单账号接收窗口 watchdog：到点 forceClose 对应连接（daemon，常驻轻量）。 */
         private val WATCHDOG_EXECUTOR: ScheduledExecutorService =
             Executors.newScheduledThreadPool(2) { runnable ->

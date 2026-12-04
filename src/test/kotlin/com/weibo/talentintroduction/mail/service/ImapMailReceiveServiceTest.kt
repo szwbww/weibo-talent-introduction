@@ -927,6 +927,157 @@ class ImapMailReceiveServiceTest {
         message.saveChanges()
         return message
     }
+
+    @Test
+    fun `gbk and gb2312 plain text bodies decode without replacement characters`() {
+        val gbkText = "Dear LuKai,\r\n\r\n感谢您的邮件，我非常愿意考虑这样的机会，请您随时联系我。"
+        val gbkBase64 = java.util.Base64.getMimeEncoder().encodeToString(gbkText.toByteArray(java.nio.charset.Charset.forName("GBK")))
+        val gbkMessage = rawMimeMessage(
+            """
+            From: yixin.chen@mpinat.mpg.de
+            Subject: Re: An enquiry about advisory work with companies in China
+            Message-ID: <gbk-plain@example.com>
+            MIME-Version: 1.0
+            Content-Type: text/plain; charset="gbk"
+            Content-Transfer-Encoding: base64
+            """.trimIndent(),
+            gbkBase64
+        )
+
+        for (metadataOnly in listOf(false, true)) {
+            val received = convert(gbkMessage, metadataOnly = metadataOnly)
+            assertTrue(received.body.contains("感谢您的邮件，我非常愿意考虑这样的机会，请您随时联系我。"), received.body)
+            assertFalse(received.body.contains('\uFFFD'), received.body)
+        }
+
+        // GB2312 声明但包含 GB18030/GBK 扩展字符（如“镕”“€”），应按 GB18030 超集正常解码
+        val gb18030Text = "您好，我是王镕，预算约100€。"
+        val gb18030Base64 = java.util.Base64.getMimeEncoder().encodeToString(
+            gb18030Text.toByteArray(java.nio.charset.Charset.forName("GB18030"))
+        )
+        val gb2312Message = rawMimeMessage(
+            """
+            From: expert@example.com
+            Subject: Re: Test GB2312 superset
+            Message-ID: <gb2312-superset@example.com>
+            MIME-Version: 1.0
+            Content-Type: text/plain; charset=gb2312
+            Content-Transfer-Encoding: base64
+            """.trimIndent(),
+            gb18030Base64
+        )
+        val receivedSuperset = convert(gb2312Message, metadataOnly = true)
+        assertEquals(gb18030Text, receivedSuperset.body)
+        assertFalse(receivedSuperset.body.contains('\uFFFD'))
+    }
+
+    @Test
+    fun `gbk html bodies decode via header charset or meta charset`() {
+        val gbk = java.nio.charset.Charset.forName("GBK")
+        val htmlWithHeader = "<html><body><p>感谢来信，我对启明项目很感兴趣。</p></body></html>"
+        val msgHeader = rawMimeMessage(
+            """
+            From: expert@example.com
+            Subject: Re: HTML GBK
+            Message-ID: <gbk-html-header@example.com>
+            MIME-Version: 1.0
+            Content-Type: text/html; charset=GBK
+            Content-Transfer-Encoding: base64
+            """.trimIndent(),
+            java.util.Base64.getMimeEncoder().encodeToString(htmlWithHeader.toByteArray(gbk))
+        )
+        assertEquals("感谢来信，我对启明项目很感兴趣。", convert(msgHeader, metadataOnly = true).body)
+
+        val htmlWithMeta = """<html><head><meta http-equiv="Content-Type" content="text/html; charset=gb2312"></head><body><p>请发一下项目资料。</p></body></html>"""
+        val msgMeta = rawMimeMessage(
+            """
+            From: expert@example.com
+            Subject: Re: HTML meta GB2312
+            Message-ID: <gbk-html-meta@example.com>
+            MIME-Version: 1.0
+            Content-Type: text/html
+            Content-Transfer-Encoding: base64
+            """.trimIndent(),
+            java.util.Base64.getMimeEncoder().encodeToString(htmlWithMeta.toByteArray(gbk))
+        )
+        assertEquals("请发一下项目资料。", convert(msgMeta, metadataOnly = true).body)
+    }
+
+    @Test
+    fun `missing or unknown charset falls back safely between utf8 and gb18030`() {
+        val gbk = java.nio.charset.Charset.forName("GBK")
+        val gbkNoCharset = rawMimeMessage(
+            """
+            From: expert@example.com
+            Subject: Re: No charset GBK
+            Message-ID: <no-charset-gbk@example.com>
+            MIME-Version: 1.0
+            Content-Type: text/plain
+            Content-Transfer-Encoding: base64
+            """.trimIndent(),
+            java.util.Base64.getMimeEncoder().encodeToString("中文内容未声明编码".toByteArray(gbk))
+        )
+        assertEquals("中文内容未声明编码", convert(gbkNoCharset, metadataOnly = true).body)
+
+        val unknownCharsetUtf8 = rawMimeMessage(
+            """
+            From: expert@example.com
+            Subject: Re: Unknown charset UTF-8
+            Message-ID: <unknown-charset-utf8@example.com>
+            MIME-Version: 1.0
+            Content-Type: text/plain; charset=x-bogus-999
+            Content-Transfer-Encoding: base64
+            """.trimIndent(),
+            java.util.Base64.getMimeEncoder().encodeToString("未知编码回退UTF8".toByteArray(Charsets.UTF_8))
+        )
+        assertEquals("未知编码回退UTF8", convert(unknownCharsetUtf8, metadataOnly = true).body)
+    }
+
+    @Test
+    fun `truncated multibyte gbk and utf8 streams stay bounded without error`() {
+        val gbk = java.nio.charset.Charset.forName("GBK")
+        // 16 字节上限：前 1 字节 ASCII 'A' + 后续 2 字节汉字会在第 16 字节处劈开一个 GBK 字符
+        val gbkPayload = "A" + "感谢您的邮件我非常愿意考虑"
+        val gbkMsg = rawMimeMessage(
+            """
+            From: expert@example.com
+            Subject: Re: Truncated GBK
+            Message-ID: <trunc-gbk@example.com>
+            MIME-Version: 1.0
+            Content-Type: text/plain; charset=gbk
+            Content-Transfer-Encoding: base64
+            """.trimIndent(),
+            java.util.Base64.getMimeEncoder().encodeToString(gbkPayload.toByteArray(gbk))
+        )
+        val gbkResult = convert(gbkMsg, tinyCap = true)
+        assertTrue(gbkResult.bodyTruncated)
+        assertTrue(gbkResult.body.startsWith("A感谢您的邮件我"), gbkResult.body)
+
+        // 无 charset 声明的 UTF-8 在第 16 字节截断（5 个汉字 = 15 字节 + 1 字节半个汉字），不应误判为 GB18030
+        val utf8Payload = "感谢您的邮件我非常愿意"
+        val utf8Msg = rawMimeMessage(
+            """
+            From: expert@example.com
+            Subject: Re: Truncated UTF-8 no charset
+            Message-ID: <trunc-utf8@example.com>
+            MIME-Version: 1.0
+            Content-Type: text/plain
+            Content-Transfer-Encoding: base64
+            """.trimIndent(),
+            java.util.Base64.getMimeEncoder().encodeToString(utf8Payload.toByteArray(Charsets.UTF_8))
+        )
+        val utf8Result = convert(utf8Msg, tinyCap = true)
+        assertTrue(utf8Result.bodyTruncated)
+        assertTrue(utf8Result.body.startsWith("感谢您的邮"), utf8Result.body)
+    }
+
+    private fun rawMimeMessage(headers: String, body: String): MimeMessage {
+        val session = Session.getInstance(Properties())
+        val raw = "$headers\r\n\r\n$body"
+            .replace("\r\n", "\n")
+            .replace("\n", "\r\n")
+        return MimeMessage(session, ByteArrayInputStream(raw.toByteArray(Charsets.ISO_8859_1)))
+    }
 }
 
 /**
