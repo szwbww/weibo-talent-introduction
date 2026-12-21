@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Read-only thread fetcher & optimistic-locked mailbox draft saver for Qingfei Expert Reply Bot.
+"""Read-only thread fetcher, inbound attachment downloader & optimistic-locked mailbox draft saver for Qingfei Expert Reply Bot.
 
 Safety boundaries:
 - Never calls any send/dispatch endpoint.
+- Inbound attachment listing/downloading uses strictly read-only GET endpoints.
 - Preserves existing ACTIVE draft attachments, meeting blocks, and pinned recipientEmail.
 - Enforces CAS expectedVersion and surfaces 409 conflicts without blind overwrite.
 """
@@ -23,10 +24,11 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 
 URL_PATTERN = re.compile(r"https?://[^\s<>\"']+")
+ALLOWED_ATTACHMENT_SOURCES = ("INBOUND_PROCESSING", "MAIL_RECORD")
 SCRIPT_DIR = pathlib.Path(__file__).resolve().parent
 REPO_ROOT = SCRIPT_DIR.parents[3]
 
@@ -325,6 +327,140 @@ def draft_target_query(target: Dict[str, Any]) -> str:
     return f"/api/mail/mailbox/drafts/target?{params}"
 
 
+def safe_attachment_filename(raw_name: Optional[str], attachment_id: int) -> str:
+    """Extract a safe local filename without path traversal or control characters."""
+    text = str(raw_name or "").strip()
+    parts = [p.strip() for p in re.split(r"[/\\]+", text) if p.strip()]
+    candidate = parts[-1] if parts else ""
+    candidate = re.sub(r"[\x00-\x1f\x7f]+", "", candidate).strip()
+    if not candidate or candidate in (".", ".."):
+        return f"attachment-{int(attachment_id)}"
+    return candidate
+
+
+def format_inbound_attachment_meta(raw: Dict[str, Any]) -> Dict[str, Any]:
+    """Normalize backend AttachmentMetaResponse into a concise metadata dict."""
+    att_id = raw.get("id")
+    raw_ct = raw.get("contentType")
+    content_type = (
+        str(raw_ct).split(";", 1)[0].strip().lower()
+        if raw_ct is not None and str(raw_ct).strip()
+        else None
+    )
+    file_size = raw.get("fileSize")
+    return {
+        "id": int(att_id) if att_id is not None else None,
+        "filename": str(raw.get("fileName") or ""),
+        "contentType": content_type,
+        "size": int(file_size) if file_size is not None else None,
+    }
+
+
+def filter_inbound_attachments(
+    attachments: List[Dict[str, Any]],
+    attachment_ids: Optional[List[int]] = None,
+    filenames: Optional[List[str]] = None,
+) -> List[Dict[str, Any]]:
+    """Filter inbound attachment metadata list by optional attachment IDs and/or filenames."""
+    wanted_ids = {int(i) for i in (attachment_ids or [])}
+    wanted_names = {str(n).strip().lower() for n in (filenames or []) if str(n).strip()}
+    matched: List[Dict[str, Any]] = []
+    for item in attachments:
+        item_id = int(item["id"])
+        item_name = str(item.get("fileName") or "").strip().lower()
+        if wanted_ids and item_id not in wanted_ids:
+            continue
+        if wanted_names and item_name not in wanted_names:
+            continue
+        matched.append(item)
+    return matched
+
+
+def _unique_dest_path(output_dir: pathlib.Path, filename: str, attachment_id: int, used: set) -> pathlib.Path:
+    base_dir = output_dir.resolve()
+    candidate_name = filename
+    if candidate_name.lower() in used:
+        stem = pathlib.Path(filename).stem or f"attachment-{attachment_id}"
+        suffix = pathlib.Path(filename).suffix
+        candidate_name = f"{stem}_{attachment_id}{suffix}"
+    dest = (base_dir / candidate_name).resolve()
+    try:
+        dest.relative_to(base_dir)
+    except ValueError as exc:
+        raise ValueError(f"非法附件文件名，超出输出目录: {filename}") from exc
+    used.add(candidate_name.lower())
+    return dest
+
+
+def download_inbound_attachments(
+    client: Any,
+    processing_id: int,
+    output_dir: pathlib.Path,
+    source: str = "INBOUND_PROCESSING",
+    attachment_ids: Optional[List[int]] = None,
+    filenames: Optional[List[str]] = None,
+) -> Dict[str, Any]:
+    if int(processing_id) <= 0:
+        raise ValueError("--processing-id 必须为正整数")
+    if source not in ALLOWED_ATTACHMENT_SOURCES:
+        raise ValueError(f"不支持的 source: {source}")
+    if output_dir.exists() and not output_dir.is_dir():
+        raise ValueError(f"输出路径不是目录: {output_dir}")
+
+    available = client.list_inbound_attachments(int(processing_id), source=source)
+    has_filters = bool(attachment_ids) or bool(filenames)
+    selected = filter_inbound_attachments(available, attachment_ids=attachment_ids, filenames=filenames)
+    if has_filters and not selected:
+        avail_desc = ", ".join(
+            f"id={a.get('id')} ({a.get('fileName')})" for a in available
+        ) or "无可用附件"
+        raise LookupError(
+            f"在 {source}/{processing_id} 中未找到匹配过滤条件的附件。可用附件: {avail_desc}"
+        )
+
+    output_dir.mkdir(parents=True, exist_ok=True)
+    resolved_dir = output_dir.resolve()
+    used_names: set = set()
+    downloaded: List[Dict[str, Any]] = []
+
+    for meta in selected:
+        att_id = int(meta["id"])
+        raw_filename = str(meta.get("fileName") or "")
+        safe_name = safe_attachment_filename(raw_filename, att_id)
+        dest_path = _unique_dest_path(resolved_dir, safe_name, att_id, used_names)
+
+        content_bytes, header_content_type = client.download_inbound_attachment(att_id)
+        dest_path.write_bytes(content_bytes)
+
+        meta_ct = str(meta.get("contentType") or "").split(";", 1)[0].strip().lower()
+        content_type = (
+            header_content_type
+            if header_content_type and header_content_type != "application/octet-stream"
+            else (meta_ct or header_content_type or "application/octet-stream")
+        )
+        downloaded.append(
+            {
+                "id": att_id,
+                "filename": raw_filename or safe_name,
+                "savedFilename": dest_path.name,
+                "localPath": str(dest_path),
+                "contentType": content_type,
+                "size": len(content_bytes),
+                "sha256": hashlib.sha256(content_bytes).hexdigest(),
+            }
+        )
+
+    return {
+        "status": "OK",
+        "source": source,
+        "processingId": int(processing_id),
+        "outputDir": str(resolved_dir),
+        "totalAvailable": len(available),
+        "downloadedCount": len(downloaded),
+        "attachments": downloaded,
+    }
+
+
 class MailboxApiClient:
     def __init__(self, base_url: str, username: str, password: str, timeout: int = 20):
         self.base_url = base_url.rstrip("/")
@@ -355,6 +491,44 @@ class MailboxApiClient:
             "/api/auth/login",
             {"username": self.username, "password": self.password},
         )
+
+    def list_inbound_attachments(
+        self, processing_id: int, source: str = "INBOUND_PROCESSING"
+    ) -> List[Dict[str, Any]]:
+        if source not in ALLOWED_ATTACHMENT_SOURCES:
+            raise ValueError(f"Unsupported attachment source: {source}")
+        path = f"/api/mail/mailbox/{source}/{int(processing_id)}/attachments"
+        data = self.request_json("GET", path)
+        if not isinstance(data, list):
+            raise RuntimeError(f"Unexpected attachment list response from GET {path}: {data!r}")
+        return data
+
+    def download_inbound_attachment(self, attachment_id: int) -> Tuple[bytes, str]:
+        path = f"/api/mail/mailbox/attachments/{int(attachment_id)}/download"
+        url = f"{self.base_url}{path}"
+        headers = {"Accept": "*/*"}
+        req = urllib.request.Request(url, headers=headers, method="GET")
+        try:
+            with self.opener.open(req, timeout=max(self.timeout, 60)) as resp:
+                raw_bytes = resp.read()
+                content_type = ""
+                if resp.headers is not None:
+                    raw_ct = resp.headers.get("Content-Type") or ""
+                    content_type = raw_ct.split(";", 1)[0].strip().lower()
+                return raw_bytes, content_type
+        except urllib.error.HTTPError as exc:
+            err_body = exc.read().decode("utf-8", errors="replace")
+            if exc.code == 409:
+                try:
+                    err_json = json.loads(err_body)
+                except ValueError:
+                    err_json = None
+                if isinstance(err_json, dict) and err_json.get("code") == "MATERIAL_NOT_READY":
+                    raise RuntimeError(
+                        f"附件 {attachment_id} 尚未就绪 (MATERIAL_NOT_READY, "
+                        f"state={err_json.get('state')}): {err_json.get('message')}"
+                    ) from exc
+            raise RuntimeError(f"HTTP {exc.code} GET {path}: {err_body}") from exc
 
     def upload_outbound_attachment(self, contact_id: int, file_path: pathlib.Path) -> Dict[str, Any]:
         if not file_path.is_file():
@@ -433,6 +607,40 @@ def cmd_fetch_thread(args: argparse.Namespace) -> None:
     except Exception as exc:  # noqa: BLE001
         existing_draft = {"warning": str(exc)}
 
+    formatted_messages: List[Dict[str, Any]] = []
+    for m in messages_sorted:
+        inbound_attachments: List[Dict[str, Any]] = []
+        if (
+            m.get("direction") == "INBOUND"
+            and m.get("source") in ALLOWED_ATTACHMENT_SOURCES
+            and m.get("id") is not None
+            and (int(m.get("attachmentCount") or 0) > 0 or bool(m.get("firstAttachmentNames")))
+        ):
+            try:
+                raw_atts = client.list_inbound_attachments(int(m["id"]), source=str(m["source"]))
+                inbound_attachments = [format_inbound_attachment_meta(a) for a in raw_atts]
+            except Exception:  # noqa: BLE001
+                inbound_attachments = []
+        formatted_messages.append(
+            {
+                "id": m.get("id"),
+                "source": m.get("source"),
+                "direction": m.get("direction"),
+                "accountCode": m.get("accountCode"),
+                "eventAt": m.get("eventAt"),
+                "subject": m.get("subject"),
+                "sendStatus": m.get("sendStatus"),
+                "processStatus": m.get("processStatus"),
+                "inboundAttachmentNames": m.get("firstAttachmentNames") or [],
+                "inboundAttachments": inbound_attachments,
+                "outboundAttachmentNames": [
+                    a.get("filename") for a in (m.get("outboundAttachments") or [])
+                ],
+                "calendarAttachment": (m.get("calendarAttachment") or {}).get("filename"),
+                "body": m.get("cleanedBody") or m.get("body") or "",
+            }
+        )
+
     result = {
         "matchedCandidateCount": len(items),
         "conversation": {
@@ -451,27 +659,27 @@ def cmd_fetch_thread(args: argparse.Namespace) -> None:
         },
         "recommendedDraftTarget": draft_target,
         "currentSystemDraft": existing_draft,
-        "messages": [
-            {
-                "id": m.get("id"),
-                "source": m.get("source"),
-                "direction": m.get("direction"),
-                "accountCode": m.get("accountCode"),
-                "eventAt": m.get("eventAt"),
-                "subject": m.get("subject"),
-                "sendStatus": m.get("sendStatus"),
-                "processStatus": m.get("processStatus"),
-                "inboundAttachmentNames": m.get("firstAttachmentNames") or [],
-                "outboundAttachmentNames": [
-                    a.get("filename") for a in (m.get("outboundAttachments") or [])
-                ],
-                "calendarAttachment": (m.get("calendarAttachment") or {}).get("filename"),
-                "body": m.get("cleanedBody") or m.get("body") or "",
-            }
-            for m in messages_sorted
-        ],
+        "messages": formatted_messages,
     }
     print(json.dumps(result, ensure_ascii=False, indent=2))
+
+
+def cmd_download_attachments(args: argparse.Namespace) -> None:
+    if int(args.processing_id) <= 0:
+        raise SystemExit("--processing-id 必须为正整数")
+    client = _require_client(args.env_file)
+    try:
+        summary = download_inbound_attachments(
+            client=client,
+            processing_id=int(args.processing_id),
+            output_dir=pathlib.Path(args.output_dir),
+            source=args.source,
+            attachment_ids=args.attachment_id,
+            filenames=args.filename,
+        )
+    except (ValueError, LookupError, RuntimeError) as exc:
+        raise SystemExit(str(exc)) from exc
+    print(json.dumps(summary, ensure_ascii=False, indent=2))
 
 
 def cmd_save_draft(args: argparse.Namespace) -> None:
@@ -548,14 +756,50 @@ def cmd_save_draft(args: argparse.Namespace) -> None:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="Qingfei Expert Mailbox Thread Reader & Draft Saver")
-    parser.add_argument("--env-file", help="Optional path to .env.mailbot")
+    parser = argparse.ArgumentParser(
+        description="Qingfei Expert Mailbox Thread Reader, Attachment Downloader & Draft Saver"
+    )
+    parser.add_argument("--env-file", default=None, help="Optional path to .env.mailbot")
     sub = parser.add_subparsers(dest="command", required=True)
 
     p_fetch = sub.add_parser("fetch-thread", help="Read expert conversation thread & current draft state")
     p_fetch.add_argument("--query", required=True, help="Expert email or full name")
     p_fetch.add_argument("--limit", type=int, default=50, help="Max messages to load (default: 50)")
+    p_fetch.add_argument("--env-file", default=argparse.SUPPRESS, help="Optional path to .env.mailbot")
     p_fetch.set_defaults(func=cmd_fetch_thread)
+
+    p_download = sub.add_parser(
+        "download-attachments",
+        help="Read-only download of inbound email attachments to a local directory",
+    )
+    p_download.add_argument(
+        "--processing-id",
+        type=int,
+        required=True,
+        help="inbound_mail_processing.id (or mail_record.id when --source MAIL_RECORD)",
+    )
+    p_download.add_argument("--output-dir", required=True, help="Local directory to save downloaded attachments")
+    p_download.add_argument(
+        "--attachment-id",
+        type=int,
+        action="append",
+        default=[],
+        help="Optional attachment ID filter (repeatable)",
+    )
+    p_download.add_argument(
+        "--filename",
+        action="append",
+        default=[],
+        help="Optional exact filename filter, case-insensitive (repeatable)",
+    )
+    p_download.add_argument(
+        "--source",
+        choices=list(ALLOWED_ATTACHMENT_SOURCES),
+        default="INBOUND_PROCESSING",
+        help="Mailbox message source (default: INBOUND_PROCESSING)",
+    )
+    p_download.add_argument("--env-file", default=argparse.SUPPRESS, help="Optional path to .env.mailbot")
+    p_download.set_defaults(func=cmd_download_attachments)
 
     p_save = sub.add_parser("save-draft", help="Save reply draft to mailbox after explicit user confirmation")
     p_save.add_argument("--contact-id", type=int, required=True, help="Target contactId")
@@ -566,6 +810,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_save.add_argument("--body-file", default="", help="Path to plain-text draft file (optional if only attaching files)")
     p_save.add_argument("--attach", action="append", default=[], help="Local file path to upload & attach (repeatable)")
     p_save.add_argument("--clear-attachments", action="store_true", help="Clear existing outbound attachments from the draft")
+    p_save.add_argument("--env-file", default=argparse.SUPPRESS, help="Optional path to .env.mailbot")
     p_save.set_defaults(func=cmd_save_draft)
     return parser
 

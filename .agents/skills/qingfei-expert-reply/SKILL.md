@@ -27,6 +27,13 @@ description: Use when drafting, refining, or saving email replies to overseas ex
    python3 /Users/lukai/IdeaProjects/weibo-talent-introduction/.agents/skills/qingfei-expert-reply/scripts/mailbox_bot.py fetch-thread --query "<邮箱或姓名>"
    ```
    - 若本机尚未配置 `.env.mailbot` 或网络受限，清晰说明原因并请用户补充配置或贴出最新来信，绝不盲猜往来内容。
+   - 若专家来信带有 CV、学位证、护照等入站附件需要本地核查，可用只读子命令按 `processingId` 下载附件到本地目录（可选 `--attachment-id` / `--filename` 过滤，以及 `--env-file` 指定配置路径）：
+     ```bash
+     python3 /Users/lukai/IdeaProjects/weibo-talent-introduction/.agents/skills/qingfei-expert-reply/scripts/mailbox_bot.py download-attachments \
+       --processing-id <PROCESSING_ID> \
+       --output-dir "<LOCAL_DIR>" \
+       [--attachment-id <ID>] [--filename "<FILENAME>"] [--env-file "<ENV_PATH>"]
+     ```
 2. 核查四项事实：
    - **沟通阶段**：首次人工回信（介绍+发 PDF）/ 第二轮答疑 / 索取或已收 CV / 企业匹配沟通 / 视频会议邀约或会后材料 / 未回信跟进。
    - **历史承诺与附件**：之前由哪个发件人（如 `WuWei`、`LiLei`）跟进、原邮件主题是什么、是否已发送过 `Qiming_Program_Information.pdf`、是否作过个案承诺。

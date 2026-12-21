@@ -1,7 +1,12 @@
 import importlib.util
+import io
+import json
 import pathlib
+import tempfile
 import unittest
-from unittest.mock import MagicMock
+import urllib.error
+from contextlib import redirect_stdout
+from unittest.mock import MagicMock, patch
 
 
 SCRIPT_PATH = pathlib.Path(__file__).with_name("mailbox_bot.py")
@@ -38,11 +43,11 @@ class MailboxBotUnitTest(unittest.TestCase):
         html = self.bot.plain_text_to_html(normalized)
         self.assertEqual(
             html,
-            "<p>Dear Dr Aghsami,</p>"
-            "<p>1. Official documentation. See the Wikipedia article below.</p>"
-            '<p><a href="https://en.wikipedia.org/wiki/Thousand_Talents_Plan">'
-            "https://en.wikipedia.org/wiki/Thousand_Talents_Plan</a></p>"
-            "<p>Best regards,<br>WuWei<br>Qingfei Tech Talent Team</p>",
+            "<div>Dear Dr Aghsami,<br><br>"
+            "1. Official documentation. See the Wikipedia article below.<br><br>"
+            '<a href="https://en.wikipedia.org/wiki/Thousand_Talents_Plan">'
+            "https://en.wikipedia.org/wiki/Thousand_Talents_Plan</a><br><br>"
+            "Best regards,<br>WuWei<br>Qingfei Tech Talent Team</div>",
         )
 
     def test_infer_draft_target_matches_mailbox_chat_inbound_and_outbound_rules(self):
@@ -138,7 +143,7 @@ class MailboxBotUnitTest(unittest.TestCase):
         self.assertFalse(payload_active["reopen"])
         ctx = payload_active["content"]["context"]
         self.assertIsNone(ctx["qa"])  # Cleared so manual text doesn't collide with old QA fingerprint
-        self.assertEqual(ctx["recipientEmail"], "a.aghsami@ut.ac.ir")
+        self.assertIsNone(ctx["recipientEmail"])
         self.assertEqual(ctx["meetingAccountCode"], "WuWei")
         self.assertEqual(len(ctx["outboundAttachmentDraft"]["items"]), 1)
         # downloadUrl stripped because MailReplyDraftContextCodec has FAIL_ON_UNKNOWN_PROPERTIES!
@@ -167,6 +172,254 @@ class MailboxBotUnitTest(unittest.TestCase):
         ]
         chosen = self.bot.select_best_conversation(items, "a.aghsami@ut.ac.ir")
         self.assertEqual(chosen["contactId"], 2)
+
+    def test_safe_attachment_filename_strips_traversal_and_control_chars(self):
+        self.assertEqual(
+            self.bot.safe_attachment_filename("../../etc/passwd", 10),
+            "passwd",
+        )
+        self.assertEqual(
+            self.bot.safe_attachment_filename(r"C:\fakepath\PhD_Cert.pdf", 11),
+            "PhD_Cert.pdf",
+        )
+        self.assertEqual(
+            self.bot.safe_attachment_filename("..", 12),
+            "attachment-12",
+        )
+        self.assertEqual(
+            self.bot.safe_attachment_filename("bad\x00name\n.pdf", 13),
+            "badname.pdf",
+        )
+
+    def test_filter_inbound_attachments_by_id_and_filename(self):
+        attachments = [
+            {"id": 975, "fileName": "PhD.pdf", "contentType": "APPLICATION/PDF", "fileSize": 100},
+            {"id": 976, "fileName": "Passport.pdf", "contentType": "APPLICATION/PDF", "fileSize": 200},
+        ]
+        self.assertEqual(len(self.bot.filter_inbound_attachments(attachments)), 2)
+        self.assertEqual(
+            [a["id"] for a in self.bot.filter_inbound_attachments(attachments, attachment_ids=[976])],
+            [976],
+        )
+        self.assertEqual(
+            [a["id"] for a in self.bot.filter_inbound_attachments(attachments, filenames=["phd.pdf"])],
+            [975],
+        )
+        self.assertEqual(
+            self.bot.filter_inbound_attachments(attachments, attachment_ids=[975], filenames=["passport.pdf"]),
+            [],
+        )
+
+    def test_download_inbound_attachments_writes_files_and_handles_duplicate_names(self):
+        client = MagicMock()
+        client.list_inbound_attachments.return_value = [
+            {
+                "id": 975,
+                "fileName": "PhD.pdf",
+                "contentType": "APPLICATION/PDF",
+                "fileSize": 11,
+            },
+            {
+                "id": 976,
+                "fileName": "../subdir/PhD.pdf",
+                "contentType": "APPLICATION/PDF",
+                "fileSize": 15,
+            },
+        ]
+        client.download_inbound_attachment.side_effect = [
+            (b"%PDF-1.4 AA", "application/pdf"),
+            (b"%PDF-1.4 SECOND", "application/pdf"),
+        ]
+        with tempfile.TemporaryDirectory() as tmpdir:
+            out_dir = pathlib.Path(tmpdir) / "nested" / "peter-1421"
+            summary = self.bot.download_inbound_attachments(
+                client=client,
+                processing_id=1421,
+                output_dir=out_dir,
+            )
+            self.assertEqual(summary["status"], "OK")
+            self.assertEqual(summary["processingId"], 1421)
+            self.assertEqual(summary["totalAvailable"], 2)
+            self.assertEqual(summary["downloadedCount"], 2)
+            self.assertEqual(len(summary["attachments"]), 2)
+
+            first, second = summary["attachments"]
+            self.assertEqual(first["id"], 975)
+            self.assertEqual(first["filename"], "PhD.pdf")
+            self.assertEqual(first["savedFilename"], "PhD.pdf")
+            self.assertEqual(first["contentType"], "application/pdf")
+            self.assertEqual(first["size"], 11)
+            self.assertEqual(pathlib.Path(first["localPath"]).read_bytes(), b"%PDF-1.4 AA")
+
+            self.assertEqual(second["id"], 976)
+            self.assertEqual(second["savedFilename"], "PhD_976.pdf")
+            self.assertEqual(pathlib.Path(second["localPath"]).read_bytes(), b"%PDF-1.4 SECOND")
+
+            client.list_inbound_attachments.assert_called_once_with(1421, source="INBOUND_PROCESSING")
+
+    def test_download_inbound_attachments_handles_empty_attachment_list(self):
+        client = MagicMock()
+        client.list_inbound_attachments.return_value = []
+        with tempfile.TemporaryDirectory() as tmpdir:
+            summary = self.bot.download_inbound_attachments(
+                client=client,
+                processing_id=1421,
+                output_dir=pathlib.Path(tmpdir),
+            )
+            self.assertEqual(summary["status"], "OK")
+            self.assertEqual(summary["totalAvailable"], 0)
+            self.assertEqual(summary["downloadedCount"], 0)
+            self.assertEqual(summary["attachments"], [])
+            client.download_inbound_attachment.assert_not_called()
+
+    def test_download_inbound_attachments_filter_mismatch_message(self):
+        client = MagicMock()
+        client.list_inbound_attachments.return_value = [
+            {"id": 975, "fileName": "PhD.pdf", "contentType": "APPLICATION/PDF", "fileSize": 100},
+        ]
+        with tempfile.TemporaryDirectory() as tmpdir:
+            with self.assertRaises(LookupError) as ctx:
+                self.bot.download_inbound_attachments(
+                    client=client,
+                    processing_id=1421,
+                    output_dir=pathlib.Path(tmpdir),
+                    filenames=["nonexistent.pdf"],
+                )
+            self.assertIn("PhD.pdf", str(ctx.exception))
+            with self.assertRaises(LookupError):
+                self.bot.download_inbound_attachments(
+                    client=client,
+                    processing_id=1421,
+                    output_dir=pathlib.Path(tmpdir),
+                    attachment_ids=[9999],
+                )
+
+    def test_client_download_inbound_attachment_surfaces_material_not_ready_409(self):
+        client = self.bot.MailboxApiClient("https://example.test", "u", "p")
+        err_payload = json.dumps(
+            {
+                "code": "MATERIAL_NOT_READY",
+                "attachmentId": 975,
+                "state": "METADATA_ONLY",
+                "message": "Attachment 975 has no local file",
+            }
+        ).encode("utf-8")
+        http_err = urllib.error.HTTPError(
+            url="https://example.test/api/mail/mailbox/attachments/975/download",
+            code=409,
+            msg="Conflict",
+            hdrs={},
+            fp=io.BytesIO(err_payload),
+        )
+        client.opener = MagicMock()
+        client.opener.open.side_effect = http_err
+        with self.assertRaises(RuntimeError) as ctx:
+            client.download_inbound_attachment(975)
+        self.assertIn("MATERIAL_NOT_READY", str(ctx.exception))
+        self.assertIn("METADATA_ONLY", str(ctx.exception))
+
+    def test_parser_accepts_env_file_before_or_after_subcommand(self):
+        parser = self.bot.build_parser()
+        args_before = parser.parse_args(
+            [
+                "--env-file",
+                "/tmp/a.env",
+                "download-attachments",
+                "--processing-id",
+                "1421",
+                "--output-dir",
+                "/tmp/out",
+            ]
+        )
+        self.assertEqual(args_before.env_file, "/tmp/a.env")
+        self.assertEqual(args_before.processing_id, 1421)
+
+        args_after = parser.parse_args(
+            [
+                "download-attachments",
+                "--processing-id",
+                "1421",
+                "--output-dir",
+                "/tmp/out",
+                "--attachment-id",
+                "975",
+                "--filename",
+                "PhD.pdf",
+                "--env-file",
+                "/tmp/b.env",
+            ]
+        )
+        self.assertEqual(args_after.env_file, "/tmp/b.env")
+        self.assertEqual(args_after.attachment_id, [975])
+        self.assertEqual(args_after.filename, ["PhD.pdf"])
+
+    def test_cmd_fetch_thread_enriches_inbound_attachments_with_backward_compat(self):
+        mock_client = MagicMock()
+        mock_client.request_json.side_effect = [
+            {
+                "items": [
+                    {
+                        "contactId": 8380,
+                        "name": "Peter Friedman",
+                        "email": "peter@isensors.net",
+                        "emails": ["peter@isensors.net"],
+                        "latestInbound": {"processingId": 1421, "accountCode": "LiLei_QF"},
+                    }
+                ]
+            },
+            {
+                "items": [
+                    {
+                        "id": 9949,
+                        "source": "MAIL_RECORD",
+                        "direction": "OUTBOUND",
+                        "accountCode": "LiLei_QF",
+                        "eventAt": "2026-10-10T19:13:58",
+                        "subject": "Hello",
+                        "attachmentCount": 0,
+                        "firstAttachmentNames": [],
+                        "outboundAttachments": [],
+                        "body": "Hi",
+                    },
+                    {
+                        "id": 1421,
+                        "source": "INBOUND_PROCESSING",
+                        "direction": "INBOUND",
+                        "accountCode": "LiLei_QF",
+                        "eventAt": "2026-12-21T06:16:35",
+                        "subject": "Docs",
+                        "attachmentCount": 2,
+                        "firstAttachmentNames": ["PhD.pdf", "Passport.pdf"],
+                        "outboundAttachments": [],
+                        "cleanedBody": "Attached.",
+                    },
+                ]
+            },
+            {"id": None, "version": 0, "state": None, "content": None},
+        ]
+        mock_client.list_inbound_attachments.return_value = [
+            {"id": 975, "fileName": "PhD.pdf", "contentType": "APPLICATION/PDF", "fileSize": 23628},
+            {"id": 976, "fileName": "Passport.pdf", "contentType": "APPLICATION/PDF", "fileSize": 192455},
+        ]
+        parser = self.bot.build_parser()
+        args = parser.parse_args(["fetch-thread", "--query", "Peter Friedman"])
+        buf = io.StringIO()
+        with patch.object(self.bot, "_require_client", return_value=mock_client):
+            with redirect_stdout(buf):
+                self.bot.cmd_fetch_thread(args)
+        output = json.loads(buf.getvalue())
+        self.assertEqual(len(output["messages"]), 2)
+        outbound_msg, inbound_msg = output["messages"]
+        self.assertEqual(outbound_msg["inboundAttachments"], [])
+        self.assertEqual(inbound_msg["inboundAttachmentNames"], ["PhD.pdf", "Passport.pdf"])
+        self.assertEqual(
+            inbound_msg["inboundAttachments"],
+            [
+                {"id": 975, "filename": "PhD.pdf", "contentType": "application/pdf", "size": 23628},
+                {"id": 976, "filename": "Passport.pdf", "contentType": "application/pdf", "size": 192455},
+            ],
+        )
+        mock_client.list_inbound_attachments.assert_called_once_with(1421, source="INBOUND_PROCESSING")
 
 
 if __name__ == "__main__":
