@@ -15387,14 +15387,14 @@ function mountExpertMaterialsInline(contactId, rootEl) {
     window.ExpertMaterials.configure({
         api,
         contextPath,
-        downloadZip: (contactId, attachmentIds) => downloadExpertMaterialsZip(contactId, attachmentIds),
+        downloadZip: (contactId, attachmentIds, options) => downloadExpertMaterialsZip(contactId, attachmentIds, options),
         labels: {
             documentType: (value) => labelDocumentType(value),
             documentStatus: (value) => labelDocumentStatus(value),
             fileSize: (value) => formatFileSize(value)
         }
     });
-    return window.ExpertMaterials.mount({ host, contactId: id, mode: "inline" });
+    return window.ExpertMaterials.mount({ host, contactId: id, mode: "inline", defaultFileMode: "TARGET" });
 }
 
 // I-4：原始 ES 专家没有 contactId 时不挂载网络材料组件，也不请求
@@ -22584,14 +22584,14 @@ function mcHostOpenMaterials(contactId) {
     window.ExpertMaterials.configure({
         api,
         contextPath,
-        downloadZip: (contactId, attachmentIds) => downloadExpertMaterialsZip(contactId, attachmentIds),
+        downloadZip: (contactId, attachmentIds, options) => downloadExpertMaterialsZip(contactId, attachmentIds, options),
         labels: {
             documentType: (value) => labelDocumentType(value),
             documentStatus: (value) => labelDocumentStatus(value),
             fileSize: (value) => formatFileSize(value)
         }
     });
-    window.ExpertMaterials.mount({ host, contactId: id, mode: "drawer" });
+    window.ExpertMaterials.mount({ host, contactId: id, mode: "drawer", defaultFileMode: "TARGET" });
     return true;
 }
 
@@ -22981,12 +22981,15 @@ async function mcHostOpenFollowUp(contactId) {
 const CALENDAR_DOWNLOAD_ROUTE = /^\/api\/mail\/conversations\/\d+\/messages\/\d+\/calendar-attachment$/;
 const CALENDAR_FILENAME_SAFE = /^meeting-\d{4}-\d{2}-\d{2}-(expert|[A-Za-z0-9-]{1,60})\.ics$/;
 
-async function downloadExpertMaterialsZip(contactId, attachmentIds) {
+async function downloadExpertMaterialsZip(contactId, attachmentIds, options) {
     if (!Number.isSafeInteger(contactId) || contactId <= 0) throw new Error("专家 ID 无效");
+    const payload = options && options.groupedByCategory
+        ? { attachmentIds, groupedByCategory: true }
+        : { attachmentIds };
     const response = await fetch(`${contextPath}/api/expert-contacts/${contactId}/materials/download-zip`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ attachmentIds })
+        body: JSON.stringify(payload)
     });
     await handleAuthResponse(response);
     if (!response.ok) {

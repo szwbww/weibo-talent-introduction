@@ -262,4 +262,44 @@ class ExpertMaterialArchiveServiceTest {
         }
         assertFalse(Files.exists(prepared!!))
     }
+
+    @Test
+    fun `groupedByCategory outputs directory structure for both single-dir and multi-dir selections`() {
+        val f = MaterialArchiveFixture(root)
+        val metadata = Mockito.mock(com.weibo.talentintroduction.document.repository.MaterialFileRepository::class.java)
+        val groupedArchive = ExpertMaterialArchiveService(f.material, f.attachments, metadata)
+        f.file(1, "raw-paper-a.pdf", "p1".toByteArray())
+        f.file(2, "raw-paper-b.pdf", "p2".toByteArray())
+        f.file(3, "N2003.pdf", "cv".toByteArray())
+        f.file(4, "bundle-merged.pdf", "merged".toByteArray())
+        f.file(5, "unclassified.pdf", "unknown".toByteArray())
+        Mockito.`when`(metadata.forContact(7)).thenReturn(
+            mapOf(
+                1L to com.weibo.talentintroduction.document.repository.MaterialFileMetadata(1, displayName = "论文.pdf", tags = listOf("论文")),
+                2L to com.weibo.talentintroduction.document.repository.MaterialFileMetadata(2, displayName = "论文.pdf", tags = listOf("论文")),
+                3L to com.weibo.talentintroduction.document.repository.MaterialFileMetadata(3, displayName = "N2003.pdf", tags = listOf("脱敏简历")),
+                4L to com.weibo.talentintroduction.document.repository.MaterialFileMetadata(4, tags = listOf("护照", "学位证明"))
+            )
+        )
+
+        // 同目录下选定多个文件：依然按目录输出且目录内重名自动去重
+        groupedArchive.withArchive(7, listOf(1, 2), groupedByCategory = true) { archive ->
+            ZipFile(archive.path.toFile()).use { zip ->
+                assertEquals(
+                    listOf("论文/论文.pdf", "论文/论文 (2).pdf"),
+                    zip.entries().asSequence().map { it.name }.toList()
+                )
+            }
+        }
+
+        // 跨目录多选：脱敏简历、论文、其他、未知各自归属对应目录
+        groupedArchive.withArchive(7, listOf(1, 3, 4, 5), groupedByCategory = true) { archive ->
+            ZipFile(archive.path.toFile()).use { zip ->
+                assertEquals(
+                    listOf("论文/论文.pdf", "脱敏简历/N2003.pdf", "其他/bundle-merged.pdf", "未知/unclassified.pdf"),
+                    zip.entries().asSequence().map { it.name }.toList()
+                )
+            }
+        }
+    }
 }

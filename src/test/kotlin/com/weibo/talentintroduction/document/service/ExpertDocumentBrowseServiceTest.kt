@@ -200,14 +200,47 @@ class ExpertDocumentBrowseServiceTest {
 
         val result = service.resolveForPreview(contactId, 1)
 
-        assertEquals("text/plain", result.contentType)
+        assertEquals("text/plain;charset=UTF-8", result.contentType)
     }
 
     @Test
-    fun `office file is not previewable`() {
+    fun `uppercase pdf mime is normalized and previewable`() {
         val contactId = 1L
-        val f = createTestFile("data.xlsx")
-        val att = attachment(1, 100, "data.xlsx", null, f)
+        val f = createTestFile("CV.pdf", "%PDF-1.4")
+        val att = attachment(1, 100, "CV.pdf", "APPLICATION/PDF", f)
+        stubReadyFile(contactId, 1, f, att)
+
+        val result = service.resolveForPreview(contactId, 1)
+
+        assertEquals("application/pdf", result.contentType)
+        assertNull(result.htmlBytes)
+    }
+
+    @Test
+    fun `docx office file renders safe html preview in browser`() {
+        val contactId = 1L
+        val f = storageDir.resolve("cv.docx")
+        org.apache.poi.xwpf.usermodel.XWPFDocument().use { doc ->
+            doc.createParagraph().createRun().setText("Hello <script>alert(1)</script> Expert")
+            Files.newOutputStream(f).use { doc.write(it) }
+        }
+        val att = attachment(1, 100, "cv.docx", "APPLICATION/VND.OPENXMLFORMATS-OFFICEDOCUMENT.WORDPROCESSINGML.DOCUMENT", f)
+        stubReadyFile(contactId, 1, f, att)
+
+        val result = service.resolveForPreview(contactId, 1)
+
+        assertEquals("text/html;charset=UTF-8", result.contentType)
+        val html = String(result.htmlBytes!!, Charsets.UTF_8)
+        assertTrue(html.contains("Hello &lt;script&gt;alert(1)&lt;/script&gt; Expert"))
+        assertFalse(html.contains("<script>alert(1)</script>"))
+        assertTrue(html.contains("./download"))
+    }
+
+    @Test
+    fun `binary archive file is not previewable`() {
+        val contactId = 1L
+        val f = createTestFile("bundle.zip")
+        val att = attachment(1, 100, "bundle.zip", "application/zip", f)
         stubReadyFile(contactId, 1, f, att)
 
         val ex = assertThrows(IllegalArgumentException::class.java) {

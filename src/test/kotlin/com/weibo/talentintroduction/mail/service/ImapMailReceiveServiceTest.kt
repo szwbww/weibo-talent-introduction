@@ -1071,6 +1071,63 @@ class ImapMailReceiveServiceTest {
         assertTrue(utf8Result.body.startsWith("感谢您的邮"), utf8Result.body)
     }
 
+    @Test
+    fun `inline and related embedded images are ignored while attachment images and inline pdfs are kept`() {
+        val session = Session.getInstance(Properties())
+        val related = MimeMultipart("related").apply {
+            addBodyPart(MimeBodyPart().apply {
+                setContent("<p>Hi</p><img src=\"cid:sig1\">", "text/html; charset=UTF-8")
+            })
+            // 带文件名的 inline 签名图
+            addBodyPart(MimeBodyPart().apply {
+                setContent(ByteArray(32) { 1 }, "IMAGE/PNG; name=\"image.png\"")
+                fileName = "image.png"
+                disposition = Part.INLINE
+                setHeader("Content-ID", "<sig1>")
+            })
+            // 缺少 Content-Disposition 的 multipart/related 内联图（仅 Content-Type 携带 name）
+            addBodyPart(MimeBodyPart().apply {
+                setContent(ByteArray(32) { 2 }, "image/png; name=\"image001.png\"")
+                setHeader("Content-Type", "image/png; name=\"image001.png\"")
+                removeHeader("Content-Disposition")
+            })
+        }
+        val mixed = MimeMultipart("mixed").apply {
+            addBodyPart(MimeBodyPart().apply { setContent(related) })
+            // 顶层无 disposition 但带 Content-ID 的内联图
+            addBodyPart(MimeBodyPart().apply {
+                setContent(ByteArray(32) { 3 }, "image/jpeg; name=\"logo.jpg\"")
+                setHeader("Content-Type", "image/jpeg; name=\"logo.jpg\"")
+                removeHeader("Content-Disposition")
+                setHeader("Content-ID", "<logo>")
+            })
+            // 真正的 attachment 图片（护照扫描件）→ 必须保留
+            addBodyPart(MimeBodyPart().apply {
+                setContent(ByteArray(64) { 4 }, "image/jpeg; name=\"passport.jpg\"")
+                fileName = "passport.jpg"
+                disposition = Part.ATTACHMENT
+            })
+            // Apple Mail 风格的 inline PDF 简历 → 必须保留
+            addBodyPart(MimeBodyPart().apply {
+                setContent("pdf-bytes".toByteArray(), "application/pdf; name=\"CV.pdf\"")
+                fileName = "CV.pdf"
+                disposition = Part.INLINE
+            })
+        }
+        val message = MimeMessage(session).apply {
+            setFrom(InternetAddress("expert@example.com"))
+            subject = "Re: Materials"
+            setContent(mixed)
+            saveChanges()
+        }
+        val roundTripped = roundTrip(message)
+
+        for (metadataOnly in listOf(false, true)) {
+            val received = convert(roundTripped, metadataOnly = metadataOnly)
+            assertEquals(listOf("passport.jpg", "CV.pdf"), received.attachments.map { it.fileName })
+        }
+    }
+
     private fun rawMimeMessage(headers: String, body: String): MimeMessage {
         val session = Session.getInstance(Properties())
         val raw = "$headers\r\n\r\n$body"

@@ -121,6 +121,65 @@ class ExpertMaterialServiceTest {
         assertFalse(trash.items.single().canAnalyze)
     }
 
+    @Test
+    fun `target mode categorizes files excludes expanded archive shell and exposes origin for every file`() {
+        val metadata = Mockito.mock(com.weibo.talentintroduction.document.repository.MaterialFileRepository::class.java)
+        val enhanced = ExpertMaterialService(
+            properties, expertDocumentRepository, mailAttachmentRepository,
+            mailRecordRepository, inboundMailProcessingRepository, mailAttachmentTransferRepository,
+            attachmentTransferService, mailAttachmentService, jdbc, fileMetadata = metadata
+        )
+        val now = LocalDateTime.now()
+        val zipPath = writeFile("source_downloads.zip").toString()
+        val cvPath = writeFile("raw-cv.pdf").toString()
+        val desensPath = writeFile("N2003.pdf").toString()
+        val paperPath = writeFile("1.pdf").toString()
+        val mergedPath = writeFile("merged.pdf").toString()
+        val newPassportPath = writeFile("passport.docx").toString()
+        val deletedPath = writeFile("trash.pdf").toString()
+
+        val rows = listOf(
+            legacyRow(10, 10, zipPath, now, "m10", 10, fileName = "source_downloads.zip", contentType = "application/zip"),
+            legacyRow(11, 11, cvPath, now, "m11", 11, fileName = "raw-cv.pdf", contentType = "APPLICATION/PDF"),
+            legacyRow(12, 12, desensPath, now, "m12", 12, fileName = "N2003.pdf", contentType = "application/pdf"),
+            legacyRow(13, 13, paperPath, now, "m13", 13, fileName = "1.pdf", contentType = "application/pdf"),
+            legacyRow(14, 14, mergedPath, now, "m14", 14, fileName = "merged.pdf", contentType = "application/pdf"),
+            legacyRow(15, 15, newPassportPath, now, "m15", 15, fileName = "passport.docx", contentType = "APPLICATION/VND.OPENXMLFORMATS-OFFICEDOCUMENT.WORDPROCESSINGML.DOCUMENT"),
+            legacyRow(16, 16, deletedPath, now, "m16", 16, fileName = "trash.pdf", contentType = "application/pdf")
+        )
+        Mockito.`when`(metadata.forContact(1)).thenReturn(
+            mapOf(
+                10L to com.weibo.talentintroduction.document.repository.MaterialFileMetadata(10, tags = listOf("压缩包", "论文")),
+                11L to com.weibo.talentintroduction.document.repository.MaterialFileMetadata(11, displayName = "专家简历.pdf", tags = listOf("简历CV")),
+                12L to com.weibo.talentintroduction.document.repository.MaterialFileMetadata(12, parentAttachmentId = 11, tags = listOf("脱敏简历")),
+                13L to com.weibo.talentintroduction.document.repository.MaterialFileMetadata(13, parentAttachmentId = 10, entryPath = "papers/1.pdf", tags = listOf("论文")),
+                14L to com.weibo.talentintroduction.document.repository.MaterialFileMetadata(14, tags = listOf("护照", "学位证明", "工作证明")),
+                16L to com.weibo.talentintroduction.document.repository.MaterialFileMetadata(16, deleted = true)
+            )
+        )
+
+        val page = enhanced.assemblePage(1, rows, emptyList(), 0, 500, null, null, null, null, "TARGET")
+        // 排除已拆解压缩包壳 10 与回收站 16，剩余 5 份并按固定目录序排列
+        assertEquals(listOf(11L, 12L, 13L, 14L, 15L), page.items.map { it.attachmentId })
+        val byId = page.items.associateBy { it.attachmentId }
+        assertEquals("简历CV", byId[11L]!!.category)
+        assertEquals("raw-cv.pdf", byId[11L]!!.originFileName)
+        assertEquals(ExpertMaterialService.ORIGIN_TYPE_ORIGINAL_FILE, byId[11L]!!.originType)
+        assertTrue(byId[11L]!!.canPreview, "大写 APPLICATION/PDF 必须支持浏览器预览")
+
+        assertEquals("脱敏简历", byId[12L]!!.category)
+        assertEquals("raw-cv.pdf", byId[12L]!!.originFileName)
+        assertEquals(ExpertMaterialService.ORIGIN_TYPE_DERIVED_FILE, byId[12L]!!.originType)
+
+        assertEquals("论文", byId[13L]!!.category)
+        assertEquals("source_downloads.zip", byId[13L]!!.originFileName)
+        assertEquals(ExpertMaterialService.ORIGIN_TYPE_ARCHIVE_ENTRY, byId[13L]!!.originType)
+
+        assertEquals("其他", byId[14L]!!.category)
+        assertEquals("未知", byId[15L]!!.category)
+        assertTrue(byId[15L]!!.canPreview, "DOCX 文件必须支持浏览器在线预览")
+    }
+
     // ------------------------------------------------------------------
     // helpers
     // ------------------------------------------------------------------
@@ -445,14 +504,15 @@ class ExpertMaterialServiceTest {
         mrMessageId: String?,
         mailRecordId: Long,
         mrAccountCode: String? = "account-a",
-        fileName: String = "legacy-cv.pdf"
+        fileName: String = "legacy-cv.pdf",
+        contentType: String? = "application/pdf"
     ): MaterialRow = MaterialRow(
         documentId = documentId,
         documentType = "CV",
         documentStatus = DocumentStatus.PENDING_REVIEW.name,
         attachmentId = attachmentId,
         fileName = fileName,
-        contentType = "application/pdf",
+        contentType = contentType,
         fileSize = 7L,
         storagePath = storagePath,
         attachmentCreatedAt = mrReceivedAt,

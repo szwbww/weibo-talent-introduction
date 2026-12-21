@@ -75,15 +75,6 @@ class DocumentTextExtractor(
         }
     }
 
-    private fun resolveContentType(attachment: MailAttachment): String {
-        if (!attachment.contentType.isNullOrBlank()) {
-            return attachment.contentType
-        }
-        val name = attachment.fileName.lowercase()
-        return when {
-            name.endsWith(".pdf") -> "application/pdf"
-            name.endsWith(".txt") || name.endsWith(".csv") || name.endsWith(".log") || name.endsWith(".md") -> "text/plain"
-            else -> "application/octet-stream"
-        }
-    }
+    private fun resolveContentType(attachment: MailAttachment): String =
+        MaterialPreviewSupport.normalizeContentType(attachment.contentType, attachment.fileName)
 }

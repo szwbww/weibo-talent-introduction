@@ -1352,7 +1352,7 @@ describe("expert-materials: I-4 app.js 宿主 —— 无 contactId 空态与真�
         assert.ok(result && typeof result.unmount === "function", "mount 返回带 unmount 的实例");
         await flush();
         assert.strictEqual(server.gets.length, 1, "挂载即发一次分页 GET");
-        assert.ok(server.gets[0].url.includes("/api/expert-contacts/77/materials?page=0&size=10"));
+        assert.ok(server.gets[0].url.includes("/api/expert-contacts/77/materials?page=0&size=500&mode=TARGET"));
         assert.ok(hostDiv.querySelector(".expert-materials"), "组件面板渲染进 data host");
         // 无效/缺失 contactId：不挂载、不发请求
         assert.strictEqual(await mountFn.call(sandbox, null, hostEl), null, "null contactId 返回 null 不挂载");
@@ -1865,11 +1865,14 @@ describe("expert-materials: ZIP 下载", () => {
         assert.strictEqual(requests[0].url, '/talent/api/expert-contacts/23/materials/download-zip');
         assert.strictEqual(requests[0].options.method, 'POST');
         assert.deepStrictEqual(JSON.parse(requests[0].options.body), { attachmentIds: [2, 5] });
+        await download(23, [2, 5], { groupedByCategory: true });
+        assert.deepStrictEqual(JSON.parse(requests[1].options.body), { attachmentIds: [2, 5], groupedByCategory: true });
         assert.strictEqual(nodes[0].attrs.download, 'materials-23.zip');
         assert.strictEqual(nodes[0].hidden, true);
         assert.strictEqual(timers[0].ms, 1000);
         timers[0].fn();
-        assert.deepStrictEqual(revoked, ['blob:zip']);
+        timers[1].fn();
+        assert.deepStrictEqual(revoked, ['blob:zip', 'blob:zip']);
         assert.strictEqual(nodes.length, 0);
         for (const status of [409, 413]) {
             response = { ok: false, status, statusText: 'Error', json: async () => ({ message: '请先获取或分批下载' }) };
@@ -1882,8 +1885,8 @@ describe("expert-materials: ZIP 下载", () => {
             authFailure = new Error('登录状态已失效');
             await assert.rejects(download(23, [2]), /登录状态已失效/);
         }
-        assert.strictEqual(clicked, 1);
-        assert.strictEqual(auth.length, 6);
+        assert.strictEqual(clicked, 2);
+        assert.strictEqual(auth.length, 7);
     });
 });
 
@@ -1929,17 +1932,112 @@ describe("文件标签与双模式", () => {
         const drawer = sandbox.ExpertMaterials.mount({host:b,contactId:1,mode:"drawer"});
         try {
             await flush();
-            click(a.querySelector('[data-mode="PARSED"]')); await flush();
-            assert.ok(server.lastGet().url.includes('mode=PARSED'));
-            assert.equal(b.querySelector('[data-mode="PARSED"]').getAttribute('aria-pressed'),'true');
+            click(a.querySelector('[data-mode="TARGET"]')); await flush();
+            assert.ok(server.lastGet().url.includes('mode=TARGET'));
+            assert.equal(b.querySelector('[data-mode="TARGET"]').getAttribute('aria-pressed'),'true');
             const tags = a.querySelector('[aria-label="文件标签"]'); tags.value='代表作'; tags.fire('change'); await flush();
             assert.equal(new URLSearchParams(server.lastGet().url.split('?')[1]).get('tag'),'代表作');
             assert.ok(a.querySelector('.em-file-tags').textContent.includes('代表作'));
             assert.ok(a.querySelector('.em-file').textContent.includes('研究内容说明'));
             assert.ok(!a.querySelector('.em-file').textContent.includes('OTHER'));
             assert.ok(!a.querySelector('.em-file').textContent.includes('CV'));
+            assert.equal(a.querySelector('[data-action="file-parse"]'), null, '不再渲染解析文件按钮');
             click(a.querySelector('[data-mode="TRASH"]')); await flush();
             assert.ok(server.lastGet().url.includes('mode=TRASH'));
         } finally { inline.unmount(); drawer.unmount(); }
+    });
+
+    it("目标文件按目录展示、非压缩包也显示来源原件、同目录多选按目录打包下载", async () => {
+        const server = new FakeServer({ count: 3 });
+        const originalGet = server.handleGet.bind(server);
+        server.handleGet = url => {
+            const result = originalGet(url);
+            result.items = [
+                {
+                    ...result.items[0],
+                    attachmentId: 101,
+                    fileName: "已重命名简历.pdf",
+                    originalFileName: "raw-cv.pdf",
+                    originFileName: "raw-cv.pdf",
+                    originType: "ORIGINAL_FILE",
+                    category: "简历CV",
+                    tags: ["简历CV"],
+                    storageState: "STORED",
+                    canDownload: true,
+                    canPreview: true,
+                    previewUrl: "/api/expert-contacts/1/attachments/101/preview"
+                },
+                {
+                    ...result.items[1],
+                    attachmentId: 102,
+                    fileName: "1.pdf",
+                    originalFileName: "1.pdf",
+                    originFileName: "bundle.zip",
+                    originType: "ARCHIVE_ENTRY",
+                    parentAttachmentId: 90,
+                    parentFileName: "bundle.zip",
+                    entryPath: "papers/1.pdf",
+                    category: "论文",
+                    tags: ["论文"],
+                    storageState: "STORED",
+                    canDownload: true,
+                    canPreview: true
+                },
+                {
+                    ...result.items[2],
+                    attachmentId: 103,
+                    fileName: "2.pdf",
+                    originalFileName: "2.pdf",
+                    originFileName: "bundle.zip",
+                    originType: "ARCHIVE_ENTRY",
+                    parentAttachmentId: 90,
+                    parentFileName: "bundle.zip",
+                    entryPath: "papers/2.pdf",
+                    category: "论文",
+                    tags: ["论文"],
+                    storageState: "STORED",
+                    canDownload: true,
+                    canPreview: true
+                }
+            ];
+            result.total = 3;
+            return result;
+        };
+        const zipCalls = [];
+        const sandbox = loadComponent(server);
+        sandbox.ExpertMaterials.configure({
+            downloadZip: async (contactId, ids, options) => {
+                zipCalls.push({ contactId, ids, options });
+            }
+        });
+        const host = sandbox.document.createElement("div");
+        sandbox.document.root.appendChild(host);
+        const view = sandbox.ExpertMaterials.mount({ host, contactId: 1, mode: "inline", defaultFileMode: "TARGET" });
+        try {
+            await flush();
+            const groups = host.querySelectorAll(".em-dir-group");
+            assert.equal(groups.length, 2, "按目录分为简历CV与论文两个目录");
+            assert.equal(groups[0].getAttribute("data-dir-key"), "简历CV");
+            assert.equal(groups[1].getAttribute("data-dir-key"), "论文");
+            const originTexts = host.querySelectorAll(".em-origin").map(n => n.textContent);
+            assert.ok(originTexts.includes("来源原件：raw-cv.pdf"), "非压缩包目标文件也显示来源原件");
+            assert.ok(originTexts.includes("来源原件：bundle.zip / papers/1.pdf"), "压缩包来源显示压缩包与条目路径");
+            assert.equal(host.querySelector('[data-action="file-parse"]'), null, "无解析文件按钮");
+
+            // 勾选「论文」目录复选框（同目录下选定多个文件）
+            const paperDirCheck = host.querySelector('.em-dir-checkbox[data-dir-key="论文"]');
+            paperDirCheck.checked = true;
+            change(paperDirCheck);
+            click(host.querySelector('[data-action="download-zip"]'));
+            await flush();
+            assert.equal(zipCalls.length, 1);
+            assert.deepStrictEqual(JSON.parse(JSON.stringify(zipCalls[0])), {
+                contactId: 1,
+                ids: [102, 103],
+                options: { groupedByCategory: true }
+            });
+        } finally {
+            view.unmount();
+        }
     });
 });

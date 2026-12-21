@@ -2,6 +2,7 @@ package com.weibo.talentintroduction.document.controller
 
 import com.weibo.talentintroduction.document.service.ExpertDocumentBrowseService
 import com.weibo.talentintroduction.document.service.ExpertDocumentFile
+import org.springframework.core.io.ByteArrayResource
 import org.springframework.core.io.FileSystemResource
 import org.springframework.core.io.Resource
 import org.springframework.http.ContentDisposition
@@ -47,6 +48,16 @@ class ExpertDocumentBrowseController(
         @PathVariable attachmentId: Long
     ): ResponseEntity<Resource> {
         val resource = service.resolveForPreview(contactId, attachmentId)
+        val htmlBytes = resource.htmlBytes
+        if (htmlBytes != null) {
+            return ResponseEntity.ok()
+                .contentType(MediaType.parseMediaType(resource.contentType))
+                .header(HttpHeaders.CONTENT_DISPOSITION, "inline")
+                .header("X-Content-Type-Options", "nosniff")
+                .header(HttpHeaders.CACHE_CONTROL, "no-store")
+                .contentLength(resource.fileSize)
+                .body(ByteArrayResource(htmlBytes))
+        }
         val fileResource = FileSystemResource(resource.path.toFile())
         return ResponseEntity.ok()
             .contentType(MediaType.parseMediaType(resource.contentType))
@@ -55,6 +66,7 @@ class ExpertDocumentBrowseController(
                     .filename(resource.fileName, StandardCharsets.UTF_8)
                     .build()
                     .toString())
+            .header("X-Content-Type-Options", "nosniff")
             .contentLength(resource.fileSize)
             .body(fileResource)
     }

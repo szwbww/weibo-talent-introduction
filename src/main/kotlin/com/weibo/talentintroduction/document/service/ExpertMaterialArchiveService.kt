@@ -1,5 +1,6 @@
 package com.weibo.talentintroduction.document.service
 
+import com.weibo.talentintroduction.document.repository.MaterialFileRepository
 import com.weibo.talentintroduction.mail.repository.MailAttachmentRepository
 import org.slf4j.LoggerFactory
 import org.springframework.http.HttpStatus
@@ -16,9 +17,15 @@ import java.util.zip.ZipOutputStream
 @Service
 class ExpertMaterialArchiveService(
     private val materialService: ExpertMaterialService,
-    private val attachmentRepository: MailAttachmentRepository
+    private val attachmentRepository: MailAttachmentRepository,
+    private val fileMetadata: MaterialFileRepository? = null
 ) {
-    fun withArchive(contactId: Long, attachmentIds: List<Long>, consume: (MaterialArchive) -> Unit) {
+    fun withArchive(
+        contactId: Long,
+        attachmentIds: List<Long>,
+        groupedByCategory: Boolean = false,
+        consume: (MaterialArchive) -> Unit
+    ) {
         require(contactId > 0 && attachmentIds.all { it > 0 }) { "专家及附件 ID 必须为正整数" }
         val ids = attachmentIds.distinct()
         require(ids.size in 1..MAX_FILES) { "一次请选择 1–500 份资料下载" }
@@ -41,14 +48,25 @@ class ExpertMaterialArchiveService(
                         total += size
                     }
                 }
+                val metaByAttachment = if (groupedByCategory) fileMetadata?.forContact(contactId).orEmpty() else emptyMap()
                 val target = createArchiveFile()
                 archivePath = target
-                val names = mutableSetOf<String>()
+                val flatNames = mutableSetOf<String>()
+                val dirNames = mutableMapOf<String, MutableSet<String>>()
                 var copiedTotal = 0L
                 ZipOutputStream(Files.newOutputStream(target).buffered(), UTF_8).use { zip ->
                     val buffer = ByteArray(64 * 1024)
                     files.forEachIndexed { index, file ->
-                        zip.putNextEntry(ZipEntry(uniqueName(file.attachment.fileName, ids[index], names)))
+                        val entryPath = if (groupedByCategory) {
+                            val info = metaByAttachment[ids[index]]
+                            val dir = sanitizeFolderName(MaterialCategoryCatalog.resolveCategory(info?.tags.orEmpty()))
+                            val used = dirNames.getOrPut(dir.lowercase(Locale.ROOT)) { mutableSetOf() }
+                            val rawName = info?.displayName?.takeIf { it.isNotBlank() } ?: file.attachment.fileName
+                            "$dir/${uniqueName(rawName, ids[index], used)}"
+                        } else {
+                            uniqueName(file.attachment.fileName, ids[index], flatNames)
+                        }
+                        zip.putNextEntry(ZipEntry(entryPath))
                         var copiedFile = 0L
                         Files.newInputStream(file.path).use { input ->
                             while (true) {
@@ -83,6 +101,12 @@ class ExpertMaterialArchiveService(
     }
 
     internal fun createArchiveFile(): Path = Files.createTempFile("expert-materials-", ".zip")
+
+    private fun sanitizeFolderName(category: String): String {
+        val cleaned = category.replace('\\', '/').replace('/', '_')
+            .replace(Regex("[\\p{Cc}<>:\"|?*]"), "_").trim().trimEnd('.', ' ')
+        return cleaned.ifBlank { MaterialCategoryCatalog.CATEGORY_UNKNOWN }
+    }
 
     private fun uniqueName(original: String, id: Long, used: MutableSet<String>): String {
         var name = original.replace('\\', '/').substringAfterLast('/')

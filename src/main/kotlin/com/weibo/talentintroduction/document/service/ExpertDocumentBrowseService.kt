@@ -28,7 +28,8 @@ data class DocumentFileResource(
     val fileName: String,
     val contentType: String,
     val path: Path,
-    val fileSize: Long
+    val fileSize: Long,
+    val htmlBytes: ByteArray? = null
 )
 
 /**
@@ -78,7 +79,7 @@ class ExpertDocumentBrowseService(
                 documentType = doc.documentType,
                 documentStatus = doc.documentStatus,
                 createdAt = doc.createdAt,
-                previewable = hasLocalFile && isPreviewable(contentType),
+                previewable = hasLocalFile && isPreviewable(contentType, attachment.fileName),
                 downloadUrl = if (hasLocalFile) {
                     "/api/expert-contacts/$contactId/attachments/${attachment.id}/download"
                 } else {
@@ -109,29 +110,30 @@ class ExpertDocumentBrowseService(
 
     fun resolveForPreview(contactId: Long, attachmentId: Long): DocumentFileResource {
         val resource = resolveForDownload(contactId, attachmentId)
-        val previewable = isPreviewable(resource.contentType)
+        val previewable = isPreviewable(resource.contentType, resource.fileName)
         require(previewable) { "File type '${resource.contentType}' is not previewable" }
+        if (MaterialPreviewSupport.isHtmlRendered(resource.contentType)) {
+            val bytes = MaterialPreviewSupport.renderHtmlPreview(
+                fileName = resource.fileName,
+                normalizedMime = resource.contentType,
+                path = resource.path,
+                downloadUrl = "./download"
+            )
+            return resource.copy(
+                contentType = "text/html;charset=UTF-8",
+                fileSize = bytes.size.toLong(),
+                htmlBytes = bytes
+            )
+        }
+        if (resource.contentType.startsWith("text/")) {
+            return resource.copy(contentType = "${resource.contentType};charset=UTF-8")
+        }
         return resource
     }
 
-    private fun resolveContentType(attachment: MailAttachment): String {
-        if (!attachment.contentType.isNullOrBlank()) {
-            return attachment.contentType
-        }
-        val name = attachment.fileName.lowercase()
-        return when {
-            name.endsWith(".pdf") -> "application/pdf"
-            name.endsWith(".png") -> "image/png"
-            name.endsWith(".jpg") || name.endsWith(".jpeg") -> "image/jpeg"
-            name.endsWith(".gif") -> "image/gif"
-            name.endsWith(".webp") -> "image/webp"
-            name.endsWith(".txt") || name.endsWith(".csv") || name.endsWith(".log") || name.endsWith(".md") -> "text/plain"
-            else -> "application/octet-stream"
-        }
-    }
+    private fun resolveContentType(attachment: MailAttachment): String =
+        MaterialPreviewSupport.normalizeContentType(attachment.contentType, attachment.fileName)
 
-    private fun isPreviewable(contentType: String): Boolean =
-        contentType == "application/pdf" ||
-        contentType.startsWith("image/") ||
-        contentType.startsWith("text/")
+    private fun isPreviewable(contentType: String, fileName: String = ""): Boolean =
+        MaterialPreviewSupport.isPreviewable(contentType, fileName)
 }

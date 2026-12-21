@@ -58,7 +58,7 @@ class ExpertMaterialController(
         val archive = archiveService ?: throw IllegalStateException("材料打包服务未接线")
         try {
             val ids = request.attachmentIds.map { requireNotNull(it) { "附件 ID 必须为正整数" } }
-            archive.withArchive(contactId, ids) { prepared ->
+            archive.withArchive(contactId, ids, request.groupedByCategory) { prepared ->
                 response.contentType = "application/zip"
                 response.setHeader(HttpHeaders.CONTENT_DISPOSITION,
                     ContentDisposition.attachment().filename(prepared.fileName).build().toString())
@@ -89,8 +89,9 @@ class ExpertMaterialController(
         @RequestParam(required = false) sourceId: Long?,
         @RequestParam(required = false) state: String?,
         @RequestParam(defaultValue = "ORIGINAL") mode: String = "ORIGINAL",
-        @RequestParam(required = false) tag: String? = null
-    ): ExpertMaterialPage = service.listMaterials(contactId, page, size, q, source, sourceId, state, mode, tag)
+        @RequestParam(required = false) tag: String? = null,
+        @RequestParam(required = false) category: String? = null
+    ): ExpertMaterialPage = service.listMaterials(contactId, page, size, q, source, sourceId, state, mode, tag, category)
 
     @PutMapping("/{attachmentId}/info")
     fun editFile(@PathVariable contactId: Long, @PathVariable attachmentId: Long, @RequestBody request: MaterialFileEdit): Map<String, Boolean> {
@@ -176,7 +177,10 @@ data class TransferRequest(
     val attachmentIds: List<Long>
 )
 
-data class MaterialArchiveRequest(val attachmentIds: List<Long?>)
+data class MaterialArchiveRequest(
+    val attachmentIds: List<Long?>,
+    val groupedByCategory: Boolean = false
+)
 
 data class ReconcileRequest(
     val dryRun: Boolean? = null

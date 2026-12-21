@@ -201,14 +201,12 @@ class ExpertMaterialService(
     // 内容类型与能力（供材料 items 判断）
     // ------------------------------------------------------------------
 
-    fun isPreviewableContentType(contentType: String): Boolean =
-        contentType == "application/pdf" ||
-            contentType.startsWith("image/") ||
-            contentType.startsWith("text/")
+    fun isPreviewableContentType(contentType: String, fileName: String = ""): Boolean =
+        MaterialPreviewSupport.isPreviewable(contentType, fileName)
 
     /** analysisSupported：只表示 PDF/text 格式可解析；未落地 PDF 仍可勾选后获取。 */
-    fun isAnalysisSupportedContentType(contentType: String): Boolean =
-        contentType == "application/pdf" || contentType.startsWith("text/")
+    fun isAnalysisSupportedContentType(contentType: String, fileName: String = ""): Boolean =
+        MaterialPreviewSupport.isAnalysisSupported(contentType, fileName)
 
     // ------------------------------------------------------------------
     // 材料列表读模型（I-1/I-4）
@@ -286,11 +284,13 @@ class ExpertMaterialService(
         sourceId: Long?,
         state: String?,
         mode: String = "ORIGINAL",
-        tag: String? = null
+        tag: String? = null,
+        category: String? = null
     ): ExpertMaterialPage {
-        require(mode in setOf("ORIGINAL", "PARSED", "TRASH")) { "Unknown material mode" }
+        require(mode in setOf("ORIGINAL", "TARGET", "PARSED", "TRASH")) { "Unknown material mode" }
         require(page >= 0) { "page must be >= 0" }
-        require(size in 1..MAX_PAGE_SIZE) { "size must be between 1 and $MAX_PAGE_SIZE" }
+        val maxPageSize = if (mode == "TARGET") TARGET_MAX_PAGE_SIZE else MAX_PAGE_SIZE
+        require(size in 1..maxPageSize) { "size must be between 1 and $maxPageSize" }
         val normalizedState = state?.takeIf { it.isNotBlank() }?.uppercase(Locale.ROOT)
         if (normalizedState != null) {
             require(normalizedState in STORAGE_STATES) {
@@ -307,7 +307,7 @@ class ExpertMaterialService(
         }
         val rows = loadMaterialRows(contactId)
         val candidates = loadProcessingCandidates(contactId)
-        return assemblePage(contactId, rows, candidates, page, size, q, source, sourceId, normalizedState, mode, tag)
+        return assemblePage(contactId, rows, candidates, page, size, q, source, sourceId, normalizedState, mode, tag, category)
     }
 
     /** 纯装配/过滤/分页/统计（同一快照内完成；summary 恒为该专家全体材料）。 */
@@ -322,52 +322,107 @@ class ExpertMaterialService(
         sourceId: Long?,
         state: String?,
         mode: String = "ORIGINAL",
-        tag: String? = null
+        tag: String? = null,
+        category: String? = null
     ): ExpertMaterialPage {
         val meta = fileMetadata?.forContact(contactId).orEmpty()
+        val rowsByAttachmentId = rows.associateBy { it.attachmentId }
+        val activeParentIdsWithChildren = meta.values
+            .filter { !it.deleted && it.parentAttachmentId != null }
+            .mapNotNull { it.parentAttachmentId }
+            .toSet()
+        val expandedArchiveIds = rows
+            .filter { row ->
+                row.attachmentId in activeParentIdsWithChildren &&
+                    MaterialCategoryCatalog.isArchiveFile(row.fileName, row.contentType)
+            }
+            .map { it.attachmentId }
+            .toSet()
+
         val eligibleRows = rows.filter { row ->
-            ExpertMaterialEligibility.isMaterial(row.fileName, row.contentType) &&
-                if (mode == "TRASH") meta[row.attachmentId]?.deleted == true
-                else meta[row.attachmentId]?.deleted != true && (if (mode == "PARSED") meta[row.attachmentId]?.parentAttachmentId != null else meta[row.attachmentId]?.parentAttachmentId == null)
+            if (!ExpertMaterialEligibility.isMaterial(row.fileName, row.contentType)) {
+                return@filter false
+            }
+            val info = meta[row.attachmentId]
+            val deleted = info?.deleted == true
+            when (mode) {
+                "TRASH" -> deleted
+                "PARSED" -> !deleted && info?.parentAttachmentId != null
+                "TARGET" -> !deleted && row.attachmentId !in expandedArchiveIds
+                else -> !deleted && info?.parentAttachmentId == null
+            }
         }
         val resolved = eligibleRows.map { row ->
             val entry = resolveItem(contactId, row, candidates)
             val info = meta[row.attachmentId]
             val deleted = info?.deleted == true
+            val parentId = info?.parentAttachmentId
+            val parentRow = parentId?.let { rowsByAttachmentId[it] }
+            val originFileName = parentRow?.fileName ?: if (parentId != null) "#$parentId" else row.fileName
+            val originType = when {
+                parentId == null -> ORIGIN_TYPE_ORIGINAL_FILE
+                (parentRow != null && MaterialCategoryCatalog.isArchiveFile(parentRow.fileName, parentRow.contentType)) ||
+                    !info.entryPath.isNullOrBlank() -> ORIGIN_TYPE_ARCHIVE_ENTRY
+                else -> ORIGIN_TYPE_DERIVED_FILE
+            }
+            val itemTags = info?.tags.orEmpty()
+            val resolvedCategory = MaterialCategoryCatalog.resolveCategory(itemTags)
             entry.copy(item = entry.item.copy(
                 fileName = info?.displayName ?: entry.item.fileName,
-                originalFileName = row.fileName, contentNote = info?.contentNote.orEmpty(), tags = info?.tags.orEmpty(),
-                parentAttachmentId = info?.parentAttachmentId, entryPath = info?.entryPath,
-                source = info?.parentAttachmentId?.let { parent -> rows.find { it.attachmentId == parent }?.let { resolveItem(contactId, it, candidates).item.source } } ?: entry.item.source,
-                parentFileName = rows.find { it.attachmentId == info?.parentAttachmentId }?.fileName,
-                deleted = deleted, extractionState = info?.extractionState ?: "PENDING", extractionError = info?.extractionError,
-                canDownload = !deleted && entry.item.canDownload, canPreview = !deleted && entry.item.canPreview,
-                canFetch = !deleted && entry.item.canFetch, canAnalyze = !deleted && entry.item.canAnalyze
+                originalFileName = row.fileName,
+                contentNote = info?.contentNote.orEmpty(),
+                tags = itemTags,
+                category = resolvedCategory,
+                originFileName = originFileName,
+                originType = originType,
+                parentAttachmentId = parentId,
+                entryPath = info?.entryPath,
+                source = parentRow?.let { resolveItem(contactId, it, candidates).item.source } ?: entry.item.source,
+                parentFileName = parentRow?.fileName,
+                deleted = deleted,
+                extractionState = info?.extractionState ?: "PENDING",
+                extractionError = info?.extractionError,
+                canDownload = !deleted && entry.item.canDownload,
+                canPreview = !deleted && entry.item.canPreview,
+                canFetch = !deleted && entry.item.canFetch,
+                canAnalyze = !deleted && entry.item.canAnalyze
             ))
         }
 
         val query = q?.trim()?.takeIf { it.isNotEmpty() }?.lowercase(Locale.ROOT)
+        val normalizedCategory = category?.trim()?.takeIf { it.isNotEmpty() }
         val filtered = resolved.filter { entry ->
             val item = entry.item
-            (query == null || (listOf(item.fileName, item.contentNote) + item.tags).any { it.lowercase(Locale.ROOT).contains(query) }) &&
+            (query == null || (listOf(item.fileName, item.originalFileName, item.originFileName, item.category, item.contentNote) + item.tags)
+                .any { it.lowercase(Locale.ROOT).contains(query) }) &&
                 (tag.isNullOrBlank() || (if (tag == "__untagged__") item.tags.isEmpty() else tag in item.tags)) &&
+                (normalizedCategory == null || item.category == normalizedCategory) &&
                 (source == null || (item.source?.type == source && item.source.id == sourceId)) &&
                 (state == null || item.storageState == state)
         }.sortedWith(
-            compareByDescending<ResolvedMaterial> { it.sortTime }
-                .thenByDescending { it.item.attachmentId }
+            if (mode == "TARGET") {
+                compareBy<ResolvedMaterial> { MaterialCategoryCatalog.categoryOrderIndex(it.item.category) }
+                    .thenByDescending { it.sortTime }
+                    .thenByDescending { it.item.attachmentId }
+            } else {
+                compareByDescending<ResolvedMaterial> { it.sortTime }
+                    .thenByDescending { it.item.attachmentId }
+            }
         )
 
         val total = filtered.size.toLong()
         val fromIndex = (page.toLong() * size).coerceAtMost(filtered.size.toLong()).toInt()
         val pageItems = filtered.drop(fromIndex).take(size).map { it.item }
+        val presentCategories = resolved.map { it.item.category }.toSet()
+        val availableCategories = MaterialCategoryCatalog.ORDERED_CATEGORIES.filter { it in presentCategories }
         return ExpertMaterialPage(
             items = pageItems,
             total = total,
             page = page,
             size = size,
             summary = summarize(resolved.map { it.row }),
-            availableTags = resolved.flatMap { it.item.tags }.distinct().sorted()
+            availableTags = resolved.flatMap { it.item.tags }.distinct().sorted(),
+            availableCategories = availableCategories
         )
     }
 
@@ -404,7 +459,7 @@ class ExpertMaterialService(
         val storageState = storageStateOf(row)
         val fileReady = isFileReady(row)
         val canDownload = fileReady && ownerValid
-        val analysisSupported = isAnalysisSupportedContentType(contentType)
+        val analysisSupported = isAnalysisSupportedContentType(contentType, row.fileName)
         return ResolvedMaterial(
             row = row,
             item = ExpertMaterialItem(
@@ -424,7 +479,7 @@ class ExpertMaterialService(
                     row.transferId != null &&
                     row.transferState in MailAttachmentTransfer.REQUESTABLE_STATES,
                 canDownload = canDownload,
-                canPreview = canDownload && isPreviewableContentType(contentType),
+                canPreview = canDownload && isPreviewableContentType(contentType, row.fileName),
                 analysisSupported = analysisSupported,
                 canAnalyze = analysisSupported && fileReady && ownerValid,
                 downloadUrl = if (canDownload) {
@@ -538,21 +593,8 @@ class ExpertMaterialService(
             accountCode = row.mrAccountCode
         )
 
-    private fun resolveContentType(row: MaterialRow): String {
-        if (!row.contentType.isNullOrBlank()) {
-            return row.contentType
-        }
-        val name = row.fileName.lowercase(Locale.ROOT)
-        return when {
-            name.endsWith(".pdf") -> "application/pdf"
-            name.endsWith(".png") -> "image/png"
-            name.endsWith(".jpg") || name.endsWith(".jpeg") -> "image/jpeg"
-            name.endsWith(".gif") -> "image/gif"
-            name.endsWith(".webp") -> "image/webp"
-            name.endsWith(".txt") || name.endsWith(".csv") || name.endsWith(".log") || name.endsWith(".md") -> "text/plain"
-            else -> "application/octet-stream"
-        }
-    }
+    private fun resolveContentType(row: MaterialRow): String =
+        MaterialPreviewSupport.normalizeContentType(row.contentType, row.fileName)
 
     /**
      * 状态口径（I-1/I-4）：有 transfer 行 → 该行状态；无 transfer 行（历史附件）
@@ -840,6 +882,10 @@ class ExpertMaterialService(
 
     companion object {
         const val MAX_PAGE_SIZE = 100
+        const val TARGET_MAX_PAGE_SIZE = 500
+        const val ORIGIN_TYPE_ORIGINAL_FILE = "ORIGINAL_FILE"
+        const val ORIGIN_TYPE_ARCHIVE_ENTRY = "ARCHIVE_ENTRY"
+        const val ORIGIN_TYPE_DERIVED_FILE = "DERIVED_FILE"
         const val SOURCE_TYPE_INBOUND_PROCESSING = "INBOUND_PROCESSING"
         const val SOURCE_TYPE_MAIL_RECORD = "MAIL_RECORD"
         const val SOURCE_TYPE_MANUAL_UPLOAD = "MANUAL_UPLOAD"
@@ -1001,6 +1047,9 @@ data class ExpertMaterialItem(
     val originalFileName: String = fileName,
     val contentNote: String = "",
     val tags: List<String> = emptyList(),
+    val category: String = MaterialCategoryCatalog.CATEGORY_UNKNOWN,
+    val originFileName: String = originalFileName,
+    val originType: String = ExpertMaterialService.ORIGIN_TYPE_ORIGINAL_FILE,
     val parentAttachmentId: Long? = null,
     val parentFileName: String? = null,
     val entryPath: String? = null,
@@ -1026,7 +1075,8 @@ data class ExpertMaterialPage(
     val page: Int,
     val size: Int,
     val summary: ExpertMaterialSummary,
-    val availableTags: List<String> = emptyList()
+    val availableTags: List<String> = emptyList(),
+    val availableCategories: List<String> = emptyList()
 )
 
 data class MaterialTransferItem(

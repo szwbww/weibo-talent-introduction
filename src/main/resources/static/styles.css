@@ -13997,3 +13997,22 @@ body[data-restricted-admin="true"] [data-action="send-manual-rich-reply"]{displa
 /* 草稿状态栏：清除格式与放弃草稿区分层次 */
 .mail-chat .mailbox-draft-status-row [data-action="mc-clear-format"]{color:#475569;border-color:#d8e1ef;background:#f8fafc;margin-right:4px}
 .mail-chat .mailbox-draft-status-row [data-action="mc-clear-format"]:hover:not(:disabled){color:#246aeb;border-color:#bfd0f4;background:#eef4ff}
+
+/* 目标文件目录视图与快捷分类标签 */
+.expert-materials .em-dir-tools{margin-left:auto;display:inline-flex;align-items:center;gap:6px}
+.expert-materials .em-dir-group{border:1px solid #e2e8f0;border-radius:8px;background:#fff;margin:8px 0;overflow:hidden}
+.expert-materials .em-dir-group.em-dir-open{border-color:#cbd5e1}
+.expert-materials .em-dir-head{display:flex;align-items:center;gap:8px;padding:8px 12px;background:#f8fafc;border-bottom:1px solid transparent}
+.expert-materials .em-dir-group.em-dir-open .em-dir-head{border-bottom-color:#e2e8f0}
+.expert-materials .em-dir-toggle{border:0;background:transparent;color:#475569;cursor:pointer;font-size:12px;line-height:1;padding:2px 4px;border-radius:4px}
+.expert-materials .em-dir-toggle:hover{background:#e2e8f0;color:#1e293b}
+.expert-materials .em-dir-checkbox{flex:none}
+.expert-materials .em-dir-name{font-size:12.5px;font-weight:600;color:#1e293b}
+.expert-materials .em-dir-count{font-size:11px;padding:1px 7px;border-radius:999px;background:#e2e8f0;color:#334155;font-weight:600}
+.expert-materials .em-dir-badge{font-size:10.5px;padding:1px 7px;border-radius:999px;background:#e0e7ff;color:#3730a3;font-weight:500}
+.expert-materials .em-dir-badge-warn{background:#fef3c7;color:#92400e}
+.expert-materials .em-dir-body{padding:0 12px}
+.expert-materials .em-origin{color:#475569}
+.em-tag-presets{display:flex;flex-wrap:wrap;gap:6px;margin-top:4px}
+.em-tag-preset{border:1px solid #cbd5e1;border-radius:999px;background:#f8fafc;color:#334155;font-size:11px;padding:2px 9px;cursor:pointer}
+.em-tag-preset:hover{border-color:#3b82f6;background:#eff6ff;color:#1e40af}

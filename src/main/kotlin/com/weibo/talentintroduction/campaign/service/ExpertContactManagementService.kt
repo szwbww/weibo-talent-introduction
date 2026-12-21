@@ -12,7 +12,9 @@ import com.weibo.talentintroduction.common.domain.ConversationStatus
 import com.weibo.talentintroduction.document.domain.ExpertDocument
 import com.weibo.talentintroduction.expert.service.ExpertIndexWriterService
 import com.weibo.talentintroduction.document.repository.ExpertDocumentRepository
+import com.weibo.talentintroduction.document.repository.MaterialFileRepository
 import com.weibo.talentintroduction.document.service.ExpertMaterialEligibility
+import com.weibo.talentintroduction.document.service.MaterialCategoryCatalog
 import com.weibo.talentintroduction.handoff.domain.ManualHandoff
 import com.weibo.talentintroduction.handoff.repository.ManualHandoffRepository
 import com.weibo.talentintroduction.mail.domain.MailAttachment
@@ -38,7 +40,8 @@ class ExpertContactManagementService(
     private val expertIndexWriterService: ExpertIndexWriterService,
     private val inboundMailProcessingRepository: InboundMailProcessingRepository,
     private val operatorActionLogService: OperatorActionLogService,
-    private val autoReplySettingService: AutoReplySettingService
+    private val autoReplySettingService: AutoReplySettingService,
+    private val fileMetadata: MaterialFileRepository? = null
 ) {
     fun listContacts(
         campaignId: Long?,
@@ -78,10 +81,19 @@ class ExpertContactManagementService(
         val documents = expertDocumentRepository.findAllByExpertContactIdOrderByCreatedAtAsc(contactId)
         val documentAttachments = mailAttachmentRepository
             .findAllById(documents.map { it.mailAttachmentId }).associateBy { it.id }
+        val meta = fileMetadata?.forContact(contactId).orEmpty()
+        val activeParentsWithChildren = meta.values
+            .filter { !it.deleted && it.parentAttachmentId != null }
+            .mapNotNull { it.parentAttachmentId }
+            .toSet()
         val materialDocuments = documents.filter { document ->
             val attachment = documentAttachments[document.mailAttachmentId]
                 ?: error("Attachment not found: ${document.mailAttachmentId}")
-            ExpertMaterialEligibility.isMaterial(attachment.fileName, attachment.contentType)
+            val info = meta[document.mailAttachmentId]
+            val deleted = info?.deleted == true
+            val expandedArchive = document.mailAttachmentId in activeParentsWithChildren &&
+                MaterialCategoryCatalog.isArchiveFile(attachment.fileName, attachment.contentType)
+            !deleted && !expandedArchive && ExpertMaterialEligibility.isMaterial(attachment.fileName, attachment.contentType)
         }
         val latestManualMailProcessing = inboundMailProcessingRepository
             .findFirstByExpertContactIdAndProcessStatusOrderByReceivedAtDesc(contactId, "MANUAL_REVIEW")

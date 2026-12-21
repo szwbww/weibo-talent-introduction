@@ -513,7 +513,8 @@ class ImapMailReceiveService(
         pathPrefix: String,
         metadataOnly: Boolean,
         deadlineNanos: Long,
-        counter: NodeCounter
+        counter: NodeCounter,
+        inMultipartRelated: Boolean = false
     ): NodeResult {
         counter.count++
         if (counter.count > properties.metadataMaxMimeNodes) {
@@ -530,6 +531,7 @@ class ImapMailReceiveService(
         if (isMultipart) {
             val multipart = part.content as? Multipart ?: return NodeResult("", false, emptyList())
             val joinAll = !part.isMimeType("multipart/alternative")
+            val childInRelated = inMultipartRelated || contentType == "multipart/related"
             val segmentTexts = ArrayList<String>()
             var anyTruncated = false
             val allAttachments = ArrayList<ReceivedMailAttachment>()
@@ -537,7 +539,7 @@ class ImapMailReceiveService(
             for (i in 0 until multipart.count) {
                 val child = multipart.getBodyPart(i)
                 val childPath = if (pathPrefix.isEmpty()) (i + 1).toString() else "$pathPrefix.${i + 1}"
-                val childResult = walk(child, context, childPath, metadataOnly, deadlineNanos, counter)
+                val childResult = walk(child, context, childPath, metadataOnly, deadlineNanos, counter, childInRelated)
                 if (childResult.bodyText.isNotBlank()) {
                     segmentTexts.add(childResult.bodyText)
                 }
@@ -557,6 +559,11 @@ class ImapMailReceiveService(
         val rawName = part.fileName
         val decodedName = rawName?.let { runCatching { MimeUtility.decodeText(it) }.getOrElse { _ -> it } }.orEmpty()
         if (!ExpertMaterialEligibility.isMaterial(decodedName, part.contentType)) {
+            return NodeResult("", false, emptyList())
+        }
+
+        // 内联签名图 / HTML 正文嵌图不属于专家材料，在读取流之前直接忽略。
+        if (isInlineEmbeddedImage(part, contentType, inMultipartRelated)) {
             return NodeResult("", false, emptyList())
         }
 
@@ -594,6 +601,33 @@ class ImapMailReceiveService(
         // 其余 message/*（rfc822/global/…）：嵌套消息的内容整体只作为「正文源」
         // 走有界读（等效旧的 readPartAsText 兜底），从不把内部附件拆出来。
         return NodeResult(readBoundedText(part, metadataOnly, deadlineNanos).let { it.text }, false, emptyList())
+    }
+
+    /**
+     * 过滤邮件内联签名图/HTML 嵌图：
+     * - 仅作用于 image MIME 类型，绝不影响 Apple Mail 等发出的 inline PDF/文档；
+     * - 显式 disposition=ATTACHMENT 的图片（护照、证书扫描件）一律保留；
+     * - disposition=INLINE 的图片，或缺少 disposition 但位于 multipart/related
+     *   或带 Content-ID 头的图片，判定为正文/签名嵌图，不登记为专家材料。
+     */
+    private fun isInlineEmbeddedImage(part: Part, contentType: String, inMultipartRelated: Boolean): Boolean {
+        if (!contentType.startsWith("image/")) {
+            return false
+        }
+        val disposition = runCatching { part.disposition }.getOrNull()?.trim()
+        val hasContentId = runCatching { part.getHeader("Content-ID") }
+            .getOrNull()
+            ?.any { !it.isNullOrBlank() } == true
+        if (Part.INLINE.equals(disposition, ignoreCase = true)) {
+            return true
+        }
+        if (inMultipartRelated && (!Part.ATTACHMENT.equals(disposition, ignoreCase = true) || hasContentId)) {
+            return true
+        }
+        if (disposition.isNullOrBlank() && hasContentId) {
+            return true
+        }
+        return false
     }
 
     /**

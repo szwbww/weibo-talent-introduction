@@ -44,10 +44,33 @@
     "use strict";
 
     const PAGE_SIZE = 10;
+    const TARGET_PAGE_SIZE = 500;
     const MAX_TRANSFER_IDS = 500;
     const DEFAULT_POLL_MS = 2000;
     const DEFAULT_DEBOUNCE_MS = 300;
     const ZIP_SELECTION_HINT = "筛选与翻页保留已选文件；请先获取到服务器，再下载压缩包";
+    const TARGET_ZIP_SELECTION_HINT = "目标文件按目录分类展示；多选下载压缩包将按目录结构输出";
+
+    const TARGET_CATEGORIES = [
+        { key: "简历CV", badge: "", warn: false },
+        { key: "脱敏简历", badge: "独立目录", warn: false },
+        { key: "护照", badge: "", warn: false },
+        { key: "学位证明", badge: "", warn: false },
+        { key: "工作证明", badge: "", warn: false },
+        { key: "论文", badge: "", warn: false },
+        { key: "专利", badge: "", warn: false },
+        { key: "荣誉证明", badge: "", warn: false },
+        { key: "会议报告", badge: "", warn: false },
+        { key: "项目经历", badge: "", warn: false },
+        { key: "其他", badge: "合并文件/杂项", warn: false },
+        { key: "未知", badge: "未分类/待核验", warn: true }
+    ];
+    const TARGET_CATEGORY_ORDER = TARGET_CATEGORIES.map((c) => c.key);
+    const QUICK_CATEGORY_TAGS = [
+        "简历CV", "脱敏简历", "护照", "学位证明", "工作证明",
+        "论文", "专利", "荣誉证明", "会议报告", "项目经历",
+        "合并文件", "其他", "待核验", "未知"
+    ];
 
     // 手动上传：业务上限唯一实值是 104857600 字节，前端 file.size 只是预检，
     // 后端 413 才是最终裁决（I-2/I-4）。
@@ -164,7 +187,7 @@
     // store
     // ------------------------------------------------------------------
 
-    function createStore(contactId) {
+    function createStore(contactId, defaultFileMode) {
         const store = {
             contactId,
             items: new Map(),       // attachmentId -> 合并后的服务器行（含页面无关数据）
@@ -173,9 +196,11 @@
             total: 0,               // 当前筛选下 total（服务器返回）
             summary: null,          // 全专家 summary（不受筛选影响）
             q: "",
-            fileMode: "ORIGINAL",
+            fileMode: defaultFileMode || "ORIGINAL",
             tag: "",
             availableTags: [],
+            availableCategories: [],
+            collapsedDirs: new Set(),
             fileBusy: null,
             sourceKey: "",          // "type:id" 或 ""
             state: "",              // 存储状态筛选或 ""
@@ -284,11 +309,32 @@
     // 请求
     // ------------------------------------------------------------------
 
+    function isTargetDirectoryView(store, view) {
+        return store.fileMode === "TARGET" && (!view || view.mode !== "selectionOnly");
+    }
+
+    function resolveItemCategory(item) {
+        if (item && typeof item.category === "string" && item.category.trim()) {
+            return item.category.trim();
+        }
+        const tags = Array.isArray(item && item.tags) ? item.tags.map((t) => String(t).trim()).filter(Boolean) : [];
+        if (!tags.length) return "未知";
+        if (tags.some((t) => t === "未知" || t === "待核验" || t === "无效" || t === "无效待核验")) return "未知";
+        if (tags.some((t) => t === "合并文件" || t === "个人证明合集")) return "其他";
+        const matched = tags.filter((t) => TARGET_CATEGORY_ORDER.includes(t) && t !== "其他" && t !== "未知");
+        const unique = [...new Set(matched)];
+        if (unique.length === 1) return unique[0];
+        if (unique.length >= 2) return "其他";
+        return "其他";
+    }
+
     function materialsUrl(store, page) {
         const query = new URLSearchParams();
+        const mode = store.fileMode || "ORIGINAL";
+        const size = mode === "TARGET" ? TARGET_PAGE_SIZE : PAGE_SIZE;
         query.set("page", String(page));
-        query.set("size", String(PAGE_SIZE));
-        query.set("mode", store.fileMode || "ORIGINAL");
+        query.set("size", String(size));
+        query.set("mode", mode);
         if (store.tag) query.set("tag", store.tag);
         const q = store.q.trim();
         if (q) query.set("q", q);
@@ -335,6 +381,7 @@
         store.total = Number.isFinite(Number(data && data.total)) ? Number(data.total) : items.length;
         store.summary = (data && data.summary) || store.summary;
         store.availableTags = (data && data.availableTags) || [];
+        store.availableCategories = (data && data.availableCategories) || [];
         store.loadedOnce = true;
         store.loadError = null;
         store.actionError = null;
@@ -467,7 +514,11 @@
         try {
             if (ids.length > MAX_TRANSFER_IDS) throw makeError("一次最多下载 500 份资料，请分批下载。");
             if (typeof cfg.downloadZip !== "function") throw makeError("压缩包下载不可用，请刷新页面后重试");
-            await cfg.downloadZip(store.contactId, ids);
+            if (store.fileMode === "TARGET") {
+                await cfg.downloadZip(store.contactId, ids, { groupedByCategory: true });
+            } else {
+                await cfg.downloadZip(store.contactId, ids);
+            }
         } catch (err) {
             if (stores.get(store.contactId) === store) {
                 store.actionError = (err && err.message) || "压缩包下载失败，请重试";
@@ -863,12 +914,21 @@
         });
         section.appendChild(stats);
         const modes = el("div", "em-modes", { "aria-label": "文件模式" });
-        [["ORIGINAL", "原始文件"], ["PARSED", "解析后文件"], ["TRASH", "回收站"]].forEach(([value, label]) => {
+        [["TARGET", "目标文件"], ["ORIGINAL", "原始文件"], ["TRASH", "回收站"]].forEach(([value, label]) => {
             const button = el("button", "button small", {type:"button", "data-action":"file-mode", "data-mode":value});
             text(button, label); modes.appendChild(button);
         });
+        const dirTools = el("div", "em-dir-tools");
+        const expandAllBtn = el("button", "button small", { type: "button", "data-action": "dir-expand-all" });
+        text(expandAllBtn, "展开全部");
+        const collapseAllBtn = el("button", "button small", { type: "button", "data-action": "dir-collapse-all" });
+        text(collapseAllBtn, "收起全部");
+        dirTools.appendChild(expandAllBtn);
+        dirTools.appendChild(collapseAllBtn);
+        modes.appendChild(dirTools);
         section.appendChild(modes);
         elements.modes = modes;
+        elements.dirTools = dirTools;
 
 
         const filters = el("div", "em-filters");
@@ -1133,15 +1193,21 @@
             if (item.deleted) action("file-restore", "恢复");
             else {
                 action("file-edit", "编辑信息");
-                if (!item.parentAttachmentId && item.canDownload) {
-                    if (item.extractionState === "DONE") { const done = el("small"); text(done, "已解析 · 查看解析后文件"); cell.appendChild(done); }
-                    else action("file-parse", store.fileBusy === item.attachmentId ? "正在解析…" : item.extractionState === "FAILED" ? "重试解析" : "解析文件");
-                }
                 action("file-delete", "删除");
             }
-            if (item.extractionError) { const error = el("small"); text(error, item.extractionError); cell.appendChild(error); }
         }
         return cell;
+    }
+
+    function formatOriginLabel(item) {
+        const originName = item.originFileName || item.parentFileName || item.originalFileName || item.fileName || "";
+        if (item.originType === "ARCHIVE_ENTRY" || item.entryPath) {
+            return item.entryPath ? `来源原件：${originName} / ${item.entryPath}` : `来源原件：${originName}`;
+        }
+        if (item.originType === "DERIVED_FILE" || item.parentAttachmentId) {
+            return `来源原件：${originName}`;
+        }
+        return `来源原件：${originName}`;
     }
 
     function buildFileCell(store, item) {
@@ -1155,8 +1221,10 @@
         if (!tags.children.length) text(tags,"未添加标签");
         file.appendChild(tags);
 
-        if (item.parentAttachmentId) {
-            const path = el("small"); text(path, `来源原件：${item.parentFileName || item.parentAttachmentId} / ${item.entryPath || ""}`); file.appendChild(path);
+        if (store.fileMode === "TARGET" || item.parentAttachmentId) {
+            const path = el("small", "em-origin");
+            text(path, formatOriginLabel(item));
+            file.appendChild(path);
         }
         return file;
     }
@@ -1183,7 +1251,7 @@
 
     function itemSnapshot(item) {
         return JSON.stringify([
-            item && item.tags, item && item.contentNote, item && item.extractionState, item && item.extractionError, item && item.deleted,
+            item && item.tags, item && item.category, item && item.originFileName, item && item.originType, item && item.contentNote, item && item.extractionState, item && item.extractionError, item && item.deleted,
             item && item.storageState,
             item && item.bytesDownloaded,
             item && item.actualSize,
@@ -1235,7 +1303,80 @@
         }
     }
 
+    function renderTargetDirectoryRows(store, view) {
+        const rowsEl = view.elements.rows;
+        rowsEl.textContent = "";
+        const groups = new Map();
+        TARGET_CATEGORY_ORDER.forEach((key) => groups.set(key, []));
+        store.pageOrder.forEach((id) => {
+            const item = byId(store, id);
+            if (!item) return;
+            const dirKey = resolveItemCategory(item);
+            if (!groups.has(dirKey)) groups.set(dirKey, []);
+            groups.get(dirKey).push(item);
+        });
+        const metaByKey = new Map(TARGET_CATEGORIES.map((c) => [c.key, c]));
+        groups.forEach((items, dirKey) => {
+            if (!items.length) return;
+            const collapsed = store.collapsedDirs.has(dirKey);
+            const group = el("div", collapsed ? "em-dir-group" : "em-dir-group em-dir-open", {
+                dataset: { dirKey }
+            });
+            const head = el("div", "em-dir-head");
+            const toggleBtn = el("button", "em-dir-toggle", {
+                type: "button",
+                "data-action": "dir-toggle",
+                "data-dir-key": dirKey,
+                "aria-expanded": String(!collapsed),
+                "aria-label": `${collapsed ? "展开" : "收起"} ${dirKey}`
+            });
+            text(toggleBtn, collapsed ? "▸" : "▾");
+            const selectableIds = items.filter((item) => rowSelectableForAnalysis(view, item)).map((item) => Number(item.attachmentId));
+            const selectedCount = selectableIds.filter((id) => store.selection.has(id)).length;
+            const dirCheck = el("input", "em-dir-checkbox", {
+                type: "checkbox",
+                "data-dir-key": dirKey,
+                "aria-label": `选择目录 ${dirKey}`
+            });
+            dirCheck.disabled = selectableIds.length === 0;
+            dirCheck.checked = selectableIds.length > 0 && selectedCount === selectableIds.length;
+            dirCheck.indeterminate = selectedCount > 0 && selectedCount < selectableIds.length;
+
+            const nameSpan = el("span", "em-dir-name");
+            text(nameSpan, dirKey);
+            const countSpan = el("span", "em-dir-count");
+            text(countSpan, `${items.length} 份`);
+
+            head.appendChild(toggleBtn);
+            head.appendChild(dirCheck);
+            head.appendChild(nameSpan);
+            head.appendChild(countSpan);
+
+            const meta = metaByKey.get(dirKey);
+            if (meta && meta.badge) {
+                const badge = el("span", meta.warn ? "em-dir-badge em-dir-badge-warn" : "em-dir-badge");
+                text(badge, meta.badge);
+                head.appendChild(badge);
+            }
+            group.appendChild(head);
+
+            const body = el("div", "em-dir-body");
+            if (collapsed) body.hidden = true;
+            items.forEach((item) => {
+                const fresh = buildRow(store, view, item);
+                fresh.dataset.emSnapshot = itemSnapshot(item);
+                body.appendChild(fresh);
+            });
+            group.appendChild(body);
+            rowsEl.appendChild(group);
+        });
+    }
+
     function renderRows(store, view) {
+        if (isTargetDirectoryView(store, view)) {
+            renderTargetDirectoryRows(store, view);
+            return;
+        }
         const rowsEl = view.elements.rows;
         const oldRows = rowsEl.children ? Array.from(rowsEl.children) : [];
         const existing = new Map();
@@ -1246,11 +1387,11 @@
         });
         const order = store.pageOrder.slice();
         const wantedIds = new Set(order);
-        // 1) 移除已不在本页的行
+        // 1) 移除已不在本页的行（或从目录模式切换回来时的目录节点）
         oldRows.forEach((rowEl) => {
             const id = Number(rowEl.dataset && rowEl.dataset.attachmentId);
-            if (!wantedIds.has(id) && rowEl.parentNode) {
-                rowEl.parentNode.removeChild(rowEl);
+            if ((rowEl.dataset && rowEl.dataset.attachmentId == null) || !wantedIds.has(id)) {
+                if (rowEl.parentNode) rowEl.parentNode.removeChild(rowEl);
             }
         });
         // 2) 追加缺失行 / 原位更新
@@ -1319,10 +1460,15 @@
         const elements = view.elements;
         const loading = store.loading && !store.loadedOnce;
         Array.from(elements.modes.children).forEach(button => {
-            if (button.getAttribute("data-mode") === store.fileMode) button.classList.add("primary"); else button.classList.remove("primary");
-            button.setAttribute("aria-pressed", String(button.getAttribute("data-mode") === store.fileMode));
+            const modeAttr = button.getAttribute && button.getAttribute("data-mode");
+            if (!modeAttr) return;
+            if (modeAttr === store.fileMode) button.classList.add("primary"); else button.classList.remove("primary");
+            button.setAttribute("aria-pressed", String(modeAttr === store.fileMode));
             button.disabled = !!store.fileBusy;
         });
+        if (elements.dirTools) {
+            elements.dirTools.hidden = !isTargetDirectoryView(store, view);
+        }
         const tagKey = JSON.stringify([store.availableTags, store.tag]);
         if (elements.tagSelect.dataset.optionsKey !== tagKey) {
             elements.tagSelect.textContent = "";
@@ -1411,9 +1557,18 @@
         });
 
         // pager
-        const totalPages = Math.max(1, Math.ceil(store.total / PAGE_SIZE));
+        const pageSize = store.fileMode === "TARGET" ? TARGET_PAGE_SIZE : PAGE_SIZE;
+        const totalPages = Math.max(1, Math.ceil(store.total / pageSize));
         const currentPage = Math.min(store.page, totalPages - 1);
-        text(elements.pagerInfo, `共 ${store.total} 份 · ${PAGE_SIZE} 条/页 · 第 ${currentPage + 1}/${totalPages} 页`);
+        if (isTargetDirectoryView(store, view)) {
+            const dirCount = new Set(store.pageOrder.map((id) => {
+                const item = byId(store, id);
+                return item ? resolveItemCategory(item) : null;
+            }).filter(Boolean)).size;
+            text(elements.pagerInfo, `共 ${store.total} 份目标文件 · ${dirCount} 个目录`);
+        } else {
+            text(elements.pagerInfo, `共 ${store.total} 份 · ${PAGE_SIZE} 条/页 · 第 ${currentPage + 1}/${totalPages} 页`);
+        }
         elements.prevBtn.disabled = store.page <= 0 || store.submitting;
         elements.nextBtn.disabled = store.page >= totalPages - 1 || store.submitting;
 
@@ -1434,6 +1589,7 @@
         if (elements.selectionCount && elements.transferBtn && elements.clearBtn) {
             const count = store.selection.size;
             text(elements.selectionCount, `已选 ${count} 份`);
+            const defaultHint = store.fileMode === "TARGET" ? TARGET_ZIP_SELECTION_HINT : ZIP_SELECTION_HINT;
             if (elements.selectionHint && store.zipDownloading) {
                 text(elements.selectionHint, "正在打包，请稍候");
             } else if (elements.selectionHint && store.note && !store.submitting) {
@@ -1441,7 +1597,7 @@
             } else if (elements.selectionHint && store.note) {
                 text(elements.selectionHint, "正在提交…");
             } else if (elements.selectionHint) {
-                text(elements.selectionHint, store.submitting ? "正在提交…" : ZIP_SELECTION_HINT);
+                text(elements.selectionHint, store.submitting ? "正在提交…" : defaultHint);
             }
             elements.clearBtn.disabled = count === 0 || store.submitting || store.zipDownloading;
             // 超过单次上限时不禁用主按钮：点击后在错误区明确提示分批获取，
@@ -1497,7 +1653,7 @@
         const head = el("div", "em-upload-head"); const title = el("h3");
         text(title, action === "file-edit" ? "编辑文件信息" : "删除文件"); head.appendChild(title); form.appendChild(head);
         const body = el("div", "em-upload-body");
-        const source = el("p"); text(source, `原始文件：${item.originalFileName || item.fileName}`); body.appendChild(source);
+        const source = el("p"); text(source, formatOriginLabel(item)); body.appendChild(source);
         function field(label, tag, value, max) {
             const wrap = el("label"); text(wrap,label);
             const input = el(tag,null,{"aria-label":label,maxlength:String(max)}); input.value = value;
@@ -1508,11 +1664,25 @@
             name = field("显示名称", "input", item.fileName,255); name.required = true;
             note = field("文件包含什么内容", "textarea", item.contentNote || "",4000);
             tags = field("文件标签（逗号分隔）", "input", (item.tags || []).join("，"),819);
+            const presets = el("div", "em-tag-presets");
+            QUICK_CATEGORY_TAGS.forEach((presetLabel) => {
+                const chip = el("button", "em-tag-preset", { type: "button" });
+                text(chip, presetLabel);
+                chip.addEventListener("click", () => {
+                    const current = tags.value.split(/[,，;；]/).map((t) => t.trim()).filter(Boolean);
+                    const idx = current.indexOf(presetLabel);
+                    if (idx >= 0) current.splice(idx, 1);
+                    else current.push(presetLabel);
+                    tags.value = current.join("，");
+                });
+                presets.appendChild(chip);
+            });
+            body.appendChild(presets);
         } else {
             const hint = el("p"); text(hint,"移入回收站，可恢复。默认保留关联文件及来源记录。"); body.appendChild(hint);
             if (!item.parentAttachmentId) {
                 const label = el("label"); cascade = el("input",null,{type:"checkbox"});
-                label.appendChild(cascade); label.appendChild(document.createTextNode("同时删除关联的解析后文件")); body.appendChild(label);
+                label.appendChild(cascade); label.appendChild(document.createTextNode("同时删除关联子文件")); body.appendChild(label);
             }
         }
         const error = el("p", "em-upload-error",{role:"alert"}); body.appendChild(error); form.appendChild(body);
@@ -1554,12 +1724,36 @@
                 store.fileMode = actionEl.getAttribute("data-mode"); store.tag = ""; store.selection.clear(); store.items.clear(); store.pageOrder = [];
                 fetchPage(store, {page:0, reason:"file-mode"}); return;
             }
-            if (["file-edit","file-delete","file-restore","file-parse"].includes(action)) {
+            if (action === "dir-toggle") {
+                event.stopPropagation();
+                const dirKey = actionEl.getAttribute("data-dir-key");
+                if (!dirKey) return;
+                if (store.collapsedDirs.has(dirKey)) store.collapsedDirs.delete(dirKey);
+                else store.collapsedDirs.add(dirKey);
+                store.views.forEach((v) => syncView(v, "dir-toggle"));
+                return;
+            }
+            if (action === "dir-expand-all") {
+                event.stopPropagation();
+                store.collapsedDirs.clear();
+                store.views.forEach((v) => syncView(v, "dir-toggle"));
+                return;
+            }
+            if (action === "dir-collapse-all") {
+                event.stopPropagation();
+                store.pageOrder.forEach((id) => {
+                    const item = byId(store, id);
+                    if (item) store.collapsedDirs.add(resolveItemCategory(item));
+                });
+                store.views.forEach((v) => syncView(v, "dir-toggle"));
+                return;
+            }
+            if (["file-edit","file-delete","file-restore"].includes(action)) {
                 event.stopPropagation();
                 const item = byId(store, actionEl.getAttribute("data-attachment-id"));
                 if (!item || store.fileBusy) return;
                 if (action === "file-edit" || action === "file-delete") openFileDialog(store,view,item,action);
-                else fileMutation(store,view,item,action === "file-parse" ? "parse" : "restore");
+                else fileMutation(store,view,item,"restore");
                 return;
             }
             if (action === "manual-upload") {
@@ -1611,6 +1805,20 @@
         const onChange = (event) => {
             const target = event.target;
             if (!target) return;
+            if (target.type === "checkbox" && target.classList && target.classList.contains("em-dir-checkbox")) {
+                const dirKey = target.getAttribute("data-dir-key");
+                if (!dirKey) return;
+                const dirIds = store.pageOrder.filter((id) => {
+                    const item = byId(store, id);
+                    return item && resolveItemCategory(item) === dirKey && rowSelectableForAnalysis(view, item);
+                });
+                if (target.checked) dirIds.forEach((id) => store.selection.add(id));
+                else dirIds.forEach((id) => store.selection.delete(id));
+                store.note = "";
+                store.actionError = null;
+                store.views.forEach((v) => syncView(v, "selection"));
+                return;
+            }
             if (target.type === "checkbox" && target.closest && target.closest(".em-row")) {
                 const rowEl = target.closest(".em-row");
                 const id = Number(rowEl && rowEl.dataset && rowEl.dataset.attachmentId);
@@ -1678,7 +1886,8 @@
             }
         };
         const onNext = () => {
-            const totalPages = Math.max(1, Math.ceil(store.total / PAGE_SIZE));
+            const pageSize = store.fileMode === "TARGET" ? TARGET_PAGE_SIZE : PAGE_SIZE;
+            const totalPages = Math.max(1, Math.ceil(store.total / pageSize));
             if (store.page < totalPages - 1 && !store.submitting) {
                 fetchPage(store, { page: store.page + 1, reason: "next" });
             }
@@ -1795,7 +2004,8 @@
         pruneDeadViews();
         let store = stores.get(contactId);
         if (!store) {
-            store = createStore(contactId);
+            const initialMode = options.defaultFileMode || "ORIGINAL";
+            store = createStore(contactId, initialMode);
             stores.set(contactId, store);
         }
         const view = createView(store, { mode: normalizeMode(options.mode) });

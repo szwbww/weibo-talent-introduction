@@ -541,15 +541,24 @@ class MailboxConversationRepository(
         }.toMap()
     }
 
-    /** 每位专家全体资料数（expert_document；不随账号范围/筛选变化）。 */
+    /** 每位专家「目标文件」有效资料数（排除已删与已拆解压缩包壳，与目标文件视图一致）。 */
     fun materialCountByContacts(contactIds: List<Long>): Map<Long, Long> {
         if (contactIds.isEmpty()) return emptyMap()
         val sql = """
             SELECT d.expert_contact_id AS expert_contact_id, COUNT(*) AS material_count
               FROM expert_document d
               JOIN mail_attachment a ON a.id = d.mail_attachment_id
+              LEFT JOIN expert_material_file f ON f.attachment_id = a.id
              WHERE d.expert_contact_id IN (:contactIds)
                AND ${ExpertMaterialEligibility.MATERIAL_SQL}
+               AND f.deleted_at IS NULL
+               AND NOT EXISTS (
+                   SELECT 1
+                     FROM expert_material_file child
+                    WHERE child.parent_attachment_id = a.id
+                      AND child.deleted_at IS NULL
+                      AND ${com.weibo.talentintroduction.document.service.MaterialCategoryCatalog.ARCHIVE_SQL}
+               )
              GROUP BY d.expert_contact_id
         """.trimIndent()
         return jdbcTemplate.query(sql, MapSqlParameterSource("contactIds", contactIds)) { rs, _ ->
