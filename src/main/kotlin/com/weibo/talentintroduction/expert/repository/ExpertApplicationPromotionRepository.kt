@@ -2,11 +2,29 @@ package com.weibo.talentintroduction.expert.repository
 
 import com.weibo.talentintroduction.expert.domain.ExpertApplicationPromotion
 import com.weibo.talentintroduction.mail.repository.CountryCount
+import org.springframework.data.jdbc.repository.query.Modifying
 import org.springframework.data.jdbc.repository.query.Query
 import org.springframework.data.repository.CrudRepository
 import java.time.LocalDateTime
 
 interface ExpertApplicationPromotionRepository : CrudRepository<ExpertApplicationPromotion, Long> {
+    @Modifying
+    @Query(
+        """
+        UPDATE expert_application_promotion
+           SET promotion_status = :status,
+               error_message = :errorMessage,
+               updated_at = :updatedAt
+         WHERE id = :id
+        """
+    )
+    fun updateStatusById(
+        id: Long,
+        status: String,
+        errorMessage: String?,
+        updatedAt: LocalDateTime
+    ): Int
+
     fun findFirstByExpertContactIdAndPromotionStatusOrderByCreatedAtDesc(
         expertContactId: Long,
         promotionStatus: String

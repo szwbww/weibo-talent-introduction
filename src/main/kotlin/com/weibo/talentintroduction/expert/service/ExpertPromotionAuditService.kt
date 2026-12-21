@@ -55,19 +55,14 @@ class ExpertPromotionAuditService(
 
     @Transactional(propagation = Propagation.REQUIRES_NEW)
     fun markSuccess(audit: ExpertApplicationPromotion?) {
-        if (audit == null) return
-        repository.save(audit.copy(promotionStatus = "SUCCESS", updatedAt = LocalDateTime.now()))
+        val id = audit?.id ?: return
+        // 仅更新状态列，不触碰外键列 expert_contact_id，避免外层事务持有 expert_contact 行锁时 InnoDB 外键校验自锁。
+        repository.updateStatusById(id, "SUCCESS", null, LocalDateTime.now())
     }
 
     @Transactional(propagation = Propagation.REQUIRES_NEW)
     fun markFailed(audit: ExpertApplicationPromotion?, message: String) {
-        if (audit == null) return
-        repository.save(
-            audit.copy(
-                promotionStatus = "FAILED",
-                errorMessage = message.take(2000),
-                updatedAt = LocalDateTime.now()
-            )
-        )
+        val id = audit?.id ?: return
+        repository.updateStatusById(id, "FAILED", message.take(2000), LocalDateTime.now())
     }
 }

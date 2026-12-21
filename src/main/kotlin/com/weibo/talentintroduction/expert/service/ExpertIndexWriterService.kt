@@ -23,6 +23,8 @@ import org.springframework.http.MediaType
 import org.springframework.web.client.HttpClientErrorException
 import org.springframework.http.HttpStatus
 import org.springframework.stereotype.Service
+import org.springframework.transaction.PlatformTransactionManager
+import org.springframework.transaction.support.TransactionTemplate
 import org.springframework.web.client.RestTemplate
 import java.nio.charset.StandardCharsets
 import java.time.Instant
@@ -39,10 +41,13 @@ class ExpertIndexWriterService(
     private val objectMapper: ObjectMapper,
     private val expertPromotionAuditService: ExpertPromotionAuditService,
     private val expertContactRepository: ExpertContactRepository,
-    private val archiveGuard: ExpertContactArchiveGuard? = null
+    private val archiveGuard: ExpertContactArchiveGuard? = null,
+    transactionManager: PlatformTransactionManager? = null
 ) {
     private val log = LoggerFactory.getLogger(ExpertIndexWriterService::class.java)
     private val dateFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")
+    private val transactionTemplate: TransactionTemplate? =
+        transactionManager?.let { TransactionTemplate(it) }
 
     companion object {
         /** 分类 bulk 单批上限（I2-2/Task 1）；实际批次大小由 backfill request.batchSize 控制。 */
@@ -414,7 +419,6 @@ class ExpertIndexWriterService(
         }
     }
 
-    @org.springframework.transaction.annotation.Transactional
     fun promoteToApplication(
         orcid: String,
         contact: ExpertContact,
@@ -423,71 +427,94 @@ class ExpertIndexWriterService(
         triggeredBy: String = TriggeredBy.SYSTEM,
         operatorName: String? = null
     ): Boolean {
-        if (archiveGuard?.lockIdentityIsActive(orcid) == false) return false
+        // 必须在获取 expert_contact FOR UPDATE 排他锁之前以 REQUIRES_NEW 写入 PENDING 审计行：
+        // expert_application_promotion.expert_contact_id 带外键约束，若在持 X 锁事务内开新事务 INSERT，
+        // InnoDB 外键校验申请的 S 锁会与外层事务自死锁。
+        if (archiveGuard?.isIdentityArchived(orcid) == true) return false
         val audit = expertPromotionAuditService.create(contact, orcid, sourceInboundId, triggeredBy, operatorName)
         val normalizedOrcid = ExpertIdNormalizer.normalize(orcid)
         val candidateIndex = expertIndexService.indexName(ExpertIndexLevel.CANDIDATE)
         val applicationIndex = expertIndexService.indexName(ExpertIndexLevel.APPLICATION)
 
-        val getUrl = "${properties.baseUrl}/$candidateIndex/_doc/$normalizedOrcid"
-        val candidateResponse = try {
-            restTemplate.exchange(
-                getUrl,
-                HttpMethod.GET,
-                HttpEntity(null, headers()),
-                JsonNode::class.java
-            ).body
-        } catch (e: Exception) {
-            expertPromotionAuditService.markFailed(audit, e.message ?: "Failed to read candidate index")
-            return false
-        }
+        var failureReason: String? = null
+        val promoted = try {
+            inTransaction {
+                if (archiveGuard?.lockIdentityIsActive(orcid) == false) {
+                    failureReason = "Expert contact is archived"
+                    return@inTransaction false
+                }
 
-        val source = candidateResponse?.path("_source") ?: run {
-            expertPromotionAuditService.markFailed(audit, "Candidate index document has no _source")
-            return false
-        }
+                val getUrl = "${properties.baseUrl}/$candidateIndex/_doc/$normalizedOrcid"
+                val candidateResponse = try {
+                    restTemplate.exchange(
+                        getUrl,
+                        HttpMethod.GET,
+                        HttpEntity(null, headers()),
+                        JsonNode::class.java
+                    ).body
+                } catch (e: Exception) {
+                    failureReason = e.message ?: "Failed to read candidate index"
+                    return@inTransaction false
+                }
 
-        val now = LocalDateTime.now().format(dateFormatter)
-        val firstReplyStr = firstReplyAt
-            .let { LocalDateTime.ofInstant(it, ZoneId.systemDefault()).format(dateFormatter) }
+                val source = candidateResponse?.path("_source")
+                if (source == null) {
+                    failureReason = "Candidate index document has no _source"
+                    return@inTransaction false
+                }
 
-        val doc = objectMapper.createObjectNode().apply {
-            source.fields().forEachRemaining { (key, value) ->
-                val copy: JsonNode = value.deepCopy()
-                replace(key, copy)
+                val now = LocalDateTime.now().format(dateFormatter)
+                val firstReplyStr = firstReplyAt
+                    .let { LocalDateTime.ofInstant(it, ZoneId.systemDefault()).format(dateFormatter) }
+
+                val doc = objectMapper.createObjectNode().apply {
+                    source.fields().forEachRemaining { (key, value) ->
+                        val copy: JsonNode = value.deepCopy()
+                        replace(key, copy)
+                    }
+                    put("currentConversationStatus", contact.currentStatus)
+                    put("applicationStatus", "ACTIVE")
+                    put("autoReplyEnabled", contact.autoReplyEnabled)
+                    put("firstReplyAt", firstReplyStr)
+                    put("lastReplyAt", firstReplyStr)
+                    put("expertContactId", contact.id ?: -1)
+                    put("campaignId", contact.campaignId)
+                    put("promotionSource", "INBOUND_REPLY")
+                    put("applicationPromotedAt", now)
+                    put("updatedAt", now)
+                }
+
+                val putUrl = "${properties.baseUrl}/$applicationIndex/_doc/$normalizedOrcid" +
+                    if (source.path("identityVerification").isObject) "?op_type=create" else ""
+                restTemplate.exchange(
+                    putUrl,
+                    HttpMethod.PUT,
+                    HttpEntity(toStringMap(doc), headers()),
+                    JsonNode::class.java
+                )
+                val removedFromCandidate = removeFromCandidateIndex(normalizedOrcid)
+                if (!removedFromCandidate) {
+                    failureReason = "Failed to remove candidate index document after application promotion"
+                    return@inTransaction false
+                }
+                true
             }
-            put("currentConversationStatus", contact.currentStatus)
-            put("applicationStatus", "ACTIVE")
-            put("autoReplyEnabled", contact.autoReplyEnabled)
-            put("firstReplyAt", firstReplyStr)
-            put("lastReplyAt", firstReplyStr)
-            put("expertContactId", contact.id ?: -1)
-            put("campaignId", contact.campaignId)
-            put("promotionSource", "INBOUND_REPLY")
-            put("applicationPromotedAt", now)
-            put("updatedAt", now)
-        }
-
-        val putUrl = "${properties.baseUrl}/$applicationIndex/_doc/$normalizedOrcid" +
-            if (source.path("identityVerification").isObject) "?op_type=create" else ""
-        return try {
-            restTemplate.exchange(
-                putUrl,
-                HttpMethod.PUT,
-                HttpEntity(toStringMap(doc), headers()),
-                JsonNode::class.java
-            )
-            val removedFromCandidate = removeFromCandidateIndex(normalizedOrcid)
-            if (!removedFromCandidate) {
-                expertPromotionAuditService.markFailed(audit, "Failed to remove candidate index document after application promotion")
-                return false
-            }
-            expertPromotionAuditService.markSuccess(audit)
-            true
         } catch (e: Exception) {
             expertPromotionAuditService.markFailed(audit, e.message ?: "Failed to write application index")
             throw e
         }
+
+        if (promoted) {
+            expertPromotionAuditService.markSuccess(audit)
+            return true
+        }
+        expertPromotionAuditService.markFailed(audit, failureReason ?: "Failed to promote to application index")
+        return false
+    }
+
+    private fun <T> inTransaction(block: () -> T): T {
+        val template = transactionTemplate ?: return block()
+        return template.execute { block() }!!
     }
 
     fun retryFailedPromotion(promotionId: Long): ExpertApplicationPromotion {
