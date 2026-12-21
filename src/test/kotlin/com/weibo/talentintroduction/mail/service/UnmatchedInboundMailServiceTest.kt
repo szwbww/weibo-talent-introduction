@@ -434,5 +434,7 @@ class UnmatchedInboundMailServiceTest {
         assertThrows(IllegalStateException::class.java) {
             service.bindToContact(recordId, contactId, "operator1", promoteToApplication = true)
         }
+        Mockito.verify(inboundMailProcessingRepository, Mockito.never()).lockPendingContact(contactId)
+        Mockito.verify(expertEmailAliasService, Mockito.never()).bindAlias(contactId, "alias@example.com", "MANUAL_BIND")
     }
 }

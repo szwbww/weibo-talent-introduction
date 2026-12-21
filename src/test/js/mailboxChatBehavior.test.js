@@ -2294,6 +2294,7 @@ describe("S-3/I-6 管理 overlay", () => {
         assert.strictEqual(error.hidden, false);
         assert.match(error.textContent, /部分变更未保存/);
         assert.strictEqual(saveBtn.disabled, false, "按钮恢复");
+        assert.strictEqual(saveBtn.textContent, "保存变更", "按钮文案恢复");
         assert.strictEqual(overlay.querySelector('[data-role="status-select"]').dataset.currentValue, "REPLIED", "失败端不回写");
         assert.strictEqual(overlay.querySelector('[data-role="level-select"]').dataset.currentValue, "RAW", "成功端回写");
         assert.ok(ctx.calls.status.some((s) => s.type === "error"));

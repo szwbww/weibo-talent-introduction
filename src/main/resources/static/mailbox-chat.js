@@ -8061,7 +8061,11 @@
                 hostShowStatus("专家状态和层级均未变化");
                 return;
             }
-            if (button) button.disabled = true;
+            const originalButtonText = button ? button.textContent : "";
+            if (button) {
+                button.disabled = true;
+                button.textContent = "保存中…";
+            }
             const operator = operatorName();
             const tasks = [];
             if (change.statusChanged) {
@@ -8070,6 +8074,7 @@
                     label: "专家状态",
                     run: () => hostApi()(`/api/expert-contacts/${contactId}/operator-status`, {
                         method: "POST",
+                        timeoutMs: 30000,
                         body: JSON.stringify({ operatorStatus: change.newStatus, operatorName: operator })
                     })
                 });
@@ -8080,6 +8085,7 @@
                     label: "专家层级",
                     run: () => hostApi()(`/api/expert-contacts/${contactId}/index-level`, {
                         method: "POST",
+                        timeoutMs: 30000,
                         body: JSON.stringify({ targetLevel: change.newLevel, operatorName: operator })
                     })
                 });
@@ -8087,44 +8093,50 @@
             const contact = instance.conversation.contact;
             // 严格串行提交：避免 operator-status 与 index-level 并发写同一 expert_contact 行触发丢失更新
             (async () => {
-                const results = [];
-                for (const task of tasks) {
-                    try {
-                        const data = await task.run();
-                        results.push({ kind: task.kind, label: task.label, ok: true, data });
-                    } catch (err) {
-                        results.push({ kind: task.kind, label: task.label, ok: false, error: err && err.message ? err.message : "请求失败" });
+                try {
+                    const results = [];
+                    for (const task of tasks) {
+                        try {
+                            const data = await task.run();
+                            results.push({ kind: task.kind, label: task.label, ok: true, data });
+                        } catch (err) {
+                            results.push({ kind: task.kind, label: task.label, ok: false, error: err && err.message ? err.message : "请求失败" });
+                        }
+                    }
+                    if (instance.disposed) return;
+                    const failures = results.filter((result) => !result.ok);
+                    const statusResult = results.find((result) => result.kind === "status");
+                    const levelResult = results.find((result) => result.kind === "level");
+                    const overlay = manageOverlayEl();
+                    // 逐端点回读：成功的端点更新 dataset/contact，失败端点保持原值
+                    if (contact) {
+                        if (change.statusChanged && statusResult && statusResult.ok) contact.operatorStatus = change.newStatus;
+                        if (change.levelChanged && levelResult && levelResult.ok) contact.currentIndexLevel = change.newLevel;
+                    }
+                    const statusSelect = overlay && overlay.querySelector ? overlay.querySelector('[data-role="status-select"]') : null;
+                    const levelSelect = overlay && overlay.querySelector ? overlay.querySelector('[data-role="level-select"]') : null;
+                    const statusOk = !change.statusChanged || !!(statusResult && statusResult.ok);
+                    const levelOk = !change.levelChanged || !!(levelResult && levelResult.ok);
+                    if (statusOk && statusSelect && statusSelect.dataset) statusSelect.dataset.currentValue = change.newStatus;
+                    if (levelOk && levelSelect && levelSelect.dataset) levelSelect.dataset.currentValue = change.newLevel;
+                    if (failures.length === 0) {
+                        clearManageError();
+                        hostShowStatus("专家信息已更新", "ok");
+                        renderHeader();
+                        // 层级变化可能影响 ES 标签读取层级：重读头部标签
+                        if (change.levelChanged) refreshHeaderExpertTags();
+                    } else {
+                        const detail = failures.map((failure) => `${failure.label}保存失败${failure.error ? `：${failure.error}` : ""}`).join("；");
+                        setManageError(failures.length === results.length ? detail : `部分变更未保存：${detail}`);
+                        hostShowStatus("专家信息保存失败，请重试", "error");
+                        if (failures.length < results.length) renderHeader();
+                    }
+                } finally {
+                    if (button) {
+                        button.disabled = false;
+                        button.textContent = originalButtonText || "保存变更";
                     }
                 }
-                if (instance.disposed) return;
-                const failures = results.filter((result) => !result.ok);
-                const statusResult = results.find((result) => result.kind === "status");
-                const levelResult = results.find((result) => result.kind === "level");
-                const overlay = manageOverlayEl();
-                // 逐端点回读：成功的端点更新 dataset/contact，失败端点保持原值
-                if (contact) {
-                    if (change.statusChanged && statusResult && statusResult.ok) contact.operatorStatus = change.newStatus;
-                    if (change.levelChanged && levelResult && levelResult.ok) contact.currentIndexLevel = change.newLevel;
-                }
-                const statusSelect = overlay && overlay.querySelector ? overlay.querySelector('[data-role="status-select"]') : null;
-                const levelSelect = overlay && overlay.querySelector ? overlay.querySelector('[data-role="level-select"]') : null;
-                const statusOk = !change.statusChanged || !!(statusResult && statusResult.ok);
-                const levelOk = !change.levelChanged || !!(levelResult && levelResult.ok);
-                if (statusOk && statusSelect && statusSelect.dataset) statusSelect.dataset.currentValue = change.newStatus;
-                if (levelOk && levelSelect && levelSelect.dataset) levelSelect.dataset.currentValue = change.newLevel;
-                if (failures.length === 0) {
-                    clearManageError();
-                    hostShowStatus("专家信息已更新", "ok");
-                    renderHeader();
-                    // 层级变化可能影响 ES 标签读取层级：重读头部标签
-                    if (change.levelChanged) refreshHeaderExpertTags();
-                } else {
-                    const detail = failures.map((failure) => `${failure.label}保存失败${failure.error ? `：${failure.error}` : ""}`).join("；");
-                    setManageError(failures.length === results.length ? detail : `部分变更未保存：${detail}`);
-                    hostShowStatus("专家信息保存失败，请重试", "error");
-                    if (failures.length < results.length) renderHeader();
-                }
-                if (button) button.disabled = false;
             })();
         }
 

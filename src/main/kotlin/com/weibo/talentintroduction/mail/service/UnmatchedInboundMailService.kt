@@ -12,7 +12,9 @@ import com.weibo.talentintroduction.mail.repository.InboundMailProcessingReposit
 import com.weibo.talentintroduction.mail.repository.MailRecordRepository
 import com.weibo.talentintroduction.mail.repository.MailSenderAccountRepository
 import org.springframework.stereotype.Service
+import org.springframework.transaction.PlatformTransactionManager
 import org.springframework.transaction.annotation.Transactional
+import org.springframework.transaction.support.TransactionTemplate
 import java.time.LocalDateTime
 import java.time.ZoneId
 
@@ -26,8 +28,11 @@ class UnmatchedInboundMailService(
     private val expertIndexWriterService: ExpertIndexWriterService,
     private val operatorActionLogService: OperatorActionLogService,
     /** 04：绑定后按已有 processing-owner 附件幂等补 ExpertDocument（开关启用时；零文件 I/O）。 */
-    private val mailAttachmentService: MailAttachmentService
+    private val mailAttachmentService: MailAttachmentService,
+    transactionManager: PlatformTransactionManager? = null
 ) {
+    private val transactionTemplate: TransactionTemplate? =
+        transactionManager?.let { TransactionTemplate(it) }
     fun listManualReviewQueue(
         reasonType: String? = null,
         email: String? = null,
@@ -152,84 +157,106 @@ class UnmatchedInboundMailService(
             query, query, query
         )
 
-    @Transactional
     fun bindToContact(
         recordId: Long,
         contactId: Long,
         resolvedBy: String,
         promoteToApplication: Boolean = false
     ): InboundMailProcessing {
-        val record = inboundMailProcessingRepository.findById(recordId)
+        val preRecord = inboundMailProcessingRepository.findById(recordId)
             .orElseThrow { error("Inbound mail processing not found: $recordId") }
-        require(record.expertContactId == null) { "Already bound to a contact" }
+        require(preRecord.expertContactId == null) { "Already bound to a contact" }
 
-        check(inboundMailProcessingRepository.lockPendingContact(contactId) == contactId) {
-            "Expert contact not found: $contactId"
-        }
-        val contact = expertContactRepository.findById(contactId)
+        val preContact = expertContactRepository.findById(contactId)
             .orElseThrow { error("Expert contact not found: $contactId") }
 
-        expertEmailAliasService.bindAlias(
-            expertContactId = contactId,
-            email = record.fromEmail,
-            source = "MANUAL_BIND"
-        )
-
-        var currentContact = contact.copy(needsManualAttention = true)
-        if (promoteToApplication && !contact.applicationIndexed) {
-            val now = record.receivedAt
-            val firstReplyAt = contact.firstReplyAt ?: now
-            val updatedContact = contact.copy(firstReplyAt = firstReplyAt)
+        // ES 晋级必须在持有 expert_contact 行锁的事务外执行，避免 promoteToApplication 内
+        // REQUIRES_NEW 写 expert_application_promotion 的外键 S 锁与外层 FOR UPDATE X 锁自死锁。
+        var promotedFirstReplyAt: LocalDateTime? = null
+        if (promoteToApplication && !preContact.applicationIndexed) {
+            val firstReplyAt = preContact.firstReplyAt ?: preRecord.receivedAt
+            val updatedContact = preContact.copy(firstReplyAt = firstReplyAt)
             val ok = expertIndexWriterService.promoteToApplication(
-                orcid = contact.orcidId,
+                orcid = preContact.orcidId,
                 contact = updatedContact,
                 firstReplyAt = firstReplyAt.toInstant(ZoneId.systemDefault().rules.getOffset(firstReplyAt)),
                 triggeredBy = TriggeredBy.OPERATOR,
                 operatorName = resolvedBy
             )
-            if (ok) {
-                currentContact = updatedContact.copy(applicationIndexed = true, currentIndexLevel = "APPLICATION")
-            } else {
+            if (!ok) {
                 error("Failed to promote expert to Application index")
             }
+            promotedFirstReplyAt = firstReplyAt
         }
 
-        expertContactRepository.save(currentContact)
+        return inTransaction {
+            val record = inboundMailProcessingRepository.findById(recordId)
+                .orElseThrow { error("Inbound mail processing not found: $recordId") }
+            require(record.expertContactId == null) { "Already bound to a contact" }
 
-        val now = LocalDateTime.now()
-        check(inboundMailProcessingRepository.bindPendingContact(recordId, contactId, now) == 1) {
-            "Inbound mail changed concurrently: $recordId"
+            check(inboundMailProcessingRepository.lockPendingContact(contactId) == contactId) {
+                "Expert contact not found: $contactId"
+            }
+            val contact = expertContactRepository.findById(contactId)
+                .orElseThrow { error("Expert contact not found: $contactId") }
+
+            expertEmailAliasService.bindAlias(
+                expertContactId = contactId,
+                email = record.fromEmail,
+                source = "MANUAL_BIND"
+            )
+
+            var currentContact = contact.copy(needsManualAttention = true)
+            if (promotedFirstReplyAt != null && !contact.applicationIndexed) {
+                currentContact = currentContact.copy(
+                    firstReplyAt = contact.firstReplyAt ?: promotedFirstReplyAt,
+                    applicationIndexed = true,
+                    currentIndexLevel = "APPLICATION"
+                )
+            }
+
+            expertContactRepository.save(currentContact)
+
+            val now = LocalDateTime.now()
+            check(inboundMailProcessingRepository.bindPendingContact(recordId, contactId, now) == 1) {
+                "Inbound mail changed concurrently: $recordId"
+            }
+            val saved = inboundMailProcessingRepository.findById(recordId).orElseThrow {
+                error("Inbound mail processing not found: $recordId")
+            }
+
+            // 04（I-3/I-4）：开关启用时，按已有 processing-owner 附件幂等补 ExpertDocument——
+            // 复用同一 attachmentId、零文件 I/O、不搬迁 owner/路径、不改 review/document
+            // 状态；历史已绑定未建档数据不在此猜测回填（06 显式关联修复入口处理）。
+            mailAttachmentService.ensureDocumentsForProcessingAttachments(recordId, contactId)
+
+            operatorActionLogService.record(
+                targetType = "INBOUND_MAIL_PROCESSING",
+                targetId = recordId,
+                actionType = OperatorActionType.BIND_INBOUND_MAIL,
+                expertContactId = contactId,
+                inboundProcessingId = recordId,
+                before = mapOf(
+                    "expertContactId" to null,
+                    "processStatus" to record.processStatus,
+                    "processReason" to record.processReason
+                ),
+                after = mapOf(
+                    "expertContactId" to contactId,
+                    "processStatus" to saved.processStatus,
+                    "processReason" to saved.processReason
+                ),
+                operatorName = resolvedBy,
+                note = "Bound unmatched inbound mail to expert contact $contactId"
+            )
+
+            saved
         }
-        val saved = inboundMailProcessingRepository.findById(recordId).orElseThrow {
-            error("Inbound mail processing not found: $recordId")
-        }
+    }
 
-        // 04（I-3/I-4）：开关启用时，按已有 processing-owner 附件幂等补 ExpertDocument——
-        // 复用同一 attachmentId、零文件 I/O、不搬迁 owner/路径、不改 review/document
-        // 状态；历史已绑定未建档数据不在此猜测回填（06 显式关联修复入口处理）。
-        mailAttachmentService.ensureDocumentsForProcessingAttachments(recordId, contactId)
-
-        operatorActionLogService.record(
-            targetType = "INBOUND_MAIL_PROCESSING",
-            targetId = recordId,
-            actionType = OperatorActionType.BIND_INBOUND_MAIL,
-            expertContactId = contactId,
-            inboundProcessingId = recordId,
-            before = mapOf(
-                "expertContactId" to null,
-                "processStatus" to record.processStatus,
-                "processReason" to record.processReason
-            ),
-            after = mapOf(
-                "expertContactId" to contactId,
-                "processStatus" to saved.processStatus,
-                "processReason" to saved.processReason
-            ),
-            operatorName = resolvedBy,
-            note = "Bound unmatched inbound mail to expert contact $contactId"
-        )
-
-        return saved
+    private fun <T> inTransaction(block: () -> T): T {
+        val template = transactionTemplate ?: return block()
+        return template.execute { block() }!!
     }
 
     @Transactional

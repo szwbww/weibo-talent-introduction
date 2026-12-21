@@ -76,8 +76,10 @@ class ExpertIndexLevelOperationServiceTest {
         assertEquals("APPLICATION", result.currentIndexLevel)
         assertTrue(result.applicationIndexed)
         assertEquals("INVITED", result.operatorStatus)
-        Mockito.verify(expertContactRepository).lockByIdForUpdate(1L)
-        Mockito.verify(expertContactRepository).updateIndexLevelById(1L, "APPLICATION", true)
+        val order = Mockito.inOrder(expertIndexWriterService, expertContactRepository)
+        order.verify(expertIndexWriterService).promoteToApplication("0000-0001", c, expectedInstant, null, "OPERATOR", null)
+        order.verify(expertContactRepository).lockByIdForUpdate(1L)
+        order.verify(expertContactRepository).updateIndexLevelById(1L, "APPLICATION", true)
         Mockito.verify(expertContactRepository, Mockito.never()).save(Mockito.any(ExpertContact::class.java))
     }
 

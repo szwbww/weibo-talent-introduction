@@ -162,7 +162,6 @@ class PendingMailOperationService(
         )
     }
 
-    @Transactional
     fun changeIndexLevel(
         inboundProcessingId: Long,
         targetLevel: String,
