@@ -14,7 +14,7 @@ import java.time.LocalDateTime
 import java.util.Locale
 
 /**
- * rnd-v3-20260927 专家研发类型分类策略（I1-1 ~ I1-4，M-2）。
+ * rnd-v4-20261221 专家研发类型分类策略（I1-1 ~ I1-4，M-2 + Plan 04）。
  *
  * 确定性的纯函数：同一输入 + 同一 [clock] 产出逐字一致的结果；只有
  * [ExpertClassification.classifiedAt] 来自注入的 [clock]。
@@ -48,8 +48,13 @@ class ExpertClassificationService(
                 containsTerm(normalized.keyword, it) ||
                 containsTerm(normalized.supplementalRoles, it)
         }
+        val medicalAffiliation = MEDICAL_DOMAIN_TERMS.any { term ->
+            containsMedicalTerm(normalized.employment, term) ||
+                containsMedicalTerm(normalized.institution, term) ||
+                containsMedicalTerm(normalized.supplementalRoles, term)
+        }
         val medicalDomain = MEDICAL_DOMAIN_TERMS.any { term ->
-            normalized.allText.any { containsTerm(it, term) }
+            normalized.allText.any { containsMedicalTerm(it, term) }
         }
         val whitelist = WHITELIST_TERMS.any { term ->
             normalized.allText.any { containsTerm(it, term) }
@@ -57,6 +62,17 @@ class ExpertClassificationService(
         val serviceRole = SERVICE_ROLE_TERMS.any { containsTerm(normalized.employment, it) }
         val targetShare = normalized.targetFieldShare
         val medicineShare = normalized.medicineShare
+        val isRetainedTargetPrimaryDiscipline = normalized.primaryFieldId != null && (
+            normalized.primaryFieldId in SubjectScopeCatalog.coreTargetOpenAlexFieldIds() ||
+                (normalized.primaryFieldId == "31" &&
+                    normalized.primarySubfieldId != null &&
+                    normalized.primarySubfieldId in SubjectScopeCatalog.retainedPhysicsOpenAlexSubfieldIds())
+            )
+        val strongEngineeringMedicalTextExempt = isRetainedTargetPrimaryDiscipline &&
+            normalized.institutionType != "healthcare" &&
+            !medicalAffiliation &&
+            (targetShare ?: 0.0) >= STRONG_ENGINEERING_SHARE_THRESHOLD &&
+            (medicineShare ?: 0.0) < MEDICAL_TEXT_EXEMPT_MAX_MEDICINE_SHARE
         val clinicalPrimaryField = normalized.discovery &&
             normalized.primaryFieldId != null &&
             normalized.primaryFieldId in CLINICAL_OPENALEX_FIELD_IDS &&
@@ -87,7 +103,8 @@ class ExpertClassificationService(
             clinical -> ExpertType.SERVICE_ONLY to listOf(E_CLINICAL_ROLE)
             clinicalPrimaryField -> ExpertType.OUT_OF_SCOPE to listOf(E_RND_MEDICAL_PRIMARY_FIELD)
             healthcareClinical -> ExpertType.OUT_OF_SCOPE to listOf(E_HEALTHCARE_CLINICAL_INSTITUTION)
-            medicalDomain && !whitelist -> ExpertType.OUT_OF_SCOPE to listOf(E_MEDICAL_DOMAIN_NO_WHITELIST)
+            medicalDomain && !whitelist && !strongEngineeringMedicalTextExempt ->
+                ExpertType.OUT_OF_SCOPE to listOf(E_MEDICAL_DOMAIN_NO_WHITELIST)
             excludedPhysicsSubfield -> ExpertType.OUT_OF_SCOPE to listOf(E_RND_PHYSICS_SUBFIELD_EXCLUDED)
             primaryFieldOutsideTarget -> ExpertType.OUT_OF_SCOPE to listOf(E_RND_PRIMARY_FIELD_OUTSIDE_TARGET)
             excludedArxivCategory -> ExpertType.OUT_OF_SCOPE to listOf(E_RND_ARXIV_CATEGORY_OUTSIDE_TARGET)
@@ -263,6 +280,17 @@ class ExpertClassificationService(
     }
 
     /**
+     * 医学域词匹配：对 `"diagnosis"` 排除明确工业故障诊断短语（`"fault diagnosis"` / `"failure diagnosis"`），
+     * 避免机械/电气/控制工程领域的故障诊断被误判为临床医学。
+     */
+    private fun containsMedicalTerm(normalizedText: String, term: String): Boolean {
+        if (term == "diagnosis") {
+            return CLINICAL_DIAGNOSIS_REGEX.containsMatchIn(normalizedText)
+        }
+        return containsTerm(normalizedText, term)
+    }
+
+    /**
      * 词边界匹配：英文字母/数字术语要求前后为非 [A-Za-z0-9_] 字符（容忍复数 s）；
      * 含 CJK 的术语（中文没有空格分词）按子串匹配。
      */
@@ -291,7 +319,7 @@ class ExpertClassificationService(
     }
 
     companion object {
-        const val VERSION = "rnd-v4-20261220"
+        const val VERSION = "rnd-v4-20261221"
 
         const val RECENT_PAPER_CUTOFF_YEAR = 2021
         const val PRODUCTION_THRESHOLD = 50
@@ -301,8 +329,11 @@ class ExpertClassificationService(
         const val TARGET_FIELD_SHARE_THRESHOLD = 0.35
         const val HEALTHCARE_MEDICINE_SHARE_THRESHOLD = 0.20
         const val STRONG_ENGINEERING_SHARE_THRESHOLD = 0.50
+        const val MEDICAL_TEXT_EXEMPT_MAX_MEDICINE_SHARE = 0.40
 
         private val CLINICAL_OPENALEX_FIELD_IDS = setOf("27", "29", "35", "36")
+        private val CLINICAL_DIAGNOSIS_REGEX =
+            Regex("(?<![A-Za-z0-9_])(?<!fault )(?<!failure )diagnosis(?:s)?(?![A-Za-z0-9_])")
         private val CJK_RANGE = 0x4E00..0x9FFF
         private val WHITESPACE = Regex("\\s+")
         private val FIELD_ID = Regex("[0-9]+")
@@ -382,7 +413,7 @@ class ExpertClassificationService(
         // 医疗器械研发白名单（I1-3；计划 Task 2 第 6 条，逐字规范）。
         private val DEVICE_WHITELIST_TERMS = listOf(
             "medical device", "biomedical engineering", "biomaterial", "biosensor",
-            "in vitro diagnostic", "IVD", "medical imaging", "implant", "prosthetic",
+            "in vitro diagnostic", "IVD", "medical imaging", "medical image", "implant", "prosthetic",
             "surgical robot", "medical instrumentation", "diagnostic device", "wearable medical",
             "医疗器械", "生物医学工程", "生物材料", "生物传感器", "体外诊断", "医学影像", "植入物", "假体", "手术机器人"
         )

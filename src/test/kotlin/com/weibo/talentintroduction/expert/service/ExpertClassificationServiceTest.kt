@@ -689,4 +689,92 @@ class ExpertClassificationServiceTest {
         )
         assertEquals(ExpertType.ACADEMIC_RND, service.classify(imported).type)
     }
+
+    @Test
+    fun `rnd-v4 exempts strong engineering and industrial fault diagnosis from medical text false positives`() {
+        val baseDisc = profile(
+            institution = "University",
+            lastPublicationYear = 2026
+        ).copy(
+            emailSource = "PAPER_FULLTEXT",
+            institutionType = "education",
+            researchFieldIds = listOf("17")
+        )
+
+        // 1) Meta/Columbia CV researcher with "Medical Image Segmentation Techniques"
+        val metaCv = baseDisc.copy(
+            institution = "Meta (United States)",
+            institutionType = "company",
+            researchFields = "Advanced Neural Network Applications, Medical Image Segmentation Techniques",
+            disciplineProfile = com.weibo.talentintroduction.expert.domain.ExpertDisciplineProfile(
+                primaryFieldId = "17", primarySubfieldId = "1707",
+                targetFieldShare = 1.0, medicineShare = 0.0
+            )
+        )
+        assertEquals(ExpertType.ACADEMIC_RND, service.classify(metaCv).type)
+
+        // 2) Google DeepMind / XAI researcher with minor healthcare/clinical topic (tShare >= 0.50, medShare < 0.40)
+        val deepMind = baseDisc.copy(
+            institution = "Google DeepMind (United Kingdom)",
+            institutionType = "company",
+            researchFields = "Stochastic Gradient Optimization, Topic Modeling, COVID-19 Clinical Research Studies",
+            disciplineProfile = com.weibo.talentintroduction.expert.domain.ExpertDisciplineProfile(
+                primaryFieldId = "17", primarySubfieldId = "1702",
+                targetFieldShare = 0.52, medicineShare = 0.26
+            )
+        )
+        assertEquals(ExpertType.ACADEMIC_RND, service.classify(deepMind).type)
+
+        // 3) Industrial fault diagnosis ("Machine Fault Diagnosis Techniques") must NOT trigger medical diagnosis
+        val faultDiagWithProfile = baseDisc.copy(
+            researchFields = "Battery Modeling and Management, Machine Fault Diagnosis Techniques",
+            disciplineProfile = com.weibo.talentintroduction.expert.domain.ExpertDisciplineProfile(
+                primaryFieldId = "22", primarySubfieldId = "2207",
+                targetFieldShare = 1.0, medicineShare = 0.0
+            )
+        )
+        assertEquals(ExpertType.ACADEMIC_RND, service.classify(faultDiagWithProfile).type)
+
+        val faultDiagNoProfile = profile(
+            institution = "Heriot-Watt University",
+            lastPublicationYear = 2026,
+            researchFields = "Battery Modeling and Management, Machine Fault Diagnosis Techniques, System Failure Diagnosis"
+        )
+        assertEquals(ExpertType.ACADEMIC_RND, service.classify(faultDiagNoProfile).type)
+
+        // 4) Guardrail: majority-medicine AI/healthcare profile (tShare < 0.50 / medShare >= 0.40) stays OUT_OF_SCOPE
+        val majorityMedicine = baseDisc.copy(
+            researchFields = "Artificial Intelligence in Healthcare, Electronic Health Records Systems",
+            disciplineProfile = com.weibo.talentintroduction.expert.domain.ExpertDisciplineProfile(
+                primaryFieldId = "17", primarySubfieldId = "1702",
+                targetFieldShare = 0.33, medicineShare = 0.67
+            )
+        )
+        val majMedRes = service.classify(majorityMedicine)
+        assertEquals(ExpertType.OUT_OF_SCOPE, majMedRes.type)
+        assertEquals(listOf("MEDICAL_DOMAIN_NO_WHITELIST"), majMedRes.negativeEvidence)
+
+        // 5) Guardrail: medical department affiliation is NEVER exempted even when targetFieldShare is high
+        val medDept = baseDisc.copy(
+            employment = "Department of Neurology",
+            researchFields = "Machine Learning, Brain Connectivity",
+            disciplineProfile = com.weibo.talentintroduction.expert.domain.ExpertDisciplineProfile(
+                primaryFieldId = "17", primarySubfieldId = "1702",
+                targetFieldShare = 0.80, medicineShare = 0.0
+            )
+        )
+        val medDeptRes = service.classify(medDept)
+        assertEquals(ExpertType.OUT_OF_SCOPE, medDeptRes.type)
+        assertEquals(listOf("MEDICAL_DOMAIN_NO_WHITELIST"), medDeptRes.negativeEvidence)
+
+        // 6) Guardrail: true clinical diagnosis without whitelist still blocked
+        val clinicalDiag = profile(
+            institution = "University",
+            lastPublicationYear = 2026,
+            researchFields = "Cancer Diagnosis and Staging"
+        )
+        val clinDiagRes = service.classify(clinicalDiag)
+        assertEquals(ExpertType.OUT_OF_SCOPE, clinDiagRes.type)
+        assertEquals(listOf("MEDICAL_DOMAIN_NO_WHITELIST"), clinDiagRes.negativeEvidence)
+    }
 }
