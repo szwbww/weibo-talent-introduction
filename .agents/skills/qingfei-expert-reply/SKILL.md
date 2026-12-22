@@ -27,7 +27,7 @@ description: Use when drafting, refining, or saving email replies to overseas ex
    python3 /Users/lukai/IdeaProjects/weibo-talent-introduction/.agents/skills/qingfei-expert-reply/scripts/mailbox_bot.py fetch-thread --query "<邮箱或姓名>"
    ```
    - 若本机尚未配置 `.env.mailbot` 或网络受限，清晰说明原因并请用户补充配置或贴出最新来信，绝不盲猜往来内容。
-   - 若专家来信带有 CV、学位证、护照等入站附件需要本地核查，可用只读子命令按 `processingId` 下载附件到本地目录（可选 `--attachment-id` / `--filename` 过滤，以及 `--env-file` 指定配置路径）：
+   - 若专家来信带有 CV、学位证、护照等入站附件需要本地核查，可用只读子命令按 `processingId` 下载附件到本地目录（遇到 `METADATA_ONLY` / `MATERIAL_NOT_READY` 附件会自动调用 `POST /api/expert-contacts/{contactId}/materials/transfers` 触发后台拉取并轮询至就绪后下载，可按需传 `--attachment-id`、`--filename`、`--contact-id`、`--no-materialize`、`--materialize-timeout`、`--env-file`）：
      ```bash
      python3 /Users/lukai/IdeaProjects/weibo-talent-introduction/.agents/skills/qingfei-expert-reply/scripts/mailbox_bot.py download-attachments \
        --processing-id <PROCESSING_ID> \

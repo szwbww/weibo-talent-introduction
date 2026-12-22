@@ -313,10 +313,306 @@ class MailboxBotUnitTest(unittest.TestCase):
         )
         client.opener = MagicMock()
         client.opener.open.side_effect = http_err
-        with self.assertRaises(RuntimeError) as ctx:
+        with self.assertRaises(self.bot.MaterialNotReadyError) as ctx:
             client.download_inbound_attachment(975)
+        self.assertIsInstance(ctx.exception, RuntimeError)
+        self.assertEqual(ctx.exception.attachment_id, 975)
+        self.assertEqual(ctx.exception.state, "METADATA_ONLY")
         self.assertIn("MATERIAL_NOT_READY", str(ctx.exception))
         self.assertIn("METADATA_ONLY", str(ctx.exception))
+
+    def test_download_inbound_attachments_auto_materializes_and_polls_until_stored(self):
+        client = MagicMock()
+        client.list_inbound_attachments.return_value = [
+            {
+                "id": 1012,
+                "fileName": "Agreement.pdf",
+                "contentType": "application/pdf",
+                "fileSize": 16,
+            }
+        ]
+        client.download_inbound_attachment.side_effect = [
+            self.bot.MaterialNotReadyError(1012, "METADATA_ONLY", "storage_path is null"),
+            (b"%PDF-1.7 CONTENT", "application/pdf"),
+        ]
+        client.get_mailbox_detail.return_value = {
+            "id": 1444,
+            "source": "INBOUND_PROCESSING",
+            "expertContactId": 8380,
+        }
+        client.request_material_transfers.return_value = {
+            "items": [{"attachmentId": 1012, "transferId": 701, "state": "QUEUED"}],
+            "acceptedCount": 1,
+            "alreadyReadyCount": 0,
+        }
+        client.list_expert_materials.side_effect = [
+            {"items": [{"attachmentId": 1012, "storageState": "DOWNLOADING"}]},
+            {"items": [{"attachmentId": 1012, "storageState": "STORED"}]},
+        ]
+        fake_clock = [0.0, 0.0, 1.0, 1.0, 2.0]
+        with tempfile.TemporaryDirectory() as tmpdir:
+            with patch.object(self.bot.time, "sleep") as mock_sleep, patch.object(
+                self.bot.time, "monotonic", side_effect=fake_clock
+            ):
+                summary = self.bot.download_inbound_attachments(
+                    client=client,
+                    processing_id=1444,
+                    output_dir=pathlib.Path(tmpdir),
+                    materialize_timeout=30.0,
+                    poll_interval=1.0,
+                )
+            self.assertEqual(summary["status"], "OK")
+            self.assertEqual(summary["downloadedCount"], 1)
+            self.assertEqual(summary["materializedCount"], 1)
+            att = summary["attachments"][0]
+            self.assertEqual(att["id"], 1012)
+            self.assertTrue(att["materialized"])
+            self.assertEqual(pathlib.Path(att["localPath"]).read_bytes(), b"%PDF-1.7 CONTENT")
+            client.get_mailbox_detail.assert_called_once_with(1444, source="INBOUND_PROCESSING")
+            client.request_material_transfers.assert_called_once_with(8380, [1012])
+            self.assertEqual(client.list_expert_materials.call_count, 2)
+            self.assertEqual(mock_sleep.call_count, 2)
+
+    def test_download_inbound_attachments_mixed_batch_preserves_order_and_uses_explicit_contact_id(self):
+        client = MagicMock()
+        client.list_inbound_attachments.return_value = [
+            {"id": 1012, "fileName": "First.pdf", "contentType": "application/pdf", "fileSize": 5},
+            {"id": 1013, "fileName": "Second.pdf", "contentType": "application/pdf", "fileSize": 6},
+        ]
+        client.download_inbound_attachment.side_effect = [
+            self.bot.MaterialNotReadyError(1012, "METADATA_ONLY", "not ready"),
+            (b"READY!", "application/pdf"),
+            (b"FETCH", "application/pdf"),
+        ]
+        client.request_material_transfers.return_value = {
+            "items": [{"attachmentId": 1012, "transferId": 801, "state": "STORED"}],
+            "acceptedCount": 0,
+            "alreadyReadyCount": 1,
+        }
+        with tempfile.TemporaryDirectory() as tmpdir:
+            with patch.object(self.bot.time, "sleep") as mock_sleep:
+                summary = self.bot.download_inbound_attachments(
+                    client=client,
+                    processing_id=1444,
+                    output_dir=pathlib.Path(tmpdir),
+                    contact_id=8380,
+                )
+            self.assertEqual([a["id"] for a in summary["attachments"]], [1012, 1013])
+            self.assertEqual([a["materialized"] for a in summary["attachments"]], [True, False])
+            self.assertEqual(summary["materializedCount"], 1)
+            client.get_mailbox_detail.assert_not_called()
+            client.request_material_transfers.assert_called_once_with(8380, [1012])
+            mock_sleep.assert_not_called()
+
+    def test_download_inbound_attachments_no_materialize_fails_fast(self):
+        client = MagicMock()
+        client.list_inbound_attachments.return_value = [
+            {"id": 1012, "fileName": "Agreement.pdf", "contentType": "application/pdf", "fileSize": 10}
+        ]
+        client.download_inbound_attachment.side_effect = self.bot.MaterialNotReadyError(
+            1012, "METADATA_ONLY", "storage_path is null"
+        )
+        with tempfile.TemporaryDirectory() as tmpdir:
+            with self.assertRaises(self.bot.MaterialNotReadyError):
+                self.bot.download_inbound_attachments(
+                    client=client,
+                    processing_id=1444,
+                    output_dir=pathlib.Path(tmpdir),
+                    auto_materialize=False,
+                )
+        client.get_mailbox_detail.assert_not_called()
+        client.request_material_transfers.assert_not_called()
+
+    def test_download_inbound_attachments_fails_fast_on_terminal_transfer_failure(self):
+        client = MagicMock()
+        client.list_inbound_attachments.return_value = [
+            {"id": 1012, "fileName": "Agreement.pdf", "contentType": "application/pdf", "fileSize": 10}
+        ]
+        client.download_inbound_attachment.side_effect = self.bot.MaterialNotReadyError(
+            1012, "METADATA_ONLY", "storage_path is null"
+        )
+        client.request_material_transfers.return_value = {
+            "items": [{"attachmentId": 1012, "transferId": 701, "state": "QUEUED"}],
+            "acceptedCount": 1,
+            "alreadyReadyCount": 0,
+        }
+        client.list_expert_materials.return_value = {
+            "items": [
+                {
+                    "attachmentId": 1012,
+                    "storageState": "FAILED",
+                    "error": {"code": "IMAP_FETCH_FAILED", "message": "UID expired"},
+                }
+            ]
+        }
+        with tempfile.TemporaryDirectory() as tmpdir:
+            with patch.object(self.bot.time, "sleep"):
+                with self.assertRaises(RuntimeError) as ctx:
+                    self.bot.download_inbound_attachments(
+                        client=client,
+                        processing_id=1444,
+                        output_dir=pathlib.Path(tmpdir),
+                        contact_id=8380,
+                        materialize_timeout=30.0,
+                        poll_interval=0.5,
+                    )
+        self.assertIn("FAILED", str(ctx.exception))
+        self.assertIn("IMAP_FETCH_FAILED", str(ctx.exception))
+
+    def test_download_inbound_attachments_fails_fast_on_no_reliable_source(self):
+        client = MagicMock()
+        client.list_inbound_attachments.return_value = [
+            {"id": 1012, "fileName": "Old.pdf", "contentType": "application/pdf", "fileSize": 10}
+        ]
+        client.download_inbound_attachment.side_effect = [
+            self.bot.MaterialNotReadyError(1012, "SOURCE_UNAVAILABLE", "no local file"),
+            self.bot.MaterialNotReadyError(1012, "SOURCE_UNAVAILABLE", "no local file"),
+        ]
+        client.request_material_transfers.return_value = {
+            "items": [{"attachmentId": 1012, "transferId": None, "state": None}],
+            "acceptedCount": 0,
+            "alreadyReadyCount": 0,
+        }
+        with tempfile.TemporaryDirectory() as tmpdir:
+            with self.assertRaises(RuntimeError) as ctx:
+                self.bot.download_inbound_attachments(
+                    client=client,
+                    processing_id=1444,
+                    output_dir=pathlib.Path(tmpdir),
+                    contact_id=8380,
+                )
+        self.assertIn("无可用远端来源", str(ctx.exception))
+
+    def test_download_inbound_attachments_times_out_when_transfer_stays_queued(self):
+        client = MagicMock()
+        client.list_inbound_attachments.return_value = [
+            {"id": 1012, "fileName": "Agreement.pdf", "contentType": "application/pdf", "fileSize": 10}
+        ]
+        client.download_inbound_attachment.side_effect = self.bot.MaterialNotReadyError(
+            1012, "METADATA_ONLY", "storage_path is null"
+        )
+        client.request_material_transfers.return_value = {
+            "items": [{"attachmentId": 1012, "transferId": 701, "state": "QUEUED"}],
+            "acceptedCount": 1,
+            "alreadyReadyCount": 0,
+        }
+        client.list_expert_materials.return_value = {
+            "items": [{"attachmentId": 1012, "storageState": "QUEUED"}]
+        }
+        fake_clock = [100.0, 100.0, 105.0]
+        with tempfile.TemporaryDirectory() as tmpdir:
+            with patch.object(self.bot.time, "sleep"), patch.object(
+                self.bot.time, "monotonic", side_effect=fake_clock
+            ):
+                with self.assertRaises(RuntimeError) as ctx:
+                    self.bot.download_inbound_attachments(
+                        client=client,
+                        processing_id=1444,
+                        output_dir=pathlib.Path(tmpdir),
+                        contact_id=8380,
+                        materialize_timeout=5.0,
+                        poll_interval=1.0,
+                    )
+        self.assertIn("超时", str(ctx.exception))
+        self.assertIn("QUEUED", str(ctx.exception))
+
+    def test_download_inbound_attachments_falls_back_to_direct_probe_if_missing_from_materials(self):
+        client = MagicMock()
+        client.list_inbound_attachments.return_value = [
+            {"id": 1012, "fileName": "Agreement.pdf", "contentType": "application/pdf", "fileSize": 7}
+        ]
+        client.download_inbound_attachment.side_effect = [
+            self.bot.MaterialNotReadyError(1012, "METADATA_ONLY", "not ready"),
+            self.bot.MaterialNotReadyError(1012, "DOWNLOADING", "downloading"),
+            (b"%PDF-OK", "application/pdf"),
+        ]
+        client.request_material_transfers.return_value = {
+            "items": [{"attachmentId": 1012, "transferId": 701, "state": "QUEUED"}],
+            "acceptedCount": 1,
+            "alreadyReadyCount": 0,
+        }
+        client.list_expert_materials.return_value = {"items": []}
+        fake_clock = [0.0, 0.0, 1.0, 1.0, 2.0]
+        with tempfile.TemporaryDirectory() as tmpdir:
+            with patch.object(self.bot.time, "sleep"), patch.object(
+                self.bot.time, "monotonic", side_effect=fake_clock
+            ):
+                summary = self.bot.download_inbound_attachments(
+                    client=client,
+                    processing_id=1444,
+                    output_dir=pathlib.Path(tmpdir),
+                    contact_id=8380,
+                    materialize_timeout=10.0,
+                    poll_interval=1.0,
+                )
+            self.assertEqual(summary["downloadedCount"], 1)
+            self.assertEqual(summary["materializedCount"], 1)
+
+    def test_download_inbound_attachments_errors_when_contact_id_unresolvable(self):
+        client = MagicMock()
+        client.list_inbound_attachments.return_value = [
+            {"id": 1012, "fileName": "Agreement.pdf", "contentType": "application/pdf", "fileSize": 10}
+        ]
+        client.download_inbound_attachment.side_effect = self.bot.MaterialNotReadyError(
+            1012, "METADATA_ONLY", "not ready"
+        )
+        client.get_mailbox_detail.return_value = {"id": 1444, "expertContactId": None}
+        with tempfile.TemporaryDirectory() as tmpdir:
+            with self.assertRaises(RuntimeError) as ctx:
+                self.bot.download_inbound_attachments(
+                    client=client,
+                    processing_id=1444,
+                    output_dir=pathlib.Path(tmpdir),
+                )
+        self.assertIn("expertContactId", str(ctx.exception))
+
+    def test_client_materialization_api_paths_and_payloads(self):
+        client = self.bot.MailboxApiClient("https://example.test", "u", "p")
+        with patch.object(client, "request_json") as mock_req:
+            mock_req.return_value = {"id": 1444, "expertContactId": 8380}
+            detail = client.get_mailbox_detail(1444, source="INBOUND_PROCESSING")
+            self.assertEqual(detail["expertContactId"], 8380)
+            mock_req.assert_called_once_with("GET", "/api/mail/mailbox/INBOUND_PROCESSING/1444")
+
+        with patch.object(client, "request_json") as mock_req:
+            mock_req.return_value = {"items": [], "acceptedCount": 1, "alreadyReadyCount": 0}
+            client.request_material_transfers(8380, [1012, 1012, 1013])
+            mock_req.assert_called_once_with(
+                "POST",
+                "/api/expert-contacts/8380/materials/transfers",
+                {"attachmentIds": [1012, 1013]},
+            )
+
+        with patch.object(client, "request_json") as mock_req:
+            mock_req.return_value = {"items": []}
+            client.list_expert_materials(8380, source="INBOUND_PROCESSING", source_id=1444, page=0, size=50)
+            mock_req.assert_called_once_with(
+                "GET",
+                "/api/expert-contacts/8380/materials?page=0&size=50&source=INBOUND_PROCESSING&sourceId=1444",
+            )
+
+    def test_parser_download_attachments_materialization_options(self):
+        parser = self.bot.build_parser()
+        args = parser.parse_args(
+            [
+                "download-attachments",
+                "--processing-id",
+                "1444",
+                "--output-dir",
+                "/tmp/out",
+                "--contact-id",
+                "8380",
+                "--no-materialize",
+                "--materialize-timeout",
+                "45",
+                "--poll-interval",
+                "0.5",
+            ]
+        )
+        self.assertEqual(args.contact_id, 8380)
+        self.assertTrue(args.no_materialize)
+        self.assertEqual(args.materialize_timeout, 45.0)
+        self.assertEqual(args.poll_interval, 0.5)
 
     def test_parser_accepts_env_file_before_or_after_subcommand(self):
         parser = self.bot.build_parser()

@@ -3,7 +3,9 @@
 
 Safety boundaries:
 - Never calls any send/dispatch endpoint.
-- Inbound attachment listing/downloading uses strictly read-only GET endpoints.
+- Inbound attachment listing/downloading uses read-only GET endpoints; when an attachment is
+  METADATA_ONLY / MATERIAL_NOT_READY, it may trigger the whitelisted non-sending material transfer
+  endpoint (POST /api/expert-contacts/{contactId}/materials/transfers) and poll read-only status.
 - Preserves existing ACTIVE draft attachments, meeting blocks, and pinned recipientEmail.
 - Enforces CAS expectedVersion and surfaces 409 conflicts without blind overwrite.
 """
@@ -20,6 +22,7 @@ import os
 import pathlib
 import re
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -29,8 +32,24 @@ from typing import Any, Dict, List, Optional, Tuple
 
 URL_PATTERN = re.compile(r"https?://[^\s<>\"']+")
 ALLOWED_ATTACHMENT_SOURCES = ("INBOUND_PROCESSING", "MAIL_RECORD")
+DEFAULT_MATERIALIZE_TIMEOUT_SECONDS = 60.0
+DEFAULT_MATERIALIZE_POLL_INTERVAL_SECONDS = 1.0
+TERMINAL_MATERIAL_ERROR_STATES = ("FAILED", "SOURCE_UNAVAILABLE")
 SCRIPT_DIR = pathlib.Path(__file__).resolve().parent
 REPO_ROOT = SCRIPT_DIR.parents[3]
+
+
+class MaterialNotReadyError(RuntimeError):
+    """Raised when downloading an inbound attachment returns HTTP 409 MATERIAL_NOT_READY."""
+
+    def __init__(self, attachment_id: int, state: Optional[str], detail_message: str):
+        self.attachment_id = int(attachment_id)
+        self.state = str(state) if state is not None else None
+        self.detail_message = str(detail_message or "")
+        super().__init__(
+            f"附件 {self.attachment_id} 尚未就绪 (MATERIAL_NOT_READY, "
+            f"state={self.state}): {self.detail_message}"
+        )
 
 
 def load_env_file(env_path: Optional[pathlib.Path] = None) -> Dict[str, str]:
@@ -392,6 +411,231 @@ def _unique_dest_path(output_dir: pathlib.Path, filename: str, attachment_id: in
     return dest
 
 
+def _build_downloaded_entry(
+    meta: Dict[str, Any],
+    att_id: int,
+    raw_filename: str,
+    safe_name: str,
+    dest_path: pathlib.Path,
+    content_bytes: bytes,
+    header_content_type: str,
+    materialized: bool,
+) -> Dict[str, Any]:
+    dest_path.write_bytes(content_bytes)
+    meta_ct = str(meta.get("contentType") or "").split(";", 1)[0].strip().lower()
+    content_type = (
+        header_content_type
+        if header_content_type and header_content_type != "application/octet-stream"
+        else (meta_ct or header_content_type or "application/octet-stream")
+    )
+    return {
+        "id": att_id,
+        "filename": raw_filename or safe_name,
+        "savedFilename": dest_path.name,
+        "localPath": str(dest_path),
+        "contentType": content_type,
+        "size": len(content_bytes),
+        "sha256": hashlib.sha256(content_bytes).hexdigest(),
+        "materialized": materialized,
+    }
+
+
+def _resolve_contact_id_for_materialization(
+    client: Any,
+    processing_id: int,
+    source: str,
+    contact_id: Optional[int] = None,
+) -> int:
+    if contact_id is not None:
+        resolved = int(contact_id)
+        if resolved <= 0:
+            raise ValueError("--contact-id 必须为正整数")
+        return resolved
+    detail = client.get_mailbox_detail(int(processing_id), source=source)
+    raw_contact_id = detail.get("expertContactId") if isinstance(detail, dict) else None
+    if raw_contact_id is None or int(raw_contact_id) <= 0:
+        raise RuntimeError(
+            f"无法从 {source}/{processing_id} 解析 expertContactId，无法自动触发附件拉取"
+            "（若该邮件已关联联系人，可显式传入 --contact-id）"
+        )
+    return int(raw_contact_id)
+
+
+def _format_material_error_detail(item: Optional[Dict[str, Any]]) -> str:
+    if not isinstance(item, dict):
+        return ""
+    err = item.get("error")
+    if not isinstance(err, dict):
+        return ""
+    parts = [p for p in (err.get("code"), err.get("message")) if p]
+    return f": {' - '.join(str(p) for p in parts)}" if parts else ""
+
+
+def _materialize_and_download_pending(
+    client: Any,
+    processing_id: int,
+    source: str,
+    pending: List[Dict[str, Any]],
+    contact_id: Optional[int],
+    materialize_timeout: float,
+    poll_interval: float,
+) -> Tuple[int, Dict[int, Dict[str, Any]]]:
+    resolved_contact_id = _resolve_contact_id_for_materialization(
+        client=client,
+        processing_id=processing_id,
+        source=source,
+        contact_id=contact_id,
+    )
+    pending_ids = [int(item["att_id"]) for item in pending]
+    transfer_resp = client.request_material_transfers(resolved_contact_id, pending_ids)
+    resp_items = (transfer_resp or {}).get("items") or []
+    resp_by_id = {
+        int(it["attachmentId"]): it
+        for it in resp_items
+        if isinstance(it, dict) and it.get("attachmentId") is not None
+    }
+
+    completed: Dict[int, Dict[str, Any]] = {}
+    remaining: Dict[int, Dict[str, Any]] = {}
+    for entry in pending:
+        att_id = int(entry["att_id"])
+        item_resp = resp_by_id.get(att_id) or {}
+        item_state = item_resp.get("state")
+        if item_state in TERMINAL_MATERIAL_ERROR_STATES:
+            raise RuntimeError(f"附件 {att_id} 触发拉取后状态为 {item_state}，无法下载")
+        if item_state is None:
+            try:
+                content_bytes, header_ct = client.download_inbound_attachment(att_id)
+                completed[att_id] = _build_downloaded_entry(
+                    meta=entry["meta"],
+                    att_id=att_id,
+                    raw_filename=entry["raw_filename"],
+                    safe_name=entry["safe_name"],
+                    dest_path=entry["dest_path"],
+                    content_bytes=content_bytes,
+                    header_content_type=header_ct,
+                    materialized=True,
+                )
+                continue
+            except MaterialNotReadyError as exc:
+                raise RuntimeError(
+                    f"附件 {att_id} 无可用远端来源或未能入队拉取 (state={exc.state}): {exc.detail_message}"
+                ) from exc
+        if item_state == "STORED":
+            try:
+                content_bytes, header_ct = client.download_inbound_attachment(att_id)
+                completed[att_id] = _build_downloaded_entry(
+                    meta=entry["meta"],
+                    att_id=att_id,
+                    raw_filename=entry["raw_filename"],
+                    safe_name=entry["safe_name"],
+                    dest_path=entry["dest_path"],
+                    content_bytes=content_bytes,
+                    header_content_type=header_ct,
+                    materialized=True,
+                )
+                continue
+            except MaterialNotReadyError as exc:
+                if exc.state in TERMINAL_MATERIAL_ERROR_STATES:
+                    raise RuntimeError(
+                        f"附件 {att_id} 拉取失败 (state={exc.state}): {exc.detail_message}"
+                    ) from exc
+                item_state = exc.state or item_state
+
+        remaining[att_id] = {
+            **entry,
+            "state": item_state or entry.get("initial_state"),
+        }
+
+    deadline = time.monotonic() + float(materialize_timeout)
+    while remaining:
+        now = time.monotonic()
+        wait_seconds = min(float(poll_interval), max(0.0, deadline - now))
+        if wait_seconds > 0:
+            time.sleep(wait_seconds)
+
+        materials_by_id: Dict[int, Dict[str, Any]] = {}
+        try:
+            page = client.list_expert_materials(
+                resolved_contact_id,
+                source=source,
+                source_id=int(processing_id),
+                page=0,
+                size=100,
+            )
+            for mat in (page or {}).get("items") or []:
+                if isinstance(mat, dict) and mat.get("attachmentId") is not None:
+                    materials_by_id[int(mat["attachmentId"])] = mat
+        except Exception:  # noqa: BLE001
+            materials_by_id = {}
+
+        for att_id in list(remaining.keys()):
+            entry = remaining[att_id]
+            mat = materials_by_id.get(att_id)
+            if mat is not None:
+                st = str(mat.get("storageState") or "")
+                entry["state"] = st or entry.get("state")
+                if st in TERMINAL_MATERIAL_ERROR_STATES:
+                    raise RuntimeError(
+                        f"附件 {att_id} 拉取失败 (state={st}){_format_material_error_detail(mat)}"
+                    )
+                if st != "STORED":
+                    continue
+                try:
+                    content_bytes, header_ct = client.download_inbound_attachment(att_id)
+                except MaterialNotReadyError as exc:
+                    entry["state"] = exc.state or st
+                    if exc.state in TERMINAL_MATERIAL_ERROR_STATES:
+                        raise RuntimeError(
+                            f"附件 {att_id} 拉取失败 (state={exc.state}): {exc.detail_message}"
+                        ) from exc
+                    continue
+                completed[att_id] = _build_downloaded_entry(
+                    meta=entry["meta"],
+                    att_id=att_id,
+                    raw_filename=entry["raw_filename"],
+                    safe_name=entry["safe_name"],
+                    dest_path=entry["dest_path"],
+                    content_bytes=content_bytes,
+                    header_content_type=header_ct,
+                    materialized=True,
+                )
+                del remaining[att_id]
+            else:
+                try:
+                    content_bytes, header_ct = client.download_inbound_attachment(att_id)
+                except MaterialNotReadyError as exc:
+                    entry["state"] = exc.state or entry.get("state")
+                    if exc.state in TERMINAL_MATERIAL_ERROR_STATES:
+                        raise RuntimeError(
+                            f"附件 {att_id} 拉取失败 (state={exc.state}): {exc.detail_message}"
+                        ) from exc
+                    continue
+                completed[att_id] = _build_downloaded_entry(
+                    meta=entry["meta"],
+                    att_id=att_id,
+                    raw_filename=entry["raw_filename"],
+                    safe_name=entry["safe_name"],
+                    dest_path=entry["dest_path"],
+                    content_bytes=content_bytes,
+                    header_content_type=header_ct,
+                    materialized=True,
+                )
+                del remaining[att_id]
+
+        if not remaining:
+            break
+        if time.monotonic() >= deadline:
+            state_summary = ", ".join(
+                f"id={aid}(state={info.get('state')})" for aid, info in remaining.items()
+            )
+            raise RuntimeError(
+                f"等待附件拉取就绪超时 ({materialize_timeout:g}s): {state_summary}"
+            )
+
+    return resolved_contact_id, completed
+
+
 def download_inbound_attachments(
     client: Any,
     processing_id: int,
@@ -399,11 +643,21 @@ def download_inbound_attachments(
     source: str = "INBOUND_PROCESSING",
     attachment_ids: Optional[List[int]] = None,
     filenames: Optional[List[str]] = None,
+    contact_id: Optional[int] = None,
+    auto_materialize: bool = True,
+    materialize_timeout: float = DEFAULT_MATERIALIZE_TIMEOUT_SECONDS,
+    poll_interval: float = DEFAULT_MATERIALIZE_POLL_INTERVAL_SECONDS,
 ) -> Dict[str, Any]:
     if int(processing_id) <= 0:
         raise ValueError("--processing-id 必须为正整数")
     if source not in ALLOWED_ATTACHMENT_SOURCES:
         raise ValueError(f"不支持的 source: {source}")
+    if contact_id is not None and int(contact_id) <= 0:
+        raise ValueError("--contact-id 必须为正整数")
+    if float(materialize_timeout) <= 0:
+        raise ValueError("--materialize-timeout 必须大于 0")
+    if float(poll_interval) <= 0:
+        raise ValueError("--poll-interval 必须大于 0")
     if output_dir.exists() and not output_dir.is_dir():
         raise ValueError(f"输出路径不是目录: {output_dir}")
 
@@ -421,34 +675,60 @@ def download_inbound_attachments(
     output_dir.mkdir(parents=True, exist_ok=True)
     resolved_dir = output_dir.resolve()
     used_names: set = set()
-    downloaded: List[Dict[str, Any]] = []
+    downloaded_by_index: Dict[int, Dict[str, Any]] = {}
+    pending_not_ready: List[Dict[str, Any]] = []
 
-    for meta in selected:
+    for idx, meta in enumerate(selected):
         att_id = int(meta["id"])
         raw_filename = str(meta.get("fileName") or "")
         safe_name = safe_attachment_filename(raw_filename, att_id)
         dest_path = _unique_dest_path(resolved_dir, safe_name, att_id, used_names)
 
-        content_bytes, header_content_type = client.download_inbound_attachment(att_id)
-        dest_path.write_bytes(content_bytes)
+        try:
+            content_bytes, header_content_type = client.download_inbound_attachment(att_id)
+        except MaterialNotReadyError as exc:
+            if not auto_materialize:
+                raise
+            pending_not_ready.append(
+                {
+                    "index": idx,
+                    "att_id": att_id,
+                    "meta": meta,
+                    "raw_filename": raw_filename,
+                    "safe_name": safe_name,
+                    "dest_path": dest_path,
+                    "initial_state": exc.state,
+                }
+            )
+            continue
 
-        meta_ct = str(meta.get("contentType") or "").split(";", 1)[0].strip().lower()
-        content_type = (
-            header_content_type
-            if header_content_type and header_content_type != "application/octet-stream"
-            else (meta_ct or header_content_type or "application/octet-stream")
+        downloaded_by_index[idx] = _build_downloaded_entry(
+            meta=meta,
+            att_id=att_id,
+            raw_filename=raw_filename,
+            safe_name=safe_name,
+            dest_path=dest_path,
+            content_bytes=content_bytes,
+            header_content_type=header_content_type,
+            materialized=False,
         )
-        downloaded.append(
-            {
-                "id": att_id,
-                "filename": raw_filename or safe_name,
-                "savedFilename": dest_path.name,
-                "localPath": str(dest_path),
-                "contentType": content_type,
-                "size": len(content_bytes),
-                "sha256": hashlib.sha256(content_bytes).hexdigest(),
-            }
+
+    materialized_count = 0
+    if pending_not_ready:
+        _, materialized_map = _materialize_and_download_pending(
+            client=client,
+            processing_id=int(processing_id),
+            source=source,
+            pending=pending_not_ready,
+            contact_id=contact_id,
+            materialize_timeout=float(materialize_timeout),
+            poll_interval=float(poll_interval),
         )
+        for entry in pending_not_ready:
+            downloaded_by_index[entry["index"]] = materialized_map[int(entry["att_id"])]
+            materialized_count += 1
+
+    downloaded = [downloaded_by_index[i] for i in range(len(selected))]
 
     return {
         "status": "OK",
@@ -457,6 +737,7 @@ def download_inbound_attachments(
         "outputDir": str(resolved_dir),
         "totalAvailable": len(available),
         "downloadedCount": len(downloaded),
+        "materializedCount": materialized_count,
         "attachments": downloaded,
     }
 
@@ -492,6 +773,58 @@ class MailboxApiClient:
             {"username": self.username, "password": self.password},
         )
 
+    def get_mailbox_detail(
+        self, processing_id: int, source: str = "INBOUND_PROCESSING"
+    ) -> Dict[str, Any]:
+        if source not in ALLOWED_ATTACHMENT_SOURCES:
+            raise ValueError(f"Unsupported attachment source: {source}")
+        path = f"/api/mail/mailbox/{source}/{int(processing_id)}"
+        data = self.request_json("GET", path)
+        if not isinstance(data, dict):
+            raise RuntimeError(f"Unexpected mailbox detail response from GET {path}: {data!r}")
+        return data
+
+    def request_material_transfers(
+        self, contact_id: int, attachment_ids: List[int]
+    ) -> Dict[str, Any]:
+        cid = int(contact_id)
+        if cid <= 0:
+            raise ValueError("contact_id must be positive")
+        distinct_ids = list(dict.fromkeys(int(i) for i in attachment_ids if int(i) > 0))
+        if not distinct_ids:
+            raise ValueError("attachment_ids must not be empty")
+        path = f"/api/expert-contacts/{cid}/materials/transfers"
+        data = self.request_json("POST", path, {"attachmentIds": distinct_ids})
+        if not isinstance(data, dict):
+            raise RuntimeError(f"Unexpected transfer response from POST {path}: {data!r}")
+        return data
+
+    def list_expert_materials(
+        self,
+        contact_id: int,
+        source: Optional[str] = None,
+        source_id: Optional[int] = None,
+        page: int = 0,
+        size: int = 100,
+    ) -> Dict[str, Any]:
+        cid = int(contact_id)
+        if cid <= 0:
+            raise ValueError("contact_id must be positive")
+        params: Dict[str, Any] = {"page": int(page), "size": int(size)}
+        if source is not None or source_id is not None:
+            if source is None or source_id is None:
+                raise ValueError("source and source_id must be provided together")
+            if source not in ALLOWED_ATTACHMENT_SOURCES:
+                raise ValueError(f"Unsupported attachment source: {source}")
+            params["source"] = source
+            params["sourceId"] = int(source_id)
+        query = urllib.parse.urlencode(params)
+        path = f"/api/expert-contacts/{cid}/materials?{query}"
+        data = self.request_json("GET", path)
+        if not isinstance(data, dict):
+            raise RuntimeError(f"Unexpected materials response from GET {path}: {data!r}")
+        return data
+
     def list_inbound_attachments(
         self, processing_id: int, source: str = "INBOUND_PROCESSING"
     ) -> List[Dict[str, Any]]:
@@ -524,9 +857,10 @@ class MailboxApiClient:
                 except ValueError:
                     err_json = None
                 if isinstance(err_json, dict) and err_json.get("code") == "MATERIAL_NOT_READY":
-                    raise RuntimeError(
-                        f"附件 {attachment_id} 尚未就绪 (MATERIAL_NOT_READY, "
-                        f"state={err_json.get('state')}): {err_json.get('message')}"
+                    raise MaterialNotReadyError(
+                        attachment_id=int(attachment_id),
+                        state=err_json.get("state"),
+                        detail_message=str(err_json.get("message") or ""),
                     ) from exc
             raise RuntimeError(f"HTTP {exc.code} GET {path}: {err_body}") from exc
 
@@ -676,6 +1010,10 @@ def cmd_download_attachments(args: argparse.Namespace) -> None:
             source=args.source,
             attachment_ids=args.attachment_id,
             filenames=args.filename,
+            contact_id=args.contact_id,
+            auto_materialize=not bool(args.no_materialize),
+            materialize_timeout=float(args.materialize_timeout),
+            poll_interval=float(args.poll_interval),
         )
     except (ValueError, LookupError, RuntimeError) as exc:
         raise SystemExit(str(exc)) from exc
@@ -797,6 +1135,29 @@ def build_parser() -> argparse.ArgumentParser:
         choices=list(ALLOWED_ATTACHMENT_SOURCES),
         default="INBOUND_PROCESSING",
         help="Mailbox message source (default: INBOUND_PROCESSING)",
+    )
+    p_download.add_argument(
+        "--contact-id",
+        type=int,
+        default=None,
+        help="Optional expertContactId for auto-materializing METADATA_ONLY attachments (auto-resolved if omitted)",
+    )
+    p_download.add_argument(
+        "--no-materialize",
+        action="store_true",
+        help="Do not auto-trigger material transfer when an attachment is MATERIAL_NOT_READY / METADATA_ONLY",
+    )
+    p_download.add_argument(
+        "--materialize-timeout",
+        type=float,
+        default=DEFAULT_MATERIALIZE_TIMEOUT_SECONDS,
+        help=f"Max seconds to wait for attachment materialization (default: {int(DEFAULT_MATERIALIZE_TIMEOUT_SECONDS)})",
+    )
+    p_download.add_argument(
+        "--poll-interval",
+        type=float,
+        default=DEFAULT_MATERIALIZE_POLL_INTERVAL_SECONDS,
+        help=f"Polling interval in seconds during materialization (default: {DEFAULT_MATERIALIZE_POLL_INTERVAL_SECONDS:g})",
     )
     p_download.add_argument("--env-file", default=argparse.SUPPRESS, help="Optional path to .env.mailbot")
     p_download.set_defaults(func=cmd_download_attachments)
