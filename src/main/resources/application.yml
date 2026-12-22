@@ -331,3 +331,4 @@ qingfei-mcp:
   enabled: ${QINGFEI_MCP_ENABLED:false}
   origin: ${QINGFEI_MCP_ORIGIN:}
   redirect-uri: ${QINGFEI_MCP_REDIRECT_URI:}
+  public-path: ${QINGFEI_MCP_PUBLIC_PATH:}

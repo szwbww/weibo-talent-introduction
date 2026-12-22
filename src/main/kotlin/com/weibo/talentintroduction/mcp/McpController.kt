@@ -38,7 +38,7 @@ class McpController(private val grants: McpGrants, private val tools: McpTools, 
         val auth = req.getHeader("Authorization").orEmpty()
         val grant = auth.takeIf { it.startsWith("Bearer ",true) }?.let { grants.bearer(it.substring(7)) }
             ?: return ResponseEntity.status(401).header("WWW-Authenticate",
-                """Bearer resource_metadata="${grants.origin}/.well-known/oauth-protected-resource/mcp", scope="${permissions.joinToString(" ")}""""
+                """Bearer resource_metadata="${grants.metadataUrl}", scope="${permissions.joinToString(" ")}""""
             ).build<Void>()
         val id = msg.get("id")
         fun result(key: String, value: Any) = ResponseEntity.ok().cacheControl(CacheControl.noStore())

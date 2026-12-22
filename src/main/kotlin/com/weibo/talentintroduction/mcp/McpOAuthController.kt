@@ -17,12 +17,12 @@ private fun encode(value: String) = URLEncoder.encode(value, "UTF-8")
 @ConditionalOnProperty(name = ["qingfei-mcp.enabled"], havingValue = "true")
 class McpOAuthController(private val grants: McpGrants, private val tools: McpTools) {
     @GetMapping("/.well-known/oauth-protected-resource/mcp", "/.well-known/oauth-protected-resource")
-    fun metadata() = mapOf("resource" to grants.resource, "authorization_servers" to listOf(grants.origin),
+    fun metadata() = mapOf("resource" to grants.resource, "authorization_servers" to listOf(grants.issuer),
         "bearer_methods_supported" to listOf("header"), "scopes_supported" to permissions)
 
     @GetMapping("/.well-known/oauth-authorization-server")
-    fun issuer() = mapOf("issuer" to grants.origin, "authorization_endpoint" to "${grants.origin}/oauth/authorize",
-        "token_endpoint" to "${grants.origin}/oauth/token", "revocation_endpoint" to "${grants.origin}/oauth/revoke",
+    fun issuer() = mapOf("issuer" to grants.issuer, "authorization_endpoint" to "${grants.issuer}/oauth/authorize",
+        "token_endpoint" to "${grants.issuer}/oauth/token", "revocation_endpoint" to "${grants.issuer}/oauth/revoke",
         "response_types_supported" to listOf("code"), "grant_types_supported" to listOf("authorization_code","refresh_token"),
         "code_challenge_methods_supported" to listOf("S256"), "scopes_supported" to permissions,
         "token_endpoint_auth_methods_supported" to listOf("client_secret_basic","client_secret_post"))
@@ -79,17 +79,17 @@ class McpOAuthController(private val grants: McpGrants, private val tools: McpTo
 
     private fun admin(req: HttpServletRequest) = req.getSession(false)?.getAttribute(AuthSessionKeys.USERNAME) == OWNER && grants.active()
     private fun login() = page("请先登录管理员账号",
-        """<a href="/" target="_blank" rel="noopener">打开后台登录</a><p>完成登录或首次改密后，返回此页并刷新。</p>""",403)
+        """<a href="${grants.basePath}/" target="_blank" rel="noopener">打开后台登录</a><p>完成登录或首次改密后，返回此页并刷新。</p>""",403)
 
     private fun form(req: HttpServletRequest, action: String, buttons: String, data: Any = true): String {
         val csrf = nonce()
         req.session.setAttribute("mcp:${action.substringBeforeLast('/')}", csrf to data)
-        return """<form method="post" action="$action"><input type="hidden" name="csrf" value="$csrf">$buttons</form>"""
+        return """<form method="post" action="${grants.basePath}$action"><input type="hidden" name="csrf" value="$csrf">$buttons</form>"""
     }
 
     private fun consume(req: HttpServletRequest): Any? {
         if (!admin(req) || req.getHeader("Origin") != grants.origin) return null
-        val key = "mcp:${req.servletPath.ifEmpty { req.requestURI }.substringBeforeLast('/')}"
+        val key = "mcp:${req.servletPath.ifEmpty { req.requestURI.removePrefix(req.contextPath) }.substringBeforeLast('/')}"
         synchronized(req.session) {
             val entry = req.session.getAttribute(key) as? Pair<*,*> ?: return null
             if (entry.first != req.getParameter("csrf")) return null
@@ -150,7 +150,7 @@ class McpOAuthController(private val grants: McpGrants, private val tools: McpTo
             "revoke" -> { grants.revokeAll(); "授权已撤销" }
             else -> throw OAuthFailure("invalid_request")
         }
-        return page("Gemini",result + """<p><a href="/mcp/manage">返回授权管理</a></p>""")
+        return page("Gemini",result + """<p><a href="${grants.basePath}/mcp/manage">返回授权管理</a></p>""")
     }
 
     @GetMapping("/mcp/review/{id}")

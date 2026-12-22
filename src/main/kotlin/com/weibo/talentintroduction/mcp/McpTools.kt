@@ -115,7 +115,7 @@ class McpTools(private val conversations: MailboxConversationService, private va
         previews.entries.removeIf { it.value.lookup.contact == lookup.contact && it.value.lookup.grant == lookup.grant }
         val id = nonce()
         previews[id] = Preview(lookup,snapshot,request,now()+600)
-        return mapOf("status" to "PREVIEW_ONLY","reviewUrl" to "${grants.origin}/mcp/review/$id","expiresIn" to 600)
+        return mapOf("status" to "PREVIEW_ONLY","reviewUrl" to "${grants.resource}/review/$id","expiresIn" to 600)
     }
 
     @Scheduled(fixedDelay = 60000)

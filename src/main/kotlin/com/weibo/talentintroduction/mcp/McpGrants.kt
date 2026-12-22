@@ -10,6 +10,7 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty
 import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Transactional
+import javax.servlet.ServletContext
 import java.net.URI
 import java.security.MessageDigest
 import java.security.SecureRandom
@@ -35,10 +36,18 @@ class McpGrants(
     private val users: AuthService,
     @Value("\${qingfei-mcp.origin}") val origin: String,
     @Value("\${qingfei-mcp.redirect-uri}") val callback: String,
-    @Value("\${talent-introduction.auth.enabled:true}") authEnabled: Boolean
+    @Value("\${talent-introduction.auth.enabled:true}") authEnabled: Boolean,
+    servletContext: ServletContext,
+    @Value("\${qingfei-mcp.public-path:}") publicPath: String
 ) {
-    val resource = "$origin/mcp"
+    // Browser Origin never includes the WAR context. Only trusted deployment settings define public URLs.
+    val basePath = (publicPath.ifEmpty { servletContext.contextPath }).removeSuffix("/")
+    val issuer = origin + basePath
+    val resource = "$issuer/mcp"
+    val metadataUrl = "$issuer/.well-known/oauth-protected-resource/mcp"
+
     init {
+        require(basePath.matches(Regex("(/[A-Za-z0-9_-]+)*"))) { "Invalid MCP public path" }
         require(authEnabled && URI(origin).let { it.scheme == "https" && it.host != null && origin == "https://${it.rawAuthority}" && it.userInfo == null })
         require(URI(callback).let { it.scheme == "https" && it.host != null && it.userInfo == null && it.fragment == null && it.query == null })
     }
