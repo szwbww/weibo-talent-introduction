@@ -326,3 +326,8 @@ server:
       cookie:
         http-only: true
         same-site: lax
+
+qingfei-mcp:
+  enabled: ${QINGFEI_MCP_ENABLED:false}
+  origin: ${QINGFEI_MCP_ORIGIN:}
+  redirect-uri: ${QINGFEI_MCP_REDIRECT_URI:}

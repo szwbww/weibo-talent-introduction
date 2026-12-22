@@ -26,6 +26,17 @@
 
     <dependencies>
         <dependency>
+            <groupId>com.nimbusds</groupId>
+            <artifactId>oauth2-oidc-sdk</artifactId>
+            <version>11.22.1</version>
+            <classifier>jdk11</classifier>
+        </dependency>
+        <dependency>
+            <groupId>com.h2database</groupId>
+            <artifactId>h2</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
             <groupId>org.jsoup</groupId>
             <artifactId>jsoup</artifactId>
             <version>1.23.2</version>
@@ -139,6 +150,18 @@
     </dependencies>
 
     <build>
+        <resources>
+            <resource><directory>src/main/resources</directory></resource>
+            <resource>
+                <directory>.agents/skills/qingfei-expert-reply</directory>
+                <targetPath>mcp-knowledge</targetPath>
+                <includes>
+                    <include>SKILL.md</include>
+                    <include>references/confirmed-email-qa.md</include>
+                    <include>references/examples-and-pitfalls.md</include>
+                </includes>
+            </resource>
+        </resources>
         <plugins>
             <plugin>
                 <groupId>org.jetbrains.kotlin</groupId>
