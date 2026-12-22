@@ -110,6 +110,10 @@ object AdmissionReasonCodes {
         "RND_SCOPE_UNCONFIRMED",
         "RND_EVIDENCE_INSUFFICIENT",
         "RND_OUT_OF_SCOPE",
-        "RND_SERVICE_ONLY"
+        "RND_SERVICE_ONLY",
+        "MAINLAND_CHINA_TARGET",
+        "STUDENT_OR_ALUMNI_EMAIL",
+        "SENSITIVE_ORG_EMAIL",
+        "COAUTHOR_EMAIL_NAME_CONFLICT"
     )
 }

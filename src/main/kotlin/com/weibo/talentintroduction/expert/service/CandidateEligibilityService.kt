@@ -54,6 +54,7 @@ class CandidateEligibilityService(
                 reasons += "INACTIVE"
         }
         if (DiscoveryIdentity.isDiscovery(expert)) {
+            reasons += OutreachTargetSafetyRules.evaluateDiscoveryOutreachSafety(expert)
             val classification = classificationService.classify(expert)
             val professionalReason = when (classification.type) {
                 ExpertType.PRODUCTION_RND, ExpertType.ACADEMIC_RND, ExpertType.HYBRID_RND -> null

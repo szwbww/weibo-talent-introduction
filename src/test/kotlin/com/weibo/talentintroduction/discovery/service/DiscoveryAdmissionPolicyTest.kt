@@ -461,4 +461,21 @@ class DiscoveryAdmissionPolicyTest {
         assertEquals(DiscoveryAdmissionStatus.AUTO_PASSED, callerProvided.status)
         assertEquals(Instant.parse("2026-10-04T08:00:00Z"), callerProvided.checkedAt)
     }
+
+    @Test
+    fun `outreach target safety rule codes remain blocking and never soft hints`() {
+        val safetyCodes = listOf(
+            "MAINLAND_CHINA_TARGET",
+            "STUDENT_OR_ALUMNI_EMAIL",
+            "SENSITIVE_ORG_EMAIL",
+            "COAUTHOR_EMAIL_NAME_CONFLICT"
+        )
+        safetyCodes.forEach { code ->
+            assertTrue(code in AdmissionReasonCodes.CANDIDATE_RULE_CODES, code)
+            assertFalse(code in DiscoveryAdmissionPolicy.SOFT_REASON_CODES, code)
+            val result = policy().evaluate(complete, EligibilityResult(false, listOf(code)))
+            assertEquals(DiscoveryAdmissionStatus.NEEDS_REVIEW, result.status, code)
+            assertTrue(code in codes(result.blockingReasons), code)
+        }
+    }
 }

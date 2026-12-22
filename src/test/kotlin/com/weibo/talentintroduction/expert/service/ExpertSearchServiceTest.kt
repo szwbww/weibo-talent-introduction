@@ -3317,6 +3317,36 @@ class ExpertSearchServiceTest {
         assertEquals(profiles[1].disciplineProfile, fromWriter.disciplineProfile)
     }
 
+    @Test
+    fun `searchExpertsWithSort quality orders candidate by productionScore citationCount and validatedAt with missing last`() {
+        val capturedBodies = mutableListOf<com.fasterxml.jackson.databind.JsonNode>()
+        withCursorServer({ exchange ->
+            capturedBodies.add(mapper.readTree(exchange.requestBody.readBytes()))
+            """{"timed_out":false,"_shards":{"total":1,"successful":1,"failed":0},"hits":{"total":{"value":0},"hits":[]}}"""
+        }) { localService, _ ->
+            localService.searchExpertsWithSort(ExpertIndexLevel.CANDIDATE, emptyList(), 0, 10, ExpertSearchService.SORT_BY_QUALITY)
+            localService.searchExpertsWithSort(ExpertIndexLevel.APPLICATION, emptyList(), 0, 10, ExpertSearchService.SORT_BY_QUALITY)
+            localService.searchExperts(size = 10, level = ExpertIndexLevel.CANDIDATE, sortBy = ExpertSearchService.SORT_BY_QUALITY)
+        }
+        val candSort = capturedBodies[0].path("sort")
+        assertEquals(listOf("expertClassification.productionScore", "citationCount", "candidateValidatedAt"),
+            candSort.map { it.fieldNames().next() })
+        assertEquals("desc", candSort[0].path("expertClassification.productionScore").path("order").asText())
+        assertEquals("_last", candSort[0].path("expertClassification.productionScore").path("missing").asText())
+        assertEquals("long", candSort[0].path("expertClassification.productionScore").path("unmapped_type").asText())
+        assertEquals("desc", candSort[1].path("citationCount").path("order").asText())
+        assertEquals("_last", candSort[1].path("citationCount").path("missing").asText())
+        assertEquals("long", candSort[1].path("citationCount").path("unmapped_type").asText())
+
+        val appSort = capturedBodies[1].path("sort")
+        assertEquals(listOf("citationCount", "applicationPromotedAt", "lastReplyAt"),
+            appSort.map { it.fieldNames().next() })
+
+        val directSort = capturedBodies[2].path("sort")
+        assertEquals(listOf("expertClassification.productionScore", "citationCount", "candidateValidatedAt"),
+            directSort.map { it.fieldNames().next() })
+    }
+
     private fun withCursorServer(
         respond: (com.sun.net.httpserver.HttpExchange) -> String,
         test: (ExpertSearchService, RestTemplate) -> Unit

@@ -275,6 +275,15 @@ class DiscoveryAdmissionPolicy(
             },
             "RND_SERVICE_ONLY" to CandidateFact("仅有服务性工作", "expertClassification.type", RND_TYPES) {
                 it.expertClassification?.type?.name
+            },
+            "MAINLAND_CHINA_TARGET" to CandidateFact("中国大陆邮箱或高校院所", "email/institution", "非中国大陆在职机构与邮箱") {
+                listOfNotNull(it.email?.takeIf { e -> e.isNotBlank() }, it.institution?.takeIf { i -> i.isNotBlank() })
+                    .joinToString(" | ").ifBlank { null }
+            },
+            "STUDENT_OR_ALUMNI_EMAIL" to CandidateFact("学生/校友或学号邮箱", "email", "非学生/校友正式工作邮箱") { it.email },
+            "SENSITIVE_ORG_EMAIL" to CandidateFact("高敏感商业实验室或政府军工邮箱", "email", "非高敏感受限域名邮箱") { it.email },
+            "COAUTHOR_EMAIL_NAME_CONFLICT" to CandidateFact("邮箱个人姓名与专家姓名零对应（疑似合著者错绑）", "email", "邮箱与专家本人姓名一致") {
+                "${it.givenNames.orEmpty()} ${it.familyNames.orEmpty()} <${it.email.orEmpty()}>".trim()
             }
         )
     }

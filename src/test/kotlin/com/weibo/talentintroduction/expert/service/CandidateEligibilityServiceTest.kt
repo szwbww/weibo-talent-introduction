@@ -148,6 +148,28 @@ class CandidateEligibilityServiceTest {
         assertTrue(svc.evaluateEligibility(optics).eligible)
     }
 
+    @Test
+    fun `discovery eligibility integrates outreach target safety hard blocks`() {
+        val svc = service()
+        val base = expert(nationality = "United States").copy(
+            emailSource = "PAPER_FULLTEXT",
+            researchFieldIds = listOf("22"),
+            lastPublicationYear = 2026,
+            givenNames = "Fabian",
+            familyNames = "Steinlechner",
+            institution = "University of Jena"
+        )
+        assertTrue(svc.evaluateEligibility(base.copy(email = "fabian.steinlechner@uni-jena.de")).eligible)
+
+        val coauthor = svc.evaluateEligibility(base.copy(email = "baghdasar.baghdasaryan@uni-jena.de"))
+        assertFalse(coauthor.eligible)
+        assertTrue(OutreachTargetSafetyRules.COAUTHOR_EMAIL_NAME_CONFLICT in coauthor.rejectReasons)
+
+        val sensitive = svc.evaluateEligibility(base.copy(email = "fabian.steinlechner@anthropic.com"))
+        assertFalse(sensitive.eligible)
+        assertTrue(OutreachTargetSafetyRules.SENSITIVE_ORG_EMAIL in sensitive.rejectReasons)
+    }
+
     private fun expert(
         orcidId: String = "0000-0001",
         email: String = "expert@example.com",

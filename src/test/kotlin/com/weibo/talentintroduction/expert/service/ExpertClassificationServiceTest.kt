@@ -777,4 +777,55 @@ class ExpertClassificationServiceTest {
         assertEquals(ExpertType.OUT_OF_SCOPE, clinDiagRes.type)
         assertEquals(listOf("MEDICAL_DOMAIN_NO_WHITELIST"), clinDiagRes.negativeEvidence)
     }
+
+    @Test
+    fun `discovery rejects emeritus titles and legacy pure theory or humanities fallback`() {
+        val emeritus = profile(
+            employment = "Professor Emeritus of Biological Anthropology",
+            institution = "University of California, Berkeley",
+            researchFields = "Engineering Design",
+            hIndex = 30, worksCount = 50, lastPublicationYear = 2025
+        ).copy(emailSource = "PAPER_FULLTEXT", researchFieldIds = listOf("22"))
+        val emeritusRes = service.classify(emeritus)
+        assertEquals(ExpertType.OUT_OF_SCOPE, emeritusRes.type)
+        assertEquals(listOf("EMERITUS_OR_RETIRED_ROLE"), emeritusRes.negativeEvidence)
+
+        // Legacy fallback with target fieldId but productionScore==0 and explicit pure theory / humanities terms
+        val legacyTerms = listOf(
+            "Black Holes and Theoretical Physics",
+            "Optimization and Variational Analysis",
+            "Biological Anthropology and Semiotics"
+        )
+        for (fields in legacyTerms) {
+            val legacyDoc = profile(
+                employment = "Associate Professor",
+                institution = "Example University",
+                keyword = "academic study",
+                researchFields = fields,
+                hIndex = 20, worksCount = 30, lastPublicationYear = 2025
+            ).copy(emailSource = "PAPER_FULLTEXT", researchFieldIds = listOf("22", "31"))
+            val res = service.classify(legacyDoc)
+            assertEquals(ExpertType.OUT_OF_SCOPE, res.type, fields)
+            assertEquals(listOf("RND_LEGACY_THEORY_OR_HUMANITIES"), res.negativeEvidence, fields)
+        }
+
+        // Non-discovery imported profiles keep previous score-based behavior
+        val nonDiscovery = profile(
+            employment = "Professor Emeritus",
+            institution = "Example University",
+            researchFields = "Black Holes and Theoretical Physics",
+            hIndex = 20, worksCount = 30, lastPublicationYear = 2025
+        ).copy(emailSource = null)
+        assertEquals(ExpertType.ACADEMIC_RND, service.classify(nonDiscovery).type)
+
+        // Strong productionScore (> 0) legacy doc is not blocked by theory keyword fallback
+        val industrial = profile(
+            employment = "R&D Lead",
+            institution = "Example Inc",
+            keyword = "applied engineering",
+            researchFields = "Variational Analysis, Control Systems",
+            hIndex = 20, worksCount = 30, lastPublicationYear = 2025
+        ).copy(emailSource = "PAPER_FULLTEXT", researchFieldIds = listOf("22"))
+        assertEquals(ExpertType.HYBRID_RND, service.classify(industrial).type)
+    }
 }

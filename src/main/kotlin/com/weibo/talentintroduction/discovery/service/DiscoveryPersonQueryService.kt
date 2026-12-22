@@ -566,12 +566,15 @@ class DiscoveryPersonQueryService(
         level: ExpertIndexLevel,
         sortBy: String?
     ): Int {
-        // 显示排序方向：RAW 且未显式按 updatedAt 时升序（_doc asc），其余（含 updatedAt）降序。
-        val descending = !(level == ExpertIndexLevel.RAW && sortBy != "updatedAt")
+        // 显示排序方向：RAW 且未显式按 updatedAt / quality 时升序（_doc asc），其余降序。
+        val descending = !(level == ExpertIndexLevel.RAW && sortBy != "updatedAt" && sortBy != ExpertSearchService.SORT_BY_QUALITY)
         val size = maxOf(a.sort.size, b.sort.size)
         for (index in 0 until size) {
             val av = a.sort.getOrNull(index)
             val bv = b.sort.getOrNull(index)
+            if (av == null && bv == null) continue
+            if (av == null) return 1
+            if (bv == null) return -1
             var cmp = compareSortValue(av, bv)
             if (descending) cmp = -cmp
             if (cmp != 0) return cmp

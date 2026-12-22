@@ -14,7 +14,7 @@ import java.time.LocalDateTime
 import java.util.Locale
 
 /**
- * rnd-v4-20261221 专家研发类型分类策略（I1-1 ~ I1-4，M-2 + Plan 04）。
+ * rnd-v4-20261222 专家研发类型分类策略（I1-1 ~ I1-4，M-2 + Plan 04 + 荣休/存量纯理论回退收紧）。
  *
  * 确定性的纯函数：同一输入 + 同一 [clock] 产出逐字一致的结果；只有
  * [ExpertClassification.classifiedAt] 来自注入的 [clock]。
@@ -94,6 +94,9 @@ class ExpertClassificationService(
             normalized.primaryFieldId == null &&
             normalized.arxivPrimaryCategory != null &&
             SubjectScopeCatalog.isExcludedArxivPrimaryCategory(SubjectScopeCatalog.RND_TARGET, normalized.arxivPrimaryCategory)
+        val emeritusOrRetired = normalized.discovery && EMERITUS_OR_RETIRED_TERMS.any {
+            containsTerm(normalized.employment, it) || containsTerm(normalized.supplementalRoles, it)
+        }
         val legacyScopeFallback = normalized.discovery &&
             normalized.primaryFieldId == null &&
             normalized.arxivPrimaryCategory == null
@@ -101,6 +104,7 @@ class ExpertClassificationService(
         // 判定优先级逐字固定（Plan 04 I-2）。
         val (type, negativeEvidence) = when {
             clinical -> ExpertType.SERVICE_ONLY to listOf(E_CLINICAL_ROLE)
+            emeritusOrRetired -> ExpertType.OUT_OF_SCOPE to listOf(E_EMERITUS_OR_RETIRED_ROLE)
             clinicalPrimaryField -> ExpertType.OUT_OF_SCOPE to listOf(E_RND_MEDICAL_PRIMARY_FIELD)
             healthcareClinical -> ExpertType.OUT_OF_SCOPE to listOf(E_HEALTHCARE_CLINICAL_INSTITUTION)
             medicalDomain && !whitelist && !strongEngineeringMedicalTextExempt ->
@@ -112,6 +116,8 @@ class ExpertClassificationService(
                 ExpertType.UNKNOWN to listOf(E_RND_SCOPE_UNCONFIRMED)
             legacyScopeFallback && normalized.fieldIds.none(SubjectScopeCatalog::isTargetOpenAlexFieldId) ->
                 ExpertType.OUT_OF_SCOPE to listOf(E_RND_SCOPE_OUTSIDE_TARGET)
+            legacyScopeFallback && production.score == 0 && matchesLegacyPureTheoryOrHumanities(normalized) ->
+                ExpertType.OUT_OF_SCOPE to listOf(E_RND_LEGACY_THEORY_OR_HUMANITIES)
             production.score >= PRODUCTION_THRESHOLD && research.score >= RESEARCH_THRESHOLD ->
                 ExpertType.HYBRID_RND to emptyList()
             production.score >= PRODUCTION_THRESHOLD -> ExpertType.PRODUCTION_RND to emptyList()
@@ -318,8 +324,13 @@ class ExpertClassificationService(
         return sb.toString().lowercase(Locale.ROOT).replace(WHITESPACE, " ").trim()
     }
 
+    private fun matchesLegacyPureTheoryOrHumanities(n: NormalizedInputs): Boolean =
+        PURE_THEORY_OR_HUMANITIES_TERMS.any { term ->
+            containsTerm(n.researchFields, term) || containsTerm(n.keyword, term)
+        }
+
     companion object {
-        const val VERSION = "rnd-v4-20261221"
+        const val VERSION = "rnd-v4-20261222"
 
         const val RECENT_PAPER_CUTOFF_YEAR = 2021
         const val PRODUCTION_THRESHOLD = 50
@@ -361,6 +372,22 @@ class ExpertClassificationService(
         private const val E_INSUFFICIENT_EVIDENCE = "INSUFFICIENT_EVIDENCE"
         private const val E_RND_SCOPE_UNCONFIRMED = "RND_SCOPE_UNCONFIRMED"
         private const val E_RND_SCOPE_OUTSIDE_TARGET = "RND_SCOPE_OUTSIDE_TARGET"
+        private const val E_EMERITUS_OR_RETIRED_ROLE = "EMERITUS_OR_RETIRED_ROLE"
+        private const val E_RND_LEGACY_THEORY_OR_HUMANITIES = "RND_LEGACY_THEORY_OR_HUMANITIES"
+
+        private val EMERITUS_OR_RETIRED_TERMS = listOf(
+            "emeritus", "emerita", "professor emeritus", "professor emerita",
+            "retired professor", "荣休", "退休"
+        )
+
+        private val PURE_THEORY_OR_HUMANITIES_TERMS = listOf(
+            "black hole", "cosmology and gravitation", "quantum chromodynamics",
+            "galaxy formation", "string theory", "quantum gravity", "nuclear astrophysics",
+            "variational analysis", "mathematical logic", "biological anthropology",
+            "anthropology", "semiotics", "jurisprudence", "legal process",
+            "criminology", "sociology", "archaeology", "theology",
+            "ancient history", "literary criticism"
+        )
 
         // 明确临床职业词（I1-2；裸 doctor / MD / PhD / doctorate 明确禁止加入）。
         private val CLINICAL_OCCUPATION_TERMS = listOf(

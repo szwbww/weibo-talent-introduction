@@ -82,6 +82,7 @@ class ExpertSearchService(
          * 需要读取更长前缀的调用方必须按该上限分页，**不能**把 `from + size` 当作单页 size。
          */
         const val MAX_SEARCH_PAGE_SIZE = 1000
+        const val SORT_BY_QUALITY = "quality"
 
         private val CLASSIFIED_AT_TIME_FORMATTER = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")
         private val CLASSIFIED_AT_DATE_FORMATTER = DateTimeFormatter.ofPattern("yyyy-MM-dd")
@@ -378,11 +379,7 @@ class ExpertSearchService(
             mapOf("bool" to mapOf("filter" to filters))
         }
 
-        val sort = if (sortBy == "updatedAt") {
-            listOf(dateSort("updatedAt"))
-        } else {
-            sortFields(level)
-        }
+        val sort = displaySort(level, sortBy)
 
         val requestBody = mapOf(
             "from" to from,
@@ -1651,7 +1648,27 @@ class ExpertSearchService(
     }
 
     private fun displaySort(level: ExpertIndexLevel, sortBy: String?): List<Map<String, Any>> =
-        if (sortBy == "updatedAt") listOf(dateSort("updatedAt")) else sortFields(level)
+        when {
+            sortBy == "updatedAt" -> listOf(dateSort("updatedAt"))
+            sortBy == SORT_BY_QUALITY && level == ExpertIndexLevel.CANDIDATE ->
+                listOf(
+                    numericSort("expertClassification.productionScore"),
+                    numericSort("citationCount"),
+                    dateSort("candidateValidatedAt")
+                )
+            sortBy == SORT_BY_QUALITY ->
+                listOf(numericSort("citationCount")) + sortFields(level)
+            else -> sortFields(level)
+        }
+
+    private fun numericSort(field: String): Map<String, Any> =
+        mapOf(
+            field to mapOf(
+                "order" to "desc",
+                "missing" to "_last",
+                "unmapped_type" to "long"
+            )
+        )
 
     private fun sortTokens(hit: JsonNode): List<Any?> {
         val sort = hit.path("sort")

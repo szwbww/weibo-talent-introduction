@@ -745,6 +745,42 @@ class DiscoveryPersonQueryServiceTest {
         assertEquals("UNKNOWN", detail.members.single().admissionStatus)
     }
 
+    @Test
+    fun `quality sort keeps null sort keys last and ranks higher scores first across partitions`() {
+        stubFilters()
+        val highDisc = Doc("d-high", sort = 80)
+        val nullDisc = Doc("d-null", sort = 0)
+        val midOther = Doc("o-mid", tags = emptyList(), sort = 40)
+        val nullOther = Doc("o-null", tags = emptyList(), sort = 0)
+        stubScroll(
+            listOf(
+                listOf(
+                    ExpertHitWithSort(profile(highDisc), listOf(20L, 5000L, 100L)),
+                    ExpertHitWithSort(profile(nullDisc), listOf(null, null, 200L))
+                )
+            )
+        )
+        stubRelations(listOf(memberRow(highDisc, "P-H"), memberRow(nullDisc, "P-N")))
+        stubCount(2L)
+        stubOthersPrefix(
+            listOf(
+                ExpertHitWithSort(profile(midOther), listOf(20L, 1500L, 300L)),
+                ExpertHitWithSort(profile(nullOther), listOf(null, null, 500L))
+            )
+        )
+
+        val result = service().searchPersons(
+            level = ExpertIndexLevel.CANDIDATE,
+            size = 10,
+            from = 0,
+            sortBy = ExpertSearchService.SORT_BY_QUALITY
+        )
+        assertEquals(
+            listOf("d-high", "o-mid", "o-null", "d-null"),
+            result.experts.map { it.profile.esDocId }
+        )
+    }
+
     // ── helpers ─────────────────────────────────────────────────────────────────
 
     private fun contact(id: Long, docId: String, operatorStatus: String, email: String): ExpertContact =

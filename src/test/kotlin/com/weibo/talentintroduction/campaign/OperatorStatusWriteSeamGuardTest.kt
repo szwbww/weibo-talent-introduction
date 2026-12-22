@@ -98,8 +98,9 @@ class OperatorStatusWriteSeamGuardTest {
         //   expertSendableFilter() 当前新增版本门禁使 :491 偏移至 :498，保持读取映射排除点精确对齐；
         //   05A toExpertProfile 新增 institutionType 读取行使 :542 偏移至 :543，本计划授权行号修正
         //   05A-2 Part C 门禁 term→terms 使 expertSendableFilter 增加 2 行，:543 偏移至 :545，本计划授权行号修正
-        //   ；repair R-10 完整性校验（requireCompleteResponse 调用与注释）使 :499 平移至 :505，context 不变）
-        NoiseSite("com/weibo/talentintroduction/expert/service/ExpertSearchService.kt", 547, "operatorStatus = source.nullableText"),
+        //   ；repair R-10 完整性校验（requireCompleteResponse 调用与注释）使 :499 平移至 :505，context 不变
+        //   ；sortBy=quality 复用 displaySort（searchExperts 精简 4 行 + SORT_BY_QUALITY 常量 1 行）使 :547 平移至 :544）
+        NoiseSite("com/weibo/talentintroduction/expert/service/ExpertSearchService.kt", 544, "operatorStatus = source.nullableText"),
         // ── ES 侧写入（非 expert_contact 表写入，扫描模式天然不命中）──
         // 03 P-B T-3 后：ExpertIndexWriterService 的 operatorStatus 同步改为三层 doc 部分更新
         // （"operatorStatus" to operatorStatus），旧脚本行 ctx._source.operatorStatus = params.status
