@@ -67,7 +67,7 @@ class McpOAuthController(private val grants: McpGrants, private val tools: McpTo
 
     private fun page(title: String, body: String, status: Int = 200) = ResponseEntity.status(status)
         .contentType(MediaType.TEXT_HTML).cacheControl(CacheControl.noStore())
-        .header("Referrer-Policy","no-referrer")
+        .header("Referrer-Policy","same-origin")
         .header("Content-Security-Policy","default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'")
         .body("""<!doctype html><html lang="zh"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
         <title>青飞 · $title</title><style>
@@ -87,8 +87,15 @@ class McpOAuthController(private val grants: McpGrants, private val tools: McpTo
         return """<form method="post" action="${grants.basePath}$action"><input type="hidden" name="csrf" value="$csrf">$buttons</form>"""
     }
 
+    // Chromium 在 no-referrer 页面提交表单时可能发送 Origin: null；仅在浏览器自报 same-origin 时放行。
+    private fun sameOriginPost(req: HttpServletRequest): Boolean {
+        val origin = req.getHeader("Origin")
+        return origin == grants.origin ||
+            ((origin == null || origin == "null") && req.getHeader("Sec-Fetch-Site") == "same-origin")
+    }
+
     private fun consume(req: HttpServletRequest): Any? {
-        if (!admin(req) || req.getHeader("Origin") != grants.origin) return null
+        if (!admin(req) || !sameOriginPost(req)) return null
         val key = "mcp:${req.servletPath.ifEmpty { req.requestURI.removePrefix(req.contextPath) }.substringBeforeLast('/')}"
         synchronized(req.session) {
             val entry = req.session.getAttribute(key) as? Pair<*,*> ?: return null

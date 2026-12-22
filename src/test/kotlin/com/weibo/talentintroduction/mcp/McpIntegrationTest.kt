@@ -197,7 +197,11 @@ class McpIntegrationTest {
         assertEquals(200,response.status)
         val access = mapper.readTree(response.contentAsString)["access_token"].asText()
         assertEquals(200,rpc(access).status)
-        val rotate = mvc.perform(post("$context/mcp/manage").contextPath(context).session(session).header("Origin",origin)
+        assertEquals(403,mvc.perform(post("$context/mcp/manage").contextPath(context).session(session).header("Origin","null")
+            .param("csrf",csrf).param("op","rotate")).andReturn().response.status)
+        assertEquals(403,mvc.perform(post("$context/mcp/manage").contextPath(context).session(session).header("Origin","https://evil.example").header("Sec-Fetch-Site","same-origin")
+            .param("csrf",csrf).param("op","rotate")).andReturn().response.status)
+        val rotate = mvc.perform(post("$context/mcp/manage").contextPath(context).session(session).header("Origin","null").header("Sec-Fetch-Site","same-origin")
             .param("csrf",csrf).param("op","rotate")).andReturn().response
         assertEquals(200,rotate.status)
         assertTrue(rotate.contentAsString.contains("""href="$prefix/mcp/manage""""))
