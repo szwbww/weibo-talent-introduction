@@ -131,6 +131,7 @@ PURE_THEORY_OR_HUMANITIES_TERMS = (
 )
 
 REASON_LABELS = {
+    "MATH_PRIMARY_FIELD": "数学主方向（含应用数学、数学教育）",
     "MAINLAND_CHINA_TARGET": "中国大陆邮箱/机构（不符合海外申报）",
     "STUDENT_OR_ALUMNI_EMAIL": "学生/校友/学号或入学年份邮箱（资历不符或失效）",
     "SENSITIVE_ORG_EMAIL": "高敏感商业实验室或政府军工邮箱",
@@ -506,6 +507,21 @@ def _has_coauthor_conflict(local_part: str, given_names: str, family_names: str)
     return False
 
 
+MATH_PRIMARY_FIELD = re.compile(
+    r"\b(?:mathematics?|mathematical|algebra\w*|differential equations?|graph theory|"
+    r"number theory|functional analysis|operator theory|fixed points?|banach\w*|"
+    r"combinatori\w*|matrix theory|geometry and topology|probability theory|"
+    r"complex analysis|dynamical systems?|matrices|inequalit\w*|riemann\w*|nonlinear analysis)\b"
+    r"|数学|微分方程|图论|动力系统|代数|数论|泛函分析",
+    re.IGNORECASE,
+)
+
+
+def has_math_primary_field(fields: Optional[str]) -> bool:
+    primary = re.split(r"[,，;；、\n]", (fields or "").strip(), maxsplit=1)[0]
+    return bool(MATH_PRIMARY_FIELD.search(primary))
+
+
 def evaluate_candidate_safety(expert: Dict[str, Any]) -> List[str]:
     """Local mirror of backend OutreachTargetSafetyRules + sanctioned + emeritus/theory checks."""
     reasons: List[str] = []
@@ -591,6 +607,8 @@ def evaluate_candidate_safety(expert: Dict[str, Any]) -> List[str]:
     # 7) Pure theory / humanities when production score is 0
     prod_score = expert.get("expertProductionScore") or 0
     raw_fields = (expert.get("researchFields") or "").strip().lower()
+    if has_math_primary_field(raw_fields):
+        reasons.append("MATH_PRIMARY_FIELD")
     keyword = (expert.get("keyword") or "").strip().lower()
     combined_field_text = f"{raw_fields} {keyword}".strip()
     if prod_score == 0 and combined_field_text:

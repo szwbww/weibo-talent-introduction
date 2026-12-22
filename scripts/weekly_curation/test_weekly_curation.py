@@ -26,7 +26,9 @@ class RecordingClient:
     def request_json(self, method, path, body=None):
         self.calls.append((method, path, body))
         if method == "GET" and path.startswith("/api/experts/template-overrides"):
-            return {"version": 2, "values": {}, "original": {}}
+            return {"version": 2, "values": {}, "original": {
+                "researchFields": "Intermetallics and Advanced Alloy Properties, Additive Manufacturing"
+            }}
         if method == "GET" and path == "/api/mail/batch-send/configs":
             return []
         if method == "POST" and path == "/api/mail/batch-send/configs":
@@ -35,6 +37,23 @@ class RecordingClient:
 
 
 class WeeklyCurationTest(unittest.TestCase):
+    def test_math_primary_excluded_even_on_approved_backup_import(self) -> None:
+        fields = "Fractional Differential Equations Solutions, Nanofluid Flow and Heat Transfer"
+        reasons = rules.evaluate_candidate_safety({
+            "researchFields": fields, "citationCount": 334, "expertProductionScore": 95,
+        })
+        self.assertIn("MATH_PRIMARY_FIELD", reasons)
+        for topic in ("Graph Theory and Algorithms", "Mathematics Education", "计算数学", "Dynamical Systems"):
+            self.assertTrue(rules.has_math_primary_field(topic))
+        self.assertFalse(rules.has_math_primary_field("Heat Transfer, Computational Mathematics"))
+        snapshot = {"weeklyTag": "202612W4", "tierB": [{
+            "seq": 1, "decision": "APPROVE", "originalResearchFields": fields,
+            "overridePrimaryResearchField": "Heat Transfer",
+        }]}
+        plan = applier.resolve_execution_plan(snapshot)
+        self.assertEqual([], plan["approved"])
+        self.assertEqual(["MATH_PRIMARY_FIELD"], plan["rejected"][0]["reasonCodes"])
+
     def test_regional_webmail(self) -> None:
         for domain in ("yahoo.co.id", "yahoo.com.sg", "yahoo.co.jp", "NAVER.COM", "mail.ru"):
             self.assertTrue(rules.is_free_webmail("user@" + domain))
@@ -225,14 +244,20 @@ class WeeklyCurationTest(unittest.TestCase):
             self.assertEqual("APPLY", report["mode"])
             self.assertEqual(1, report["weeklyTagged"])
             self.assertEqual(1, report["holidayDeferredCount"])
-            self.assertEqual(1, report["excludedTagged"])
+            self.assertEqual(0, report["excludedTagged"])
+            configs = [body for method, path, body in apply_client.calls
+                       if method == "POST" and path == "/api/mail/batch-send/configs"]
+            self.assertEqual(1, len(configs))
+            self.assertEqual("0 0 13-20 ? * TUE-THU", configs[0]["cron"])
+            self.assertEqual(65, configs[0]["roundSize"])
+            self.assertFalse(configs[0]["autoEnabled"])
             # Crucial: D2 (holiday deferred) MUST NOT receive curated_excluded tag
             tagged_excluded_ids = [
                 body["orcidId"]
                 for method, path, body in apply_client.calls
                 if method == "POST" and path == "/api/experts/tags/add" and body["tag"] == "curated_excluded"
             ]
-            self.assertEqual(["O4"], tagged_excluded_ids)
+            self.assertEqual([], tagged_excluded_ids)
 
 
 if __name__ == "__main__":

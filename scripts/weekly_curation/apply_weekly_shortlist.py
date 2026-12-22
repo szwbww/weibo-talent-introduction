@@ -116,7 +116,11 @@ def resolve_execution_plan(
                 default_dec = "APPROVE" if default_approve else ("DEFER_HOLIDAY" if is_holiday_tier else "SKIP")
                 decision = str(item.get("decision") or default_dec).upper()
 
-            if decision == "APPROVE":
+            if decision == "APPROVE" and rules.has_math_primary_field(item.get("originalResearchFields")):
+                item["decision"] = "SKIP"
+                item["reasonCodes"] = ["MATH_PRIMARY_FIELD"]
+                rejected.append(item)
+            elif decision == "APPROVE":
                 approved.append(item)
             elif is_holiday_tier or decision == "DEFER_HOLIDAY":
                 holiday_deferred.append(item)
@@ -134,6 +138,7 @@ def resolve_execution_plan(
             "orcidId": item["orcidId"],
             "docId": item["docId"],
             "displayName": item.get("displayName", ""),
+            "originalResearchFields": item["originalResearchFields"].strip(),
             "primaryResearchField": item["overridePrimaryResearchField"].strip(),
         }
         for item in approved
@@ -141,7 +146,19 @@ def resolve_execution_plan(
         and (item.get("overridePrimaryResearchField") or "").strip() != (item.get("originalResearchFields") or "").strip()
     ]
 
+    window = snapshot.get("sendWindow") or {}
+    schedule = {}
+    if window.get("recommendedEurasiaCron"):
+        schedule["eurasia_cron"] = window["recommendedEurasiaCron"]
+    if window.get("recommendedEurasiaRoundSize"):
+        schedule["eurasia_round_size"] = window["recommendedEurasiaRoundSize"]
+    configs = rules.build_dual_timezone_task_configs(
+        tag, template_id=int(snapshot.get("templateId") or 13), **schedule
+    )
+    if not any(item.get("scheduleGroup") == rules.GROUP_AMERICAS for item in approved):
+        configs = configs[:1]
     return {
+        "configs": configs,
         "weeklyTag": tag,
         "excludeTag": rules.EXCLUDED_TAG,
         "approved": approved,
@@ -163,7 +180,9 @@ def apply_plan(
 ) -> Dict[str, Any]:
     """Execute plan against backend API; strictly read-only when apply=False."""
     tag = plan["weeklyTag"]
-    exclude_tag = plan["excludeTag"]
+    desired_configs = []
+    if sync_configs:
+        desired_configs = [dict(config, autoEnabled=enable_schedule) for config in plan["configs"]]
     report: Dict[str, Any] = {
         "mode": "APPLY" if apply else "DRY_RUN",
         "weeklyTag": tag,
@@ -171,6 +190,7 @@ def apply_plan(
         "holidayDeferredCount": len(plan.get("holidayDeferred") or []),
         "rejectedCount": len(plan["rejected"]),
         "overrideCount": len(plan["overrides"]),
+        "configsPreview": desired_configs,
         "syncConfigs": bool(sync_configs),
         "enableSchedule": bool(enable_schedule),
         "disableConfigId": disable_config_id,
@@ -190,6 +210,11 @@ def apply_plan(
         current = client.request_json("GET", f"/api/experts/template-overrides?{qs}") or {}
         version = int(current.get("version") or 0)
         values = dict(current.get("values") or {})
+        if values.get("primaryResearchField"):
+            continue
+        original = (current.get("original") or {}).get("researchFields")
+        if (original or "").strip() != ov["originalResearchFields"]:
+            raise ValueError(f"研究方向已变更，请重新审核 {expert_id}")
         values["primaryResearchField"] = ov["primaryResearchField"]
         client.request_json(
             "PUT",
@@ -203,30 +228,18 @@ def apply_plan(
         )
         report["overridesUpdated"] += 1
 
-    # 2) Tag approved experts with YYYYMMWn and rejected experts with curated_excluded
+    # A weekly skip does not establish permanent ineligibility.
     for item in plan["approved"]:
-        client.request_json(
+        result = client.request_json(
             "POST",
             "/api/experts/tags/add",
             {"orcidId": item["orcidId"], "tag": tag, "level": "CANDIDATE"},
         )
+        if not result or result.get("success") is not True:
+            raise RuntimeError(f"周标签写入失败，序号 {item['seq']}")
         report["weeklyTagged"] += 1
 
-    for item in plan["rejected"]:
-        client.request_json(
-            "POST",
-            "/api/experts/tags/add",
-            {"orcidId": item["orcidId"], "tag": exclude_tag, "level": "CANDIDATE"},
-        )
-        report["excludedTagged"] += 1
-
-    # 3) Optionally sync dual-timezone scheduled task configs
     if sync_configs:
-        desired_configs = rules.build_dual_timezone_task_configs(
-            tag,
-            template_id=plan["templateId"],
-            auto_enabled=enable_schedule,
-        )
         existing_list = client.request_json("GET", "/api/mail/batch-send/configs") or []
         by_name = {c.get("configName"): c for c in existing_list if c.get("configName")}
         for desired in desired_configs:

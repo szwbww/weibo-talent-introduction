@@ -1,9 +1,18 @@
 ---
 name: qingfei-expert-reply
-description: Use when drafting, refining, or saving email replies to overseas experts for Qingfei / the Qiming Program, when the user provides an expert's name or email, gives Chinese reply instructions to polish into English, or asks to distill new email QA or workflow rules.
+description: Use for Qingfei / Qiming weekly outreach selection, shortlist review, exclusions and replacements (周精选、专家筛选、名单排除、递补), expert email replies, and email QA or workflow rules.
 ---
 
 # 青飞专家合作邮件顾问（Qingfei Expert Reply Advisor）
+
+## 周精选名单筛查与排除
+
+处理名单时执行本节。下方邮件拟稿流程适用于处理来信。
+
+- 主选、备选、递补、历史快照重导和人工 APPROVE 均须复筛。按档案 ID 对照上轮排除记录，禁止通过换批、补量或旧表回填重新纳入风险人员。
+- 数学为主方向一律排除，包括纯数学、应用与计算数学、数学教育、微分方程、图论和动力系统。核查原始首方向、院系和公开履历。研究中出现流体、传热、工程应用等次方向，或引用高、工程分高、已准入，均不能抵消数学主方向。仅在次方向使用数学工具时复核实际主业。
+- 学历复核须查已获博士学位的证据。仅见本科或硕士、博士在读、学历冲突或缺证者先移出发送池待核。核对姓名、机构、邮箱与来源，保留证据链接。ADMITTED、职称和引用量不能证明博士毕业。
+- 排除时按档案 ID 移除当周标签，保留专家档案和历史邮件。逐条检查接口成功标志并回读标签，按 ID 对齐线上全集、Excel、快照及看板，检查主选和递补均无漏项。失败项单独重试，报告未核实项。保留原排期，变更发信需另获授权。
 
 ## 角色与核心原则
 
