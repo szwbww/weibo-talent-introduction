@@ -16,9 +16,10 @@ class McpController(private val grants: McpGrants, private val tools: McpTools, 
     private fun tool(name: String, description: String, vararg fields: String) = mapOf(
         "name" to name, "description" to description,
         "inputSchema" to mapOf("type" to "object","additionalProperties" to false,
-            "required" to fields.filterNot { it == "page" },
+            "required" to fields.filterNot { it == "page" || it == "attachQiming" },
             "properties" to fields.associateWith {
                 when(it) {
+                    "attachQiming" -> mapOf("type" to "boolean","description" to "Attach the built-in Qiming PDF to this reply only.")
                     "page" -> mapOf("type" to "integer","minimum" to 0)
                     "section" -> mapOf("type" to "string","enum" to listOf("rules","qa","examples"))
                     else -> mapOf("type" to "string")
@@ -28,7 +29,7 @@ class McpController(private val grants: McpGrants, private val tools: McpTools, 
         tool("search_experts","按姓名或邮箱搜索专家。页码从 0 开始，重名先确认。","query","page"),
         tool("get_reply_context","用选中专家的 handle 查看完整历史、附件名称和草稿。","handle"),
         tool("get_knowledge","每次拟稿前分别读取 rules、qa、examples。","section"),
-        tool("preview_draft","用最新 contextId 生成英文预览，向用户展示 reviewUrl，未保存。","contextId","subject","body"))
+        tool("preview_draft","用最新 contextId 生成英文预览，向用户展示 reviewUrl，未保存。需要启明 PDF 时传 attachQiming=true，其他附件由本人在审核页上传。","contextId","subject","body","attachQiming"))
     private val versions = listOf("2025-11-25","2025-06-18","2025-03-26")
 
     @PostMapping("/mcp", consumes = [MediaType.APPLICATION_JSON_VALUE])
@@ -61,6 +62,8 @@ class McpController(private val grants: McpGrants, private val tools: McpTools, 
                 val output = try {
                     val data = tools.call(grant,name,p.path("arguments"))
                     if (data is String) data else mapper.writeValueAsString(data)
+                } catch (e: AttachmentProblem) {
+                    return result("result",mapOf("isError" to true,"content" to listOf(mapOf("type" to "text","text" to e.reason))))
                 } catch (_: Exception) {
                     return result("result",mapOf("isError" to true,"content" to listOf(mapOf("type" to "text",
                         "text" to "无法完成请求，请检查参数并重新搜索、读取最新上下文。请勿猜测邮件或重复保存。"))))

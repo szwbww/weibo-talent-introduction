@@ -81,10 +81,11 @@ class McpOAuthController(private val grants: McpGrants, private val tools: McpTo
     private fun login() = page("请先登录管理员账号",
         """<a href="${grants.basePath}/" target="_blank" rel="noopener">打开后台登录</a><p>完成登录或首次改密后，返回此页并刷新。</p>""",403)
 
-    private fun form(req: HttpServletRequest, action: String, buttons: String, data: Any = true): String {
+    private fun form(req: HttpServletRequest, action: String, buttons: String, data: Any = true, multipart: Boolean = false): String {
         val csrf = nonce()
         req.session.setAttribute("mcp:${action.substringBeforeLast('/')}", csrf to data)
-        return """<form method="post" action="${grants.basePath}$action"><input type="hidden" name="csrf" value="$csrf">$buttons</form>"""
+        val encoding = if (multipart) " enctype=\"multipart/form-data\"" else ""
+        return """<form method="post"$encoding action="${grants.basePath}$action"><input type="hidden" name="csrf" value="$csrf">$buttons</form>"""
     }
 
     // Chromium 在 no-referrer 页面提交表单时可能发送 Origin: null；仅在浏览器自报 same-origin 时放行。
@@ -165,15 +166,19 @@ class McpOAuthController(private val grants: McpGrants, private val tools: McpTo
         if (!admin(req)) return login()
         val text = tools.review(id) ?: return page("预览已失效","请重新生成。",410)
         return page("审核草稿","<pre>${esc(text)}</pre><p>保存会替换原草稿正文并清除旧 QA 绑定，不发送邮件。取消请关闭本页。</p>" +
-            form(req,"/mcp/review/$id","""<button name="decision" value="save">确认保存草稿</button>""",id))
+            form(req,"/mcp/review/$id","""<label>追加企业介绍、合作方案等附件（单个 10 MB，总计 20 MB，最多 10 个）
+                <input type="file" name="files" multiple></label><p><button name="decision" value="save">确认保存草稿</button></p>""",id,multipart=true))
     }
 
     @PostMapping("/mcp/review/{id}")
     fun save(req: HttpServletRequest, @PathVariable id: String): ResponseEntity<String> {
         if (consume(req) != id || req.getParameter("decision") != "save") return login()
         return try {
-            tools.save(id)
+            val files = (req as? org.springframework.web.multipart.MultipartHttpServletRequest)?.getFiles("files").orEmpty()
+            tools.save(id,files)
             page("草稿已保存","未发送邮件。")
+        } catch (e: AttachmentProblem) {
+            page("附件待核对","<p>${esc(e.reason)}</p><a href=\"${grants.basePath}/mcp/review/${esc(id)}\">返回审核并重新选择文件</a>",422)
         } catch (_: Exception) {
             page("请回读最新草稿","授权、邮件或草稿可能已变化，请检查保存结果后重新预览。",409)
         }

@@ -1,6 +1,12 @@
 package com.weibo.talentintroduction.mcp
 
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
+import com.weibo.talentintroduction.campaign.repository.ExpertContactRepository
+import com.weibo.talentintroduction.config.MailAttachmentStorageProperties
+import com.weibo.talentintroduction.mail.repository.OutboundMailAttachmentRepository
+import org.junit.jupiter.api.io.TempDir
+import org.springframework.mock.web.MockMultipartFile
+import java.nio.file.Path
 import com.weibo.talentintroduction.auth.config.AuthSessionKeys
 import com.weibo.talentintroduction.auth.domain.AdminUser
 import com.weibo.talentintroduction.auth.service.AuthService
@@ -31,6 +37,9 @@ class McpIntegrationTest {
     private val users = Mockito.mock(AuthService::class.java)
     private val conversations = Mockito.mock(MailboxConversationService::class.java)
     private val drafts = Mockito.mock(MailReplyDraftService::class.java)
+    @TempDir lateinit var root: Path
+    private val contacts = Mockito.mock(ExpertContactRepository::class.java)
+    private val repository = Mockito.mock(OutboundMailAttachmentRepository::class.java)
     private lateinit var grants: McpGrants
     private lateinit var tools: McpTools
     private lateinit var mvc: MockMvc
@@ -41,7 +50,10 @@ class McpIntegrationTest {
         context = path
         val servlet = MockServletContext().apply { contextPath = path }
         grants = McpGrants(JdbcTemplate(db),users,origin,callback,true,servlet,"")
-        tools = McpTools(conversations,drafts,grants)
+        Mockito.doReturn(true).`when`(contacts).existsById(42L)
+        val outbound = OutboundAttachmentService(MailAttachmentStorageProperties(root.toString()), repository, contacts)
+        val builtins = BuiltinAttachmentService(outbound,contacts)
+        tools = McpTools(conversations,drafts,grants,McpAttachments(builtins,outbound))
         mvc = MockMvcBuilders.standaloneSetup(McpOAuthController(grants,tools),McpController(grants,tools,mapper)).build()
         ResourceDatabasePopulator(ClassPathResource("db/migration/V186__mcp_oauth.sql")).execute(db)
         val time = LocalDateTime.now()
@@ -164,6 +176,38 @@ class McpIntegrationTest {
         assertEquals(200,save())
         assertEquals(403,save())
         Mockito.verify(drafts).save(OWNER,target,MailReplyDraftSaveRequest(3,MailReplyDraftContent("Re","<div>&lt;hi&gt;</div>","<hi>")))
+        val body = "Please see the attached Qiming_Program_Information.pdf and Partner.pptx."
+        val latest = call("get_reply_context","handle" to handle)["contextId"].asText()
+        val result = call("preview_draft","contextId" to latest,"subject" to "Re","body" to body)
+        assertEquals("Qiming_Program_Information.pdf",result["attachments"][0].asText())
+        assertTrue(result["attachmentWarning"].asText().contains("Partner.pptx"))
+        val reviewPath = context + "/mcp/review/" + result["reviewUrl"].asText().substringAfterLast("/")
+        fun submit(includeFile: Boolean): Int {
+            val form = mvc.perform(get(reviewPath).contextPath(context).session(session)).andReturn().response.contentAsString
+            assertTrue(form.contains("multipart/form-data"))
+            val token = Regex("""name="csrf" value="([^"]+)"""").find(form)!!.groupValues[1]
+            val submit = multipart(reviewPath)
+            if (includeFile) submit.file(MockMultipartFile("files","Partner.pptx","application/octet-stream",byteArrayOf(1,2)))
+            return mvc.perform(submit.contextPath(context).session(session).header("Origin",origin)
+                .param("csrf",token).param("decision","save")).andReturn().response.status
+        }
+        assertEquals(422,submit(false))
+        Mockito.verifyNoInteractions(repository)
+        assertEquals(200,submit(true))
+        val saved = Mockito.mockingDetails(drafts).invocations.last { it.method.name == "save" }.arguments[2] as MailReplyDraftSaveRequest
+        val items = saved.content.context.outboundAttachmentDraft!!.items
+        assertEquals(listOf("Qiming_Program_Information.pdf","Partner.pptx"),items.map { it.filename })
+        assertTrue(items.all { it.state == "ready" && it.sha256.length == 64 })
+        assertArrayEquals(ClassPathResource("mail-attachments/Qiming_Program_Information.pdf").inputStream.use { it.readBytes() },
+            root.resolve("outbound").resolve(items.first().id!!).toFile().readBytes())
+        Mockito.doReturn(MailReplyDraftDetail(version=4,state=MailReplyDraftState.ACTIVE,content=saved.content))
+            .`when`(drafts).getTarget(OWNER,target)
+        val updated = call("get_reply_context","handle" to handle)
+        assertEquals(2,updated["draftAttachments"].size())
+        val again = call("preview_draft","contextId" to updated["contextId"].asText(),"subject" to "Re","body" to body)
+        assertEquals(2,again["attachments"].size())
+        tools.save(again["reviewUrl"].asText().substringAfterLast("/"))
+        assertEquals(2,root.resolve("outbound").toFile().listFiles()!!.size)
         val revoked = preview()
         grants.revokeAll()
         assertNull(tools.review(revoked))

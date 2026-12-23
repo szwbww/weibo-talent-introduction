@@ -45,3 +45,9 @@ curl -i -H 'Content-Type: application/json' -d '{}' https://qingfei.szwbww.com/t
 前两项应为 200，issuer 应为 `https://qingfei.szwbww.com/talent`，resource 应为 `https://qingfei.szwbww.com/talent/mcp`。第三项应返回 401 和 Bearer 发现信息，按响应头中的 resource_metadata 地址也应能读取相同的资源信息。支持授权码、PKCE S256、一次性授权码、30 分钟访问令牌和 30 天滚动刷新令牌。刷新后旧令牌作废。令牌仅可访问 MCP，不能用来调用原有后台 API。管理页展示近期授权、工具调用和保存事件，不展示邮件内容。撤销授权后旧令牌和待审预览失效。密钥泄漏时重置密钥并在 Gemini 更新配置。下线时先撤销，再关闭功能开关。普通后台退出登录不会撤销 OAuth 授权。
 
 测试使用 JDK 11，执行 `mvn test -Dtest=McpIntegrationTest`。测试采用 H2 MySQL 兼容模式与模拟邮件服务。真实 MySQL 迁移测试另见 AGENTS.md。
+
+### 草稿附件
+
+需要随信附上启明介绍时，调用 `preview_draft` 传 `attachQiming: true`。省略时，服务端根据英文正文中明确的随附文件名或项目介绍措辞判断。传 `false` 可关闭自动添加，已有草稿附件仍保留。预览返回 `attachments` 和 `attachmentWarning`，只在管理员确认保存时复制内置 PDF。
+
+企业介绍 PPT、合作方案等由管理员在审核页选择，可多选。单个文件最多 10 MB，合计最多 20 MB、10 个。正文识别出的随附文件名缺失、或声明附带文件但附件为空时，保存会提示补齐。英文识别无法覆盖所有表述，保存前仍需逐项核对文件与正文。MCP 不接受本地路径或远程下载地址。
