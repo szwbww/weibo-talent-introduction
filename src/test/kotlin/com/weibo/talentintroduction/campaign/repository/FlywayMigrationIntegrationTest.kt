@@ -200,12 +200,16 @@ class FlywayMigrationIntegrationTest {
     }
 
     @Test
-    fun `fresh empty database reaches V186 and creates serial and role tables`() {
+    fun `fresh empty database reaches V187 and creates serial, role, and meeting confirmation columns`() {
         val flyway = flyway()
         flyway.clean()
         val result = flyway.migrate()
-        assertEquals("186", result.targetSchemaVersion)
+        assertEquals("187", result.targetSchemaVersion)
         connection().use { c ->
+            assertTrue(c.columnExists("meeting_calendar_event", "confirmation_status"))
+            assertTrue(c.columnExists("meeting_calendar_event", "confirmation_source"))
+            assertTrue(c.columnExists("meeting_calendar_event", "confirmed_at"))
+            assertTrue(c.columnExists("meeting_calendar_event", "confirmed_by"))
             assertTrue(c.tableExists("expert_role"))
             assertTrue(c.tableExists("expert_role_binding"))
             assertEquals(1L, c.queryLong("SELECT COUNT(*) FROM expert_role WHERE role_code='fyl' AND enabled=1"))

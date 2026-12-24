@@ -23,6 +23,7 @@ import com.weibo.talentintroduction.mail.repository.InboundMailProcessingReposit
 import com.weibo.talentintroduction.mail.repository.AutoReplyConfidenceLogRepository
 import com.weibo.talentintroduction.mail.repository.MailRecordQaRuleRepository
 import com.weibo.talentintroduction.mail.repository.MailRecordRepository
+import com.weibo.talentintroduction.campaign.service.MeetingCalendarService
 import com.weibo.talentintroduction.campaign.service.MeetingScheduleService
 import com.weibo.talentintroduction.expert.service.ExpertIndexWriterService
 import com.weibo.talentintroduction.template.service.MailComposeTemplateService
@@ -75,7 +76,8 @@ class AutoMailReplyService(
     private val transactionTemplate: TransactionTemplate,
     /** I-1/I-2/I-7：首封自动回复判断（只读锁/查询；本服务在事务末尾负责唯一写入）。 */
     private val inboundAutoResponseDetector: InboundAutoResponseDetector,
-    private val archiveGuard: ExpertContactArchiveGuard? = null
+    private val archiveGuard: ExpertContactArchiveGuard? = null,
+    private val meetingCalendarService: MeetingCalendarService? = null
 ) {
     private val log = LoggerFactory.getLogger(AutoMailReplyService::class.java)
     private val duplicateInboundWindowMinutes = 30L
@@ -566,6 +568,18 @@ class AutoMailReplyService(
             )
         )
         captureUnsubscribeIfPresent(received.from, received.subject, cleanedBody)
+
+        runCatching {
+            meetingCalendarService?.applyInboundRsvp(
+                contactId = contactId,
+                calendarRsvp = received.calendarRsvp,
+                subject = received.subject,
+                receivedAt = received.receivedAt.atZone(java.time.ZoneId.systemDefault()).toInstant(),
+                inboundMailRecordId = inboundMailRecordId
+            )
+        }.onFailure { ex ->
+            log.warn("Failed to sync inbound calendar RSVP for contact {} mail {}: {}", contactId, inboundMailRecordId, ex.message)
+        }
 
         if (intent.intentCode == InboundIntentCode.MEETING_TIME_PROVIDED || intent.intentCode == InboundIntentCode.MEETING_REQUESTED) {
             meetingScheduleService.extractAndCreate(contactId, inboundMailRecord)

@@ -498,11 +498,11 @@ class ExpertMailReadAccessIT {
     }
 
     @Test
-    fun `fresh database applies the complete prefix through V186`() {
+    fun `fresh database applies the complete prefix through V187`() {
         val flyway = Flyway.configure().dataSource(dataSource).placeholderReplacement(false)
             .cleanDisabled(false).load()
         flyway.clean()
-        assertEquals("186", flyway.migrate().targetSchemaVersion)
+        assertEquals("187", flyway.migrate().targetSchemaVersion)
         assertEquals(0L, jdbcTemplate.queryForObject("SELECT COUNT(*) FROM expert_mail_read_access", Long::class.java))
     }
 

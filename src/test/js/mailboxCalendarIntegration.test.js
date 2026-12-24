@@ -959,4 +959,45 @@ describe("I-1/I-3: 页面内变更广播", () => {
         await flush();
         assert.strictEqual(ctx.calls.summaries.length, before, "unmount 后必须解绑 meeting-calendar-changed");
     });
+
+    it("左栏专家卡片将确认徽章与排期放在同一行，右栏头部支持一键确认", async () => {
+        const confirmedCalls = [];
+        const ctx = mountChat({
+            conversations: { items: [expertItem(1)], total: 1 },
+            summaryCounts: { 1: 1 },
+            summaryNext: {
+                1: {
+                    id: 48,
+                    startUtc: "2026-12-28T12:00:00Z",
+                    updatedAt: "2026-12-24T10:00:00Z",
+                    confirmationStatus: "PENDING",
+                    confirmationSource: null
+                }
+            }
+        });
+        ctx.sandbox.mcHostUpdateMeetingConfirmation = (eventId, status, expectedUpdatedAt, contactId) => {
+            confirmedCalls.push({ eventId, status, expectedUpdatedAt, contactId });
+            return Promise.resolve({ id: eventId, confirmationStatus: status, contactId });
+        };
+        await flush();
+        const summaryEl = summaryCard(ctx, 1);
+        const badge = summaryEl.querySelector(".mc-rsvp-badge");
+        assert.ok(badge, "左栏排期行内必须同排展示确认徽章");
+        assert.strictEqual(badge.getAttribute("data-rsvp"), "PENDING");
+
+        await openExpert(ctx, 1);
+        const bar = ctx.host.querySelector('[data-role="mc-rsvp-bar"]');
+        assert.ok(bar, "右栏会话头部必须展示会议确认提示条");
+        const quickBtn = bar.querySelector('[data-action="mc-quick-confirm-meeting"]');
+        assert.ok(quickBtn, "待确认状态必须显示一键确认按钮");
+        click(quickBtn);
+        await flush();
+        assert.strictEqual(confirmedCalls.length, 1);
+        assert.deepStrictEqual(confirmedCalls[0], {
+            eventId: 48,
+            status: "CONFIRMED",
+            expectedUpdatedAt: "2026-12-24T10:00:00Z",
+            contactId: 1
+        });
+    });
 });

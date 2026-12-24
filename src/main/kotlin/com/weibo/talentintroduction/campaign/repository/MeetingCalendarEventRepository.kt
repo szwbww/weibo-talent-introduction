@@ -28,6 +28,11 @@ class MeetingCalendarEventRepository(
         val boundRoleName: String? = null
     )
 
+    data class ActiveEventCalendarRow(
+        val row: EventRow,
+        val calendarAttachmentJson: String?
+    )
+
     private val eventMapper = RowMapper { rs: ResultSet, _: Int ->
         EventRow(
             event = MeetingCalendarEvent(
@@ -40,6 +45,10 @@ class MeetingCalendarEventRepository(
                 note = rs.getString("note"),
                 cancelReason = rs.getString("cancel_reason"),
                 status = rs.getString("status"),
+                confirmationStatus = rs.getString("confirmation_status") ?: MeetingCalendarEvent.CONFIRMATION_PENDING,
+                confirmationSource = rs.getString("confirmation_source"),
+                confirmedAt = rs.getUtcInstantOrNull("confirmed_at"),
+                confirmedBy = rs.getString("confirmed_by"),
                 createdAt = rs.getUtcInstant("created_at"),
                 updatedAt = rs.getUtcInstant("updated_at")
             ),
@@ -154,6 +163,64 @@ class MeetingCalendarEventRepository(
         )
     }
 
+    fun findActiveWithCalendarByContactId(contactId: Long): List<ActiveEventCalendarRow> {
+        val rows = findActiveByContactIds(listOf(contactId))
+        if (rows.isEmpty()) return emptyList()
+        val mailRecordIds = rows.mapNotNull { it.event.sourceMailRecordId }.distinct()
+        val calendarByMailId: Map<Long, String?> = if (mailRecordIds.isEmpty()) {
+            emptyMap()
+        } else {
+            val result = mutableMapOf<Long, String?>()
+            jdbc.query(
+                "SELECT id, calendar_attachment_json FROM mail_record WHERE id IN (:ids)",
+                MapSqlParameterSource("ids", mailRecordIds)
+            ) { rs ->
+                result[rs.getLong("id")] = rs.getString("calendar_attachment_json")
+            }
+            result
+        }
+        return rows.map { row ->
+            ActiveEventCalendarRow(
+                row = row,
+                calendarAttachmentJson = row.event.sourceMailRecordId?.let { calendarByMailId[it] }
+            )
+        }
+    }
+
+    fun updateConfirmation(
+        id: Long,
+        expectedUpdatedAtUtc: LocalDateTime?,
+        confirmationStatus: String,
+        confirmationSource: String?,
+        confirmedAtUtc: LocalDateTime?,
+        confirmedBy: String?,
+        updatedAtUtc: LocalDateTime
+    ): Int {
+        val versionClause = if (expectedUpdatedAtUtc != null) " AND updated_at = :expectedUpdatedAtUtc" else ""
+        val params = MapSqlParameterSource()
+            .addValue("id", id)
+            .addValue("confirmationStatus", confirmationStatus)
+            .addValue("confirmationSource", confirmationSource)
+            .addValue("confirmedAtUtc", confirmedAtUtc)
+            .addValue("confirmedBy", confirmedBy)
+            .addValue("updatedAtUtc", updatedAtUtc)
+        if (expectedUpdatedAtUtc != null) {
+            params.addValue("expectedUpdatedAtUtc", expectedUpdatedAtUtc)
+        }
+        return jdbc.update(
+            """
+            UPDATE meeting_calendar_event
+               SET confirmation_status = :confirmationStatus,
+                   confirmation_source = :confirmationSource,
+                   confirmed_at = :confirmedAtUtc,
+                   confirmed_by = :confirmedBy,
+                   updated_at = :updatedAtUtc
+             WHERE id = :id AND status = 'ACTIVE'$versionClause
+            """.trimIndent(),
+            params
+        )
+    }
+
     fun updateMutable(
         id: Long,
         expectedUpdatedAtUtc: LocalDateTime,
@@ -212,6 +279,10 @@ class MeetingCalendarEventRepository(
         .addValue("note", event.note)
         .addValue("cancelReason", event.cancelReason)
         .addValue("status", event.status)
+        .addValue("confirmationStatus", event.confirmationStatus)
+        .addValue("confirmationSource", event.confirmationSource)
+        .addValue("confirmedAt", event.confirmedAt?.toUtcLocalDateTime())
+        .addValue("confirmedBy", event.confirmedBy)
         .addValue("createdAt", event.createdAt.toUtcLocalDateTime())
         .addValue("updatedAt", event.updatedAt.toUtcLocalDateTime())
 
@@ -219,7 +290,9 @@ class MeetingCalendarEventRepository(
         private const val BASE_SELECT = """
             SELECT e.id, e.expert_contact_id, e.source_mail_record_id,
                    e.starts_at_utc, e.ends_at_utc, e.meeting_link, e.note,
-                   e.cancel_reason, e.status, e.created_at, e.updated_at,
+                   e.cancel_reason, e.status,
+                   e.confirmation_status, e.confirmation_source, e.confirmed_at, e.confirmed_by,
+                   e.created_at, e.updated_at,
                    c.expert_name, c.expert_email, c.country AS expert_country,
                    c.operator_status,
                    COALESCE(m.sender_account_code, c.bound_sender_account_code) AS sender_account_code,
@@ -238,10 +311,14 @@ class MeetingCalendarEventRepository(
         private const val INSERT_SQL = """
             INSERT INTO meeting_calendar_event
                 (expert_contact_id, source_mail_record_id, starts_at_utc, ends_at_utc,
-                 meeting_link, note, cancel_reason, status, created_at, updated_at)
+                 meeting_link, note, cancel_reason, status,
+                 confirmation_status, confirmation_source, confirmed_at, confirmed_by,
+                 created_at, updated_at)
             VALUES
                 (:expertContactId, :sourceMailRecordId, :startsAtUtc, :endsAtUtc,
-                 :meetingLink, :note, :cancelReason, :status, :createdAt, :updatedAt)
+                 :meetingLink, :note, :cancelReason, :status,
+                 :confirmationStatus, :confirmationSource, :confirmedAt, :confirmedBy,
+                 :createdAt, :updatedAt)
         """
     }
 }
@@ -254,5 +331,10 @@ private fun ResultSet.getLongOrNull(column: String): Long? {
 /** DATETIME is read as text so the JVM default timezone cannot affect the UTC mapping. */
 private fun ResultSet.getUtcInstant(column: String): Instant =
     LocalDateTime.parse(getString(column).replace(' ', 'T')).toInstant(ZoneOffset.UTC)
+
+private fun ResultSet.getUtcInstantOrNull(column: String): Instant? =
+    getString(column)?.takeIf { it.isNotBlank() }?.let {
+        LocalDateTime.parse(it.replace(' ', 'T')).toInstant(ZoneOffset.UTC)
+    }
 
 private fun Instant.toUtcLocalDateTime(): LocalDateTime = LocalDateTime.ofInstant(this, ZoneOffset.UTC)

@@ -125,9 +125,9 @@ class OperatorStatusWriteSeamGuardTest {
         // 2026-11-05 材料签名过滤 03：同上 +2，:685 → :687；path/context 不变。
         NoiseSite("com/weibo/talentintroduction/mail/repository/MailRecordRepository.kt", 687, "ec.operator_status, ec.current_index_level"),
         // 会议日历事件只读查询/DTO 映射（仅 SELECT 读取 expert_contact.operator_status 并原样回显到排期出参，无写入）
-        NoiseSite("com/weibo/talentintroduction/campaign/controller/MeetingCalendarController.kt", 109, "operatorStatus = row.operatorStatus"),
-        NoiseSite("com/weibo/talentintroduction/campaign/repository/MeetingCalendarEventRepository.kt", 49, "operatorStatus = rs.getString(\"operator_status\")"),
-        NoiseSite("com/weibo/talentintroduction/campaign/repository/MeetingCalendarEventRepository.kt", 224, "c.operator_status,")
+        NoiseSite("com/weibo/talentintroduction/campaign/controller/MeetingCalendarController.kt", 119, "operatorStatus = row.operatorStatus"),
+        NoiseSite("com/weibo/talentintroduction/campaign/repository/MeetingCalendarEventRepository.kt", 58, "operatorStatus = rs.getString(\"operator_status\")"),
+        NoiseSite("com/weibo/talentintroduction/campaign/repository/MeetingCalendarEventRepository.kt", 297, "c.operator_status,")
     )
 
     /**

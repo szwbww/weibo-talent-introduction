@@ -88,6 +88,16 @@ class MeetingCalendarController @Autowired constructor(
     fun cancel(@PathVariable id: Long, @RequestBody request: CancelMeetingCalendarRequest): MeetingCalendarEventResponse =
         response(service.cancel(id, request.expectedUpdatedAt, request.reason))
 
+    @PutMapping("/events/{id}/confirmation")
+    fun updateConfirmation(
+        @PathVariable id: Long,
+        @RequestBody request: UpdateMeetingConfirmationRequest,
+        servletRequest: HttpServletRequest
+    ): MeetingCalendarEventResponse {
+        val username = servletRequest.getSession(false)?.getAttribute(AuthSessionKeys.USERNAME) as? String
+        return response(service.updateConfirmation(id, request.confirmationStatus, request.expectedUpdatedAt, username))
+    }
+
     private fun response(row: EventRow): MeetingCalendarEventResponse {
         val countryEntry = row.locationCountryCode
             ?.trim()
@@ -118,6 +128,10 @@ class MeetingCalendarController @Autowired constructor(
             meetingLink = row.event.meetingLink,
             note = row.event.note,
             status = row.event.status,
+            confirmationStatus = row.event.confirmationStatus,
+            confirmationSource = row.event.confirmationSource,
+            confirmedAt = row.event.confirmedAt?.toString(),
+            confirmedBy = row.event.confirmedBy,
             cancelReason = row.event.cancelReason,
             createdAt = row.event.createdAt.toString(),
             updatedAt = row.event.updatedAt.toString(),
@@ -156,6 +170,11 @@ data class CancelMeetingCalendarRequest(
     val reason: String? = null
 )
 
+data class UpdateMeetingConfirmationRequest(
+    val confirmationStatus: String,
+    val expectedUpdatedAt: String? = null
+)
+
 data class MeetingCalendarPageResponse(
     val items: List<MeetingCalendarEventResponse>,
     val nextCursor: String?
@@ -189,5 +208,9 @@ data class MeetingCalendarEventResponse(
     val createdAt: String,
     val updatedAt: String,
     val boundRoleCode: String? = null,
-    val boundRoleName: String? = null
+    val boundRoleName: String? = null,
+    val confirmationStatus: String = "PENDING",
+    val confirmationSource: String? = null,
+    val confirmedAt: String? = null,
+    val confirmedBy: String? = null
 )

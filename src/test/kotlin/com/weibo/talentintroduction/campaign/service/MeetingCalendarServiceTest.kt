@@ -436,6 +436,122 @@ class MeetingCalendarServiceTest {
         Mockito.verifyNoMoreInteractions(repository)
     }
 
+    @Test
+    fun `manual confirmation updates status source and actor and rejects cancelled events`() {
+        val existing = row(10L, startUtc, endUtc)
+        val confirmed = row(10L, startUtc, endUtc).let {
+            it.copy(
+                event = it.event.copy(
+                    confirmationStatus = MeetingCalendarEvent.CONFIRMATION_CONFIRMED,
+                    confirmationSource = MeetingCalendarEvent.CONFIRMATION_SOURCE_MANUAL,
+                    confirmedAt = Instant.parse("2026-09-18T02:05:00Z"),
+                    confirmedBy = "admin"
+                )
+            )
+        }
+        Mockito.`when`(repository.findByIdForUpdate(10L)).thenReturn(existing)
+        Mockito.`when`(
+            repository.updateConfirmation(
+                eqArg(10L),
+                Mockito.any(),
+                eqArg(MeetingCalendarEvent.CONFIRMATION_CONFIRMED),
+                eqArg(MeetingCalendarEvent.CONFIRMATION_SOURCE_MANUAL),
+                Mockito.any(),
+                eqArg("admin"),
+                anyArg(sampleLocal())
+            )
+        ).thenReturn(1)
+        Mockito.`when`(repository.findById(10L)).thenReturn(confirmed)
+
+        val result = service.updateConfirmation(10L, "confirmed", existing.event.updatedAt.toString(), "admin")
+        assertEquals(MeetingCalendarEvent.CONFIRMATION_CONFIRMED, result.event.confirmationStatus)
+        assertEquals(MeetingCalendarEvent.CONFIRMATION_SOURCE_MANUAL, result.event.confirmationSource)
+        assertEquals("admin", result.event.confirmedBy)
+
+        val cancelledRow = row(11L, startUtc, endUtc, status = MeetingCalendarEvent.CANCELLED)
+        Mockito.`when`(repository.findByIdForUpdate(11L)).thenReturn(cancelledRow)
+        assertThrows(MeetingCalendarService.MeetingCalendarConflictException::class.java) {
+            service.updateConfirmation(11L, "CONFIRMED", cancelledRow.event.updatedAt.toString(), "admin")
+        }
+    }
+
+    @Test
+    fun `applyInboundRsvp matches exact ICS UID and updates confirmation automatically`() {
+        val uid = "ab620ed0295939ae45475ecfb72245df@qingfei-calendar"
+        val ics = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\nUID:$uid\r\nDTSTART:20260918T020000Z\r\nDTEND:20260918T023000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+        val snapshotJson = CalendarAttachmentCodec.serialize(
+            CalendarAttachmentSnapshot(
+                schemaVersion = MeetingConfirmationDomain.CALENDAR_SCHEMA_VERSION,
+                filename = "meeting-2026-09-18-1000-ab620ed0.ics",
+                contentType = MeetingConfirmationDomain.CALENDAR_CONTENT_TYPE,
+                icsText = ics,
+                sha256 = MessageDigest.getInstance("SHA-256").digest(ics.toByteArray(Charsets.UTF_8))
+                    .joinToString("") { "%02x".format(it) },
+                semanticSha256 = "b".repeat(64)
+            )
+        )
+        val eventRow = row(21L, startUtc, endUtc, contactId = 1L, sourceMailRecordId = 500L)
+        val otherRow = row(22L, startUtc.plusSeconds(3600), endUtc.plusSeconds(3600), contactId = 1L, sourceMailRecordId = 501L)
+        val updatedRow = eventRow.copy(
+            event = eventRow.event.copy(
+                confirmationStatus = MeetingCalendarEvent.CONFIRMATION_CONFIRMED,
+                confirmationSource = MeetingCalendarEvent.CONFIRMATION_SOURCE_AUTO_RSVP,
+                confirmedBy = "mail:900"
+            )
+        )
+        Mockito.`when`(repository.findActiveWithCalendarByContactId(1L)).thenReturn(
+            listOf(
+                MeetingCalendarEventRepository.ActiveEventCalendarRow(otherRow, validCalendarJson()),
+                MeetingCalendarEventRepository.ActiveEventCalendarRow(eventRow, snapshotJson)
+            )
+        )
+        Mockito.`when`(repository.findByIdForUpdate(21L)).thenReturn(eventRow)
+        Mockito.`when`(
+            repository.updateConfirmation(
+                eqArg(21L),
+                Mockito.isNull(),
+                eqArg(MeetingCalendarEvent.CONFIRMATION_CONFIRMED),
+                eqArg(MeetingCalendarEvent.CONFIRMATION_SOURCE_AUTO_RSVP),
+                Mockito.any(),
+                eqArg("mail:900"),
+                anyArg(sampleLocal())
+            )
+        ).thenReturn(1)
+        Mockito.`when`(repository.findById(21L)).thenReturn(updatedRow)
+
+        val rsvp = com.weibo.talentintroduction.mail.service.InboundCalendarRsvpParser.parse(
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nMETHOD:REPLY\r\nBEGIN:VEVENT\r\nUID:$uid\r\n" +
+                "ATTENDEE;PARTSTAT=ACCEPTED:mailto:expert@example.com\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+        )
+        assertNotNull(rsvp)
+        val synced = service.applyInboundRsvp(
+            contactId = 1L,
+            calendarRsvp = rsvp,
+            subject = "Accepted: Meeting with Expert",
+            receivedAt = Instant.parse("2026-09-18T01:30:00Z"),
+            inboundMailRecordId = 900L
+        )
+        assertNotNull(synced)
+        assertEquals(21L, synced!!.event.id)
+        assertEquals(MeetingCalendarEvent.CONFIRMATION_CONFIRMED, synced.event.confirmationStatus)
+        assertEquals(MeetingCalendarEvent.CONFIRMATION_SOURCE_AUTO_RSVP, synced.event.confirmationSource)
+    }
+
+    @Test
+    fun `inbound calendar rsvp parser ignores REQUEST and parses DECLINED REPLY`() {
+        assertNull(
+            com.weibo.talentintroduction.mail.service.InboundCalendarRsvpParser.parse(
+                "BEGIN:VCALENDAR\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\nUID:abc@test\r\nATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:a@b.com\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+            )
+        )
+        val declined = com.weibo.talentintroduction.mail.service.InboundCalendarRsvpParser.parse(
+            "BEGIN:VCALENDAR\r\nMETHOD:REPLY\r\nBEGIN:VEVENT\r\nUID:abc@test\r\nATTENDEE;CN=\"Dr A\";\r\n PARTSTAT=DECLINED:mailto:a@b.com\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+        )
+        assertNotNull(declined)
+        assertEquals("abc@test", declined!!.uid)
+        assertEquals("DECLINED", declined.partstat)
+    }
+
     // ---------------------------------------------------------------- helpers
 
     /**

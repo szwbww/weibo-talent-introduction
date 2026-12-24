@@ -119,7 +119,8 @@ class MeetingCalendarControllerTest {
                 "locationCountryCode", "locationCountryLabel", "locationZoneId", "locationZoneLabel",
                 "sourceMailRecordId",
                 "startUtc", "endUtc", "meetingLink", "note", "status", "cancelReason",
-                "createdAt", "updatedAt", "boundRoleCode", "boundRoleName"
+                "createdAt", "updatedAt", "boundRoleCode", "boundRoleName",
+                "confirmationStatus", "confirmationSource", "confirmedAt", "confirmedBy"
             ),
             fields,
             "不新增持久化的 source/hasSchedule/isCancelled/changed 字段"
@@ -247,6 +248,34 @@ class MeetingCalendarControllerTest {
 
         mockMvc.perform(get("/api/meeting-calendar/summaries").param("contactIds", "1,abc"))
             .andExpect(status().isBadRequest)
+    }
+
+    @Test
+    fun `PUT confirmation updates confirmation status and returns updated fields`() {
+        val confirmedRow = row().let {
+            it.copy(
+                event = it.event.copy(
+                    confirmationStatus = MeetingCalendarEvent.CONFIRMATION_CONFIRMED,
+                    confirmationSource = MeetingCalendarEvent.CONFIRMATION_SOURCE_MANUAL,
+                    confirmedAt = Instant.parse("2026-09-18T02:05:00Z"),
+                    confirmedBy = "admin"
+                )
+            )
+        }
+        Mockito.`when`(
+            service.updateConfirmation(3L, "CONFIRMED", "2026-09-18T02:00:00Z", null)
+        ).thenReturn(confirmedRow)
+
+        mockMvc.perform(
+            put("/api/meeting-calendar/events/3/confirmation")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""{"confirmationStatus":"CONFIRMED","expectedUpdatedAt":"2026-09-18T02:00:00Z"}""")
+        )
+            .andExpect(status().isOk)
+            .andExpect(jsonPath("$.id").value(3))
+            .andExpect(jsonPath("$.confirmationStatus").value("CONFIRMED"))
+            .andExpect(jsonPath("$.confirmationSource").value("MANUAL"))
+            .andExpect(jsonPath("$.confirmedBy").value("admin"))
     }
 
     private fun stubCreate(start: String, end: String, link: String?, note: String?) {

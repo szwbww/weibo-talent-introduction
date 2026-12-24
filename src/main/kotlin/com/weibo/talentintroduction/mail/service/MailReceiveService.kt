@@ -73,8 +73,56 @@ data class ReceivedMail(
     /** 实际登录账号，不是业务收件人或转发组主账号。 */
     val sourceAccountCode: String? = null,
     /** 补收不自动发信。 */
-    val recoveryOnly: Boolean = false
+    val recoveryOnly: Boolean = false,
+    /** 入站 iMIP 日历回执（METHOD:REPLY 解析出的 UID 与 PARTSTAT），供自动同步会议确认状态。 */
+    val calendarRsvp: InboundCalendarRsvp? = null
 )
+
+data class InboundCalendarRsvp(
+    val uid: String?,
+    val partstat: String,
+    val method: String = "REPLY"
+)
+
+/** 纯函数解析 RFC 5545 METHOD:REPLY 日历回执中的 UID 与 ATTENDEE PARTSTAT。 */
+object InboundCalendarRsvpParser {
+    private val VALID_PARTSTATS = setOf("ACCEPTED", "DECLINED", "TENTATIVE")
+    private val PARTSTAT_PARAM = Regex("""(?:^|;)PARTSTAT=([A-Z-]+)(?:;|$)""", RegexOption.IGNORE_CASE)
+
+    fun parse(icsText: String?): InboundCalendarRsvp? {
+        if (icsText.isNullOrBlank()) return null
+        val unfolded = icsText
+            .replace("\r\n ", "")
+            .replace("\r\n\t", "")
+            .replace("\n ", "")
+            .replace("\n\t", "")
+        var method: String? = null
+        var uid: String? = null
+        var partstat: String? = null
+        for (rawLine in unfolded.lineSequence()) {
+            val line = rawLine.trim()
+            if (line.isEmpty()) continue
+            val colonIdx = line.indexOf(':')
+            if (colonIdx <= 0) continue
+            val nameAndParams = line.substring(0, colonIdx)
+            val value = line.substring(colonIdx + 1).trim()
+            val propName = nameAndParams.substringBefore(';').uppercase()
+            when (propName) {
+                "METHOD" -> if (method == null) method = value.uppercase()
+                "UID" -> if (uid == null && value.isNotEmpty()) uid = value
+                "ATTENDEE" -> if (partstat == null) {
+                    val params = nameAndParams.substringAfter(';', "")
+                    val found = PARTSTAT_PARAM.find(params)?.groupValues?.get(1)?.uppercase()
+                    if (found in VALID_PARTSTATS) {
+                        partstat = found
+                    }
+                }
+            }
+        }
+        if (method != "REPLY" || partstat == null) return null
+        return InboundCalendarRsvp(uid = uid, partstat = partstat, method = method)
+    }
+}
 
 /**
  * 远端附件来源描述（I-1：metadataOnly 模式下 content=null，定位信息只存在于

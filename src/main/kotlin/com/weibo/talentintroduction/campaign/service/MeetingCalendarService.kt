@@ -7,6 +7,7 @@ import com.weibo.talentintroduction.expert.domain.BoundRoleFilter
 import com.weibo.talentintroduction.expert.service.ExpertRoleBindingService
 import com.weibo.talentintroduction.mail.domain.MailRecord
 import com.weibo.talentintroduction.mail.service.CalendarAttachmentCodec
+import com.weibo.talentintroduction.mail.service.InboundCalendarRsvp
 import org.springframework.dao.DataIntegrityViolationException
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Propagation
@@ -231,6 +232,152 @@ class MeetingCalendarService(
         return get(id)
     }
 
+    @Transactional
+    fun updateConfirmation(
+        id: Long,
+        confirmationStatus: String,
+        expectedUpdatedAt: String? = null,
+        actorUsername: String? = null
+    ): MeetingCalendarEventRepository.EventRow {
+        val normalizedStatus = confirmationStatus.trim().uppercase()
+        require(normalizedStatus in MeetingCalendarEvent.VALID_CONFIRMATION_STATUSES) {
+            "confirmationStatus must be one of ${MeetingCalendarEvent.VALID_CONFIRMATION_STATUSES.joinToString(", ")}"
+        }
+        val existing = locked(id)
+        if (existing.event.status == MeetingCalendarEvent.CANCELLED) {
+            throw MeetingCalendarConflictException("Cancelled calendar events cannot change confirmation status")
+        }
+        val expected = expectedUpdatedAt?.trim()?.takeIf { it.isNotEmpty() }?.let(::parseVersion)
+        if (expected != null) {
+            requireVersion(existing, expected)
+        }
+        val now = Instant.now().truncatedTo(MICROS)
+        val newSource = if (normalizedStatus == MeetingCalendarEvent.CONFIRMATION_PENDING) {
+            null
+        } else {
+            MeetingCalendarEvent.CONFIRMATION_SOURCE_MANUAL
+        }
+        val newConfirmedAt = if (normalizedStatus == MeetingCalendarEvent.CONFIRMATION_PENDING) null else now
+        val newConfirmedBy = if (normalizedStatus == MeetingCalendarEvent.CONFIRMATION_PENDING) {
+            null
+        } else {
+            actorUsername?.trim()?.takeIf { it.isNotEmpty() }?.take(64)
+        }
+        if (existing.event.confirmationStatus == normalizedStatus &&
+            existing.event.confirmationSource == newSource &&
+            existing.event.confirmedBy == newConfirmedBy
+        ) {
+            return existing
+        }
+        val updatedAt = nextVersion(existing.event.updatedAt)
+        val changed = repository.updateConfirmation(
+            id = id,
+            expectedUpdatedAtUtc = expected?.toUtcLocalDateTime(),
+            confirmationStatus = normalizedStatus,
+            confirmationSource = newSource,
+            confirmedAtUtc = newConfirmedAt?.toUtcLocalDateTime(),
+            confirmedBy = newConfirmedBy,
+            updatedAtUtc = updatedAt.toUtcLocalDateTime()
+        )
+        if (changed != 1) throw MeetingCalendarConflictException("Calendar event was changed by another client")
+        return get(id)
+    }
+
+    /**
+     * 入站日历 RSVP 自动同步：
+     * 1) 优先按 text/calendar; method=REPLY 内的 UID 精确匹配对应排期（读自已发送日历快照）；
+     * 2) 无 text/calendar 段时，仅当主题明确为 Accepted:/Declined:/Tentative: 且该专家存在唯一
+     *    候选有效排期时兜底匹配，避免同专家多场会串台；
+     * 3) 已人工确认且时间晚于该回执时不覆盖，较新的回执或较新的拒绝回执正常更新。
+     */
+    @Transactional
+    fun applyInboundRsvp(
+        contactId: Long,
+        calendarRsvp: InboundCalendarRsvp?,
+        subject: String?,
+        receivedAt: Instant,
+        inboundMailRecordId: Long
+    ): MeetingCalendarEventRepository.EventRow? {
+        val targetStatus = mapPartstat(calendarRsvp?.partstat)
+            ?: mapSubjectRsvp(subject)
+            ?: return null
+        val candidates = repository.findActiveWithCalendarByContactId(contactId)
+        if (candidates.isEmpty()) return null
+
+        val uid = calendarRsvp?.uid?.trim()?.takeIf { it.isNotEmpty() }
+        val matched = if (uid != null) {
+            candidates.firstOrNull { candidate ->
+                val snapshot = CalendarAttachmentCodec.parseOrNull(candidate.calendarAttachmentJson)
+                snapshot != null && extractIcsUid(snapshot.icsText) == uid
+            }
+        } else {
+            // 无 UID（极少数客户端剥离了 text/calendar 段）：仅在唯一有效排期或唯一即将召开排期时匹配
+            if (candidates.size == 1) {
+                candidates.single()
+            } else {
+                val windowStart = receivedAt.minus(2, ChronoUnit.HOURS)
+                val upcoming = candidates.filter { it.row.event.endsAtUtc >= windowStart }
+                if (upcoming.size == 1) upcoming.single() else null
+            }
+        } ?: return null
+
+        val eventId = matched.row.event.id ?: return null
+        val locked = repository.findByIdForUpdate(eventId) ?: return null
+        if (locked.event.status != MeetingCalendarEvent.ACTIVE) return null
+
+        val effectiveConfirmedAt = receivedAt.truncatedTo(MICROS)
+        val existingConfirmedAt = locked.event.confirmedAt
+        if (existingConfirmedAt != null && effectiveConfirmedAt.isBefore(existingConfirmedAt)) {
+            return locked
+        }
+        val confirmedBy = "mail:$inboundMailRecordId"
+        if (locked.event.confirmationStatus == targetStatus &&
+            locked.event.confirmationSource == MeetingCalendarEvent.CONFIRMATION_SOURCE_AUTO_RSVP
+        ) {
+            return locked
+        }
+        val updatedAt = nextVersion(locked.event.updatedAt)
+        val changed = repository.updateConfirmation(
+            id = eventId,
+            expectedUpdatedAtUtc = null,
+            confirmationStatus = targetStatus,
+            confirmationSource = MeetingCalendarEvent.CONFIRMATION_SOURCE_AUTO_RSVP,
+            confirmedAtUtc = effectiveConfirmedAt.toUtcLocalDateTime(),
+            confirmedBy = confirmedBy,
+            updatedAtUtc = updatedAt.toUtcLocalDateTime()
+        )
+        return if (changed == 1) get(eventId) else locked
+    }
+
+    private fun mapPartstat(partstat: String?): String? = when (partstat?.trim()?.uppercase()) {
+        "ACCEPTED" -> MeetingCalendarEvent.CONFIRMATION_CONFIRMED
+        "TENTATIVE" -> MeetingCalendarEvent.CONFIRMATION_TENTATIVE
+        "DECLINED" -> MeetingCalendarEvent.CONFIRMATION_DECLINED
+        else -> null
+    }
+
+    private fun mapSubjectRsvp(subject: String?): String? {
+        val trimmed = subject?.trim().orEmpty()
+        if (trimmed.isEmpty()) return null
+        val match = RSVP_SUBJECT_PREFIX.find(trimmed) ?: return null
+        return when (match.groupValues[1].lowercase()) {
+            "accepted", "已接受" -> MeetingCalendarEvent.CONFIRMATION_CONFIRMED
+            "tentative", "暂定" -> MeetingCalendarEvent.CONFIRMATION_TENTATIVE
+            "declined", "已拒绝" -> MeetingCalendarEvent.CONFIRMATION_DECLINED
+            else -> null
+        }
+    }
+
+    private fun extractIcsUid(icsText: String): String? {
+        val unfolded = icsText.replace("\r\n ", "").replace("\r\n\t", "")
+        return unfolded.lineSequence()
+            .map { it.trim() }
+            .firstOrNull { it.startsWith("UID:", ignoreCase = true) }
+            ?.substringAfter(':')
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+    }
+
     private fun locked(id: Long) =
         repository.findByIdForUpdate(id) ?: throw NoSuchElementException("Meeting calendar event not found: $id")
 
@@ -369,6 +516,7 @@ class MeetingCalendarService(
         private val MICROS = ChronoUnit.MICROS
         private val EVENT_ORDER = compareBy<MeetingCalendarEventRepository.EventRow> { it.event.startsAtUtc }
             .thenBy { it.event.id }
+        private val RSVP_SUBJECT_PREFIX = Regex("""^(Accepted|Declined|Tentative|已接受|已拒绝|暂定)\s*[:：]""", RegexOption.IGNORE_CASE)
     }
 }
 

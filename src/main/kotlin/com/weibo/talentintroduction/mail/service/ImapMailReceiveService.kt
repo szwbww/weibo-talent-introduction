@@ -386,7 +386,8 @@ class ImapMailReceiveService(
             autoSubmitted = AutoSubmittedHeader.normalize(headers.autoSubmitted),
             receivedAtReliable = receivedAt != null,
             folder = if (folder.equals("INBOX", true)) "INBOX" else folder,
-            sourceAccountCode = account.accountCode
+            sourceAccountCode = account.accountCode,
+            calendarRsvp = extracted.calendarRsvp
         )
     }
 
@@ -471,7 +472,8 @@ class ImapMailReceiveService(
         val bodyTruncated: Boolean,
         val attachments: List<ReceivedMailAttachment>,
         /** 真实 MIME 附件之外的外链材料（I-3：与 attachments 分离，只在业务事务入口合并）。 */
-        val linkedMaterials: List<ReceivedMailAttachment>
+        val linkedMaterials: List<ReceivedMailAttachment>,
+        val calendarRsvp: InboundCalendarRsvp? = null
     )
 
     internal fun walkContent(part: Part, context: MailSourceContext, deadlineNanos: Long): WalkResult {
@@ -481,7 +483,8 @@ class ImapMailReceiveService(
             bodyText = walk.bodyText,
             bodyTruncated = walk.bodyTruncated,
             attachments = walk.attachments,
-            linkedMaterials = GoogleDriveMaterialSource.dedupe(walk.linkedMaterials)
+            linkedMaterials = GoogleDriveMaterialSource.dedupe(walk.linkedMaterials),
+            calendarRsvp = walk.calendarRsvp
         )
     }
 
@@ -489,12 +492,13 @@ class ImapMailReceiveService(
         var count = 0
     }
 
-    /** 一个节点的遍历结果：正文文本 / 是否截断 / 已登记附件 / 外链材料。 */
+    /** 一个节点的遍历结果：正文文本 / 是否截断 / 已登记附件 / 外链材料 / 日历 RSVP 回执。 */
     private class NodeResult(
         val bodyText: String,
         val bodyTruncated: Boolean,
         val attachments: List<ReceivedMailAttachment>,
-        val linkedMaterials: List<ReceivedMailAttachment> = emptyList()
+        val linkedMaterials: List<ReceivedMailAttachment> = emptyList(),
+        val calendarRsvp: InboundCalendarRsvp? = null
     )
 
     private fun checkDeadline(deadlineNanos: Long) {
@@ -536,6 +540,7 @@ class ImapMailReceiveService(
             var anyTruncated = false
             val allAttachments = ArrayList<ReceivedMailAttachment>()
             val allLinkedMaterials = ArrayList<ReceivedMailAttachment>()
+            var calendarRsvp: InboundCalendarRsvp? = null
             for (i in 0 until multipart.count) {
                 val child = multipart.getBodyPart(i)
                 val childPath = if (pathPrefix.isEmpty()) (i + 1).toString() else "$pathPrefix.${i + 1}"
@@ -546,6 +551,9 @@ class ImapMailReceiveService(
                 anyTruncated = anyTruncated || childResult.bodyTruncated
                 allAttachments.addAll(childResult.attachments)
                 allLinkedMaterials.addAll(childResult.linkedMaterials)
+                if (calendarRsvp == null && childResult.calendarRsvp != null) {
+                    calendarRsvp = childResult.calendarRsvp
+                }
             }
             // alternative 各分段是同一内容的多种表现 → 取首个非空；
             // mixed/report/related 等各分段是不同内容 → 按顺序拼接
@@ -554,10 +562,19 @@ class ImapMailReceiveService(
             } else {
                 segmentTexts.firstOrNull().orEmpty()
             }
-            return NodeResult(chosen, anyTruncated, allAttachments, allLinkedMaterials)
+            return NodeResult(chosen, anyTruncated, allAttachments, allLinkedMaterials, calendarRsvp)
         }
         val rawName = part.fileName
         val decodedName = rawName?.let { runCatching { MimeUtility.decodeText(it) }.getOrElse { _ -> it } }.orEmpty()
+        // iMIP 日历回执（text/calendar; method=REPLY）在专家材料白名单过滤前提取 UID 与 PARTSTAT，
+        // 既不污染邮件正文，也不登记为专家材料附件。
+        if (contentType == "text/calendar" || decodedName.endsWith(".ics", ignoreCase = true)) {
+            val rsvp = runCatching {
+                val icsText = readBoundedText(part, metadataOnly, deadlineNanos).text
+                InboundCalendarRsvpParser.parse(icsText)
+            }.getOrNull()
+            return NodeResult("", false, emptyList(), emptyList(), rsvp)
+        }
         if (!ExpertMaterialEligibility.isMaterial(decodedName, part.contentType)) {
             return NodeResult("", false, emptyList())
         }

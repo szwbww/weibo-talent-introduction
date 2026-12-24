@@ -14016,3 +14016,26 @@ body[data-restricted-admin="true"] [data-action="send-manual-rich-reply"]{displa
 .em-tag-presets{display:flex;flex-wrap:wrap;gap:6px;margin-top:4px}
 .em-tag-preset{border:1px solid #cbd5e1;border-radius:999px;background:#f8fafc;color:#334155;font-size:11px;padding:2px 9px;cursor:pointer}
 .em-tag-preset:hover{border-color:#3b82f6;background:#eff6ff;color:#1e40af}
+
+/* 会议日历：专家确认状态（自动 RSVP + 手动确认） */
+.calendar-root .calendar-metric-rsvp{border:0;background:transparent;text-align:left;font:inherit;cursor:pointer;padding:6px 10px;margin:-6px -10px;border-radius:10px;transition:background .15s}
+.calendar-root .calendar-metric-rsvp:hover{background:#e8f0ff}
+.calendar-root .calendar-metric-rsvp.is-active{background:#dbeafe;outline:1px solid #93b4ec}
+.calendar-root .calendar-event[data-confirmation-status="CONFIRMED"]{background:#ecfdf5;border-color:#a7f3d0;color:#065f46}
+.calendar-root .calendar-event[data-confirmation-status="PENDING"]{background:#fffbeb;border-color:#fde68a;color:#92400e}
+.calendar-root .calendar-event[data-confirmation-status="TENTATIVE"]{background:#eff6ff;border-color:#bfdbfe;color:#1e40af}
+.calendar-root .calendar-event[data-confirmation-status="DECLINED"]{background:#fff1f2;border-color:#fecdd3;color:#9f1239}
+.calendar-root .calendar-rsvp-filters{display:flex;flex-wrap:wrap;gap:6px;padding:8px 16px;border-bottom:1px solid #eef2f7;background:#f8faff}
+.calendar-root .calendar-rsvp-strip{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px 8px;padding:7px 10px;margin:8px 0 4px;border-radius:8px;border:1px solid transparent;font-size:11.5px;line-height:1.45}
+.calendar-root .calendar-rsvp-strip[data-rsvp="CONFIRMED"]{background:#ecfdf5;border-color:#a7f3d0;color:#065f46}
+.calendar-root .calendar-rsvp-strip[data-rsvp="PENDING"]{background:#fffbeb;border-color:#fde68a;color:#92400e}
+.calendar-root .calendar-rsvp-strip[data-rsvp="TENTATIVE"]{background:#eff6ff;border-color:#bfdbfe;color:#1e40af}
+.calendar-root .calendar-rsvp-strip[data-rsvp="DECLINED"]{background:#fff1f2;border-color:#fecdd3;color:#9f1239}
+.calendar-root .calendar-rsvp-info{display:flex;align-items:center;flex-wrap:wrap;gap:5px 8px;min-width:0}
+.calendar-root .calendar-rsvp-badge{display:inline-flex;align-items:center;gap:3px;font-weight:600;white-space:nowrap}
+.calendar-root .calendar-rsvp-meta{font-size:11px;opacity:.85}
+.calendar-root .calendar-rsvp-ops{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.calendar-root .calendar-rsvp-quick-btn{height:24px;min-height:24px;padding:0 8px;border:1px solid #059669;border-radius:6px;background:#10b981;color:#fff;font-size:11px;font-weight:500;cursor:pointer;white-space:nowrap}
+.calendar-root .calendar-rsvp-quick-btn:hover:not(:disabled){background:#059669}
+.calendar-root .calendar-rsvp-select{height:24px;min-height:24px;padding:0 6px;border:1px solid rgba(15,23,42,.18);border-radius:6px;background:#fff;color:#334155;font:inherit;font-size:11px;cursor:pointer}
+.mail-chat .mc-person .calendar-summary{display:flex;align-items:center;flex-wrap:nowrap;gap:6px;min-width:0;max-width:100%}

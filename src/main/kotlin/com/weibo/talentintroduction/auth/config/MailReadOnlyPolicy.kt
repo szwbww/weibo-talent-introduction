@@ -290,6 +290,7 @@ object MailReadOnlyPolicy {
         AllowedHandler("GET", MeetingCalendarController::class.java, "summaries"),
         AllowedHandler("POST", MeetingCalendarController::class.java, "create"),
         AllowedHandler("PUT", MeetingCalendarController::class.java, "update"),
+        AllowedHandler("PUT", MeetingCalendarController::class.java, "updateConfirmation"),
         AllowedHandler("POST", MeetingCalendarController::class.java, "cancel"),
         AllowedHandler("GET", MeetingConfirmationController::class.java, "options"),
         AllowedHandler("GET", MeetingConfirmationController::class.java, "timeZones"),

@@ -27557,6 +27557,7 @@ const meetingCalendarState = {
     boundRole: "ALL",       // "ALL" | "UNASSIGNED" | roleCode
     query: "",              // 关键字筛选（姓名 / 邮箱 / 国家 / 备注 / 发件账号）
     timeFilter: "ALL",      // "ALL" | "UPCOMING" | "TODAY" | "PAST"
+    confirmationFilter: "ALL", // "ALL" | "PENDING" | "CONFIRMED" | "TENTATIVE" | "DECLINED"
     selectedDate: null,     // "YYYY-MM-DD"：点击日期格筛选当日，null 表示整月
     agendaSort: "smart",    // "smart"（待召开优先，已结束可折叠）| "chrono"（按时间正序）
     pastExpanded: false,    // smart 模式下是否展开已结束/已取消分组
@@ -27688,6 +27689,39 @@ async function meetingCalendarCancelEvent(id, payload) {
     });
 }
 
+async function meetingCalendarUpdateConfirmation(id, payload) {
+    return api(`/api/meeting-calendar/events/${encodeURIComponent(String(id))}/confirmation`, {
+        method: "PUT",
+        body: JSON.stringify(payload)
+    });
+}
+
+const MEETING_CONFIRMATION_META = {
+    PENDING: { icon: "⏳", label: "待专家确认", short: "待确认" },
+    CONFIRMED: { icon: "✅", label: "已确认参会", short: "已确认" },
+    TENTATIVE: { icon: "❔", label: "专家暂定", short: "暂定" },
+    DECLINED: { icon: "❌", label: "已拒绝·需改期", short: "已拒绝" }
+};
+
+function meetingCalendarConfirmationStatus(event) {
+    const raw = event && event.confirmationStatus ? String(event.confirmationStatus).trim().toUpperCase() : "PENDING";
+    return MEETING_CONFIRMATION_META[raw] ? raw : "PENDING";
+}
+
+function meetingCalendarConfirmationMeta(status) {
+    return MEETING_CONFIRMATION_META[status] || MEETING_CONFIRMATION_META.PENDING;
+}
+
+function meetingCalendarConfirmationSourceText(event) {
+    if (!event || !event.confirmationSource) return "尚未收到确认";
+    const src = String(event.confirmationSource).toUpperCase();
+    const when = event.confirmedAt ? formatBeijingMeetingShort(event.confirmedAt) : "";
+    const suffix = when ? ` · ${when}` : "";
+    if (src === "AUTO_RSVP") return `日历自动回执${suffix}`;
+    const actor = event.confirmedBy ? ` (${event.confirmedBy})` : "";
+    return `人工${actor}${suffix}`;
+}
+
 // ── 月历模型（I-2：周一至周日、固定 42 格、北京日期） ─────────────────────
 
 function meetingCalendarMonthAnchor() {
@@ -27810,6 +27844,7 @@ const MEETING_CALENDAR_CHROME_HTML =
     + '<div class="calendar-metric"><i class="calendar-dot" aria-hidden="true"></i><div>待召开<strong><span data-role="upcoming-count">—</span><small>场</small></strong></div></div>'
     + '<div class="calendar-metric"><i class="calendar-dot green" aria-hidden="true"></i><div>今日会议<strong><span data-role="today-count">—</span><small>场</small></strong></div></div>'
     + '<div class="calendar-metric calendar-metric-warn"><i class="calendar-dot amber" aria-hidden="true"></i><div>缺会议链接<strong><span data-role="missing-link-count">—</span><small>场</small></strong></div></div>'
+    + '<button type="button" class="calendar-metric calendar-metric-rsvp" data-calendar-action="toggle-pending-confirmation" title="点击筛选待专家确认的会议"><i class="calendar-dot amber" aria-hidden="true"></i><div>待专家确认<strong><span data-role="pending-confirmation-count">—</span><small>场</small></strong></div></button>'
     + '<p>支持邮件邀请与手动新增排期<br><span>时间统一显示为北京时间（UTC+08:00）</span></p></div>'
     + '<div class="calendar-layout"><section class="calendar-panel" aria-label="会议排期">'
     + '<div class="calendar-toolbar"><div class="calendar-month-controls"><h2 data-role="calendar-month"></h2>'
@@ -27845,6 +27880,13 @@ const MEETING_CALENDAR_CHROME_HTML =
     + '<button class="calendar-pill" type="button" data-calendar-action="agenda-sort" data-sort="chrono" aria-pressed="false">按时间正序</button>'
     + '</div></div>'
     + '<div class="calendar-agenda-sub"><span data-role="agenda-summary"></span><span data-role="selected-date-chip"></span></div>'
+    + '<div class="calendar-rsvp-filters" data-role="confirmation-filters" role="group" aria-label="按专家确认状态筛选">'
+    + '<button class="calendar-pill" type="button" data-calendar-action="filter-confirmation" data-confirmation="ALL" aria-pressed="true">全部状态</button>'
+    + '<button class="calendar-pill" type="button" data-calendar-action="filter-confirmation" data-confirmation="PENDING" aria-pressed="false">⏳ 待确认</button>'
+    + '<button class="calendar-pill" type="button" data-calendar-action="filter-confirmation" data-confirmation="CONFIRMED" aria-pressed="false">✅ 已确认</button>'
+    + '<button class="calendar-pill" type="button" data-calendar-action="filter-confirmation" data-confirmation="TENTATIVE" aria-pressed="false">❔ 暂定</button>'
+    + '<button class="calendar-pill" type="button" data-calendar-action="filter-confirmation" data-confirmation="DECLINED" aria-pressed="false">❌ 已拒绝</button>'
+    + '</div>'
     + '<div data-role="calendar-agenda"></div>'
     + '<p class="calendar-agenda-note">排期与收发件箱同步</p></aside></div>';
 
@@ -28038,9 +28080,14 @@ function meetingCalendarFilteredEvents(events, options) {
     const now = opts.now || new Date();
     const query = opts.query !== undefined ? opts.query : meetingCalendarState.query;
     const timeFilter = opts.timeFilter !== undefined ? opts.timeFilter : meetingCalendarState.timeFilter;
+    const confirmationFilter = opts.confirmationFilter !== undefined ? opts.confirmationFilter : (meetingCalendarState.confirmationFilter || "ALL");
     const selectedDate = opts.applySelectedDate ? meetingCalendarState.selectedDate : null;
     return (events || []).filter((event) => {
         if (!meetingCalendarMatchesPhaseFilter(event, timeFilter, now)) return false;
+        if (confirmationFilter !== "ALL") {
+            if (meetingCalendarIsCancelled(event)) return false;
+            if (meetingCalendarConfirmationStatus(event) !== confirmationFilter) return false;
+        }
         if (!meetingCalendarMatchesQuery(event, query)) return false;
         if (selectedDate) {
             const span = meetingCalendarEventDateSpan(event);
@@ -28152,9 +28199,15 @@ function meetingCalendarFillEventButton(button, event, mode) {
         existingRoleEl.parentNode.removeChild(existingRoleEl);
     }
     const statusEl = button.querySelector('[data-role="event-status"]');
+    const confStatus = !cancelled && event && event.confirmationStatus ? meetingCalendarConfirmationStatus(event) : "";
+    if (confStatus) button.setAttribute("data-confirmation-status", confStatus);
+    else if (typeof button.removeAttribute === "function") button.removeAttribute("data-confirmation-status");
     if (statusEl) {
         if (cancelled) statusEl.textContent = "已取消";
-        else if (phase === "ONGOING") statusEl.textContent = "进行中";
+        else if (confStatus) {
+            const confMeta = meetingCalendarConfirmationMeta(confStatus);
+            statusEl.textContent = `${confMeta.icon} ${confMeta.short}`;
+        } else if (phase === "ONGOING") statusEl.textContent = "进行中";
         else if (phase === "PAST") statusEl.textContent = "已结束";
         else if (linkState === "missing") statusEl.textContent = "缺链接";
         else statusEl.textContent = "";
@@ -28360,6 +28413,59 @@ function meetingCalendarBuildCardContent(card, event, options) {
         card.appendChild(noteEl);
     }
 
+    if (!cancelled && event && event.id != null) {
+        const confStatus = meetingCalendarConfirmationStatus(event);
+        const confMeta = meetingCalendarConfirmationMeta(confStatus);
+        const rsvpStrip = document.createElement("div");
+        rsvpStrip.className = "calendar-rsvp-strip";
+        rsvpStrip.setAttribute("data-rsvp", confStatus);
+
+        const rsvpInfo = document.createElement("div");
+        rsvpInfo.className = "calendar-rsvp-info";
+        const rsvpBadge = document.createElement("span");
+        rsvpBadge.className = "calendar-rsvp-badge";
+        rsvpBadge.setAttribute("data-rsvp", confStatus);
+        rsvpBadge.textContent = `${confMeta.icon} ${confMeta.label}`;
+        rsvpInfo.appendChild(rsvpBadge);
+        const rsvpMeta = document.createElement("span");
+        rsvpMeta.className = "calendar-rsvp-meta";
+        rsvpMeta.textContent = meetingCalendarConfirmationSourceText(event);
+        rsvpInfo.appendChild(rsvpMeta);
+        rsvpStrip.appendChild(rsvpInfo);
+
+        const rsvpOps = document.createElement("div");
+        rsvpOps.className = "calendar-rsvp-ops";
+        if (confStatus !== "CONFIRMED") {
+            const confirmBtn = document.createElement("button");
+            confirmBtn.className = "button calendar-rsvp-quick-btn";
+            confirmBtn.setAttribute("type", "button");
+            confirmBtn.setAttribute("data-calendar-action", "confirm-event");
+            confirmBtn.setAttribute("data-event-id", String(event.id));
+            confirmBtn.setAttribute("data-contact-id", event.contactId != null ? String(event.contactId) : "");
+            confirmBtn.setAttribute("data-updated-at", event.updatedAt ? String(event.updatedAt) : "");
+            confirmBtn.textContent = "✓ 标记已确认";
+            rsvpOps.appendChild(confirmBtn);
+        }
+        const selectEl = document.createElement("select");
+        selectEl.className = "calendar-rsvp-select";
+        selectEl.setAttribute("data-role", "calendar-rsvp-select");
+        selectEl.setAttribute("data-rsvp-event-id", String(event.id));
+        selectEl.setAttribute("data-contact-id", event.contactId != null ? String(event.contactId) : "");
+        selectEl.setAttribute("data-updated-at", event.updatedAt ? String(event.updatedAt) : "");
+        selectEl.setAttribute("aria-label", "修改专家会议确认状态");
+        ["PENDING", "CONFIRMED", "TENTATIVE", "DECLINED"].forEach((code) => {
+            const opt = document.createElement("option");
+            opt.value = code;
+            const m = meetingCalendarConfirmationMeta(code);
+            opt.textContent = `${m.icon} ${m.short}`;
+            if (code === confStatus) opt.selected = true;
+            selectEl.appendChild(opt);
+        });
+        rsvpOps.appendChild(selectEl);
+        rsvpStrip.appendChild(rsvpOps);
+        card.appendChild(rsvpStrip);
+    }
+
     const actions = document.createElement("div");
     actions.className = "calendar-card-actions";
     if (event && event.contactId != null) {
@@ -28490,6 +28596,9 @@ function meetingCalendarSyncFilterControls(root) {
         root.querySelectorAll('[data-calendar-action="agenda-sort"]').forEach((btn) => {
             btn.setAttribute("aria-pressed", btn.getAttribute("data-sort") === (meetingCalendarState.agendaSort || "smart") ? "true" : "false");
         });
+        root.querySelectorAll('[data-calendar-action="filter-confirmation"]').forEach((btn) => {
+            btn.setAttribute("aria-pressed", btn.getAttribute("data-confirmation") === (meetingCalendarState.confirmationFilter || "ALL") ? "true" : "false");
+        });
     }
 }
 
@@ -28505,6 +28614,15 @@ function renderMeetingCalendarOverview(root, monthEvents, agendaEvents) {
         missingEl.textContent = meetingCalendarState.loading || meetingCalendarState.error
             ? "—"
             : String(meetingCalendarMissingLinkCount(monthEvents, now));
+    }
+    const pendingConfEl = root.querySelector('[data-role="pending-confirmation-count"]');
+    if (pendingConfEl) {
+        const pendingConfCount = (monthEvents || []).filter((e) => !meetingCalendarIsCancelled(e) && meetingCalendarConfirmationStatus(e) === "PENDING").length;
+        pendingConfEl.textContent = meetingCalendarState.loading || meetingCalendarState.error ? "—" : String(pendingConfCount);
+    }
+    const pendingConfMetric = root.querySelector('[data-calendar-action="toggle-pending-confirmation"]');
+    if (pendingConfMetric && pendingConfMetric.classList) {
+        pendingConfMetric.classList.toggle("is-active", (meetingCalendarState.confirmationFilter || "ALL") === "PENDING");
     }
 
     const displayEvents = Array.isArray(agendaEvents) ? agendaEvents : monthEvents;
@@ -29249,6 +29367,26 @@ function onMeetingCalendarClick(event) {
             renderMeetingCalendar();
             return;
         }
+        if (action === "filter-confirmation") {
+            meetingCalendarState.confirmationFilter = actionButton.getAttribute("data-confirmation") || "ALL";
+            renderMeetingCalendar();
+            return;
+        }
+        if (action === "toggle-pending-confirmation") {
+            meetingCalendarState.confirmationFilter = meetingCalendarState.confirmationFilter === "PENDING" ? "ALL" : "PENDING";
+            renderMeetingCalendar();
+            return;
+        }
+        if (action === "confirm-event") {
+            handleMeetingCalendarConfirmationChange(
+                actionButton.getAttribute("data-event-id"),
+                "CONFIRMED",
+                actionButton.getAttribute("data-updated-at"),
+                actionButton.getAttribute("data-contact-id"),
+                actionButton
+            );
+            return;
+        }
         if (action === "agenda-sort") {
             meetingCalendarState.agendaSort = actionButton.getAttribute("data-sort") || "smart";
             renderMeetingCalendar();
@@ -29282,6 +29420,7 @@ function onMeetingCalendarClick(event) {
         }
         return;
     }
+    if (target.closest("select")) return;
     const eventButton = target.closest("[data-event-id]");
     if (eventButton) {
         openMeetingCalendarEvent(eventButton.getAttribute("data-event-id"));
@@ -29316,6 +29455,40 @@ function onMeetingCalendarChange(event) {
     if (target.getAttribute("data-role") === "calendar-role-filter") {
         meetingCalendarState.boundRole = String(target.value || "ALL");
         loadMeetingCalendar();
+        return;
+    }
+    if (target.getAttribute("data-role") === "calendar-rsvp-select") {
+        handleMeetingCalendarConfirmationChange(
+            target.getAttribute("data-rsvp-event-id"),
+            String(target.value || "PENDING"),
+            target.getAttribute("data-updated-at"),
+            target.getAttribute("data-contact-id"),
+            target
+        );
+    }
+}
+
+async function handleMeetingCalendarConfirmationChange(eventIdRaw, confirmationStatus, expectedUpdatedAt, contactIdRaw, control) {
+    const id = Number(eventIdRaw);
+    if (!Number.isFinite(id) || id <= 0) return;
+    if (control) control.disabled = true;
+    try {
+        const updated = await meetingCalendarUpdateConfirmation(id, {
+            confirmationStatus,
+            expectedUpdatedAt: expectedUpdatedAt || null
+        });
+        const contactId = Number(contactIdRaw) || (updated && Number(updated.contactId)) || null;
+        if (meetingCalendarState.dialog && meetingCalendarState.dialog.event && Number(meetingCalendarState.dialog.event.id) === id) {
+            meetingCalendarState.dialog.event = updated;
+        }
+        const meta = meetingCalendarConfirmationMeta(meetingCalendarConfirmationStatus(updated));
+        showStatus(`会议确认状态已更新为「${meta.label}」`, "ok");
+        mcHostMeetingScheduleChanged(contactId);
+    } catch (error) {
+        showStatus(`更新确认状态失败：${(error && error.message) ? error.message : "请刷新后重试"}`, "error");
+        if (state.view === "meeting-calendar") loadMeetingCalendar();
+    } finally {
+        if (control) control.disabled = false;
     }
 }
 
@@ -29359,6 +29532,7 @@ function onMeetingCalendarDialogClick(event) {
         }
         return;
     }
+    if (target.closest("select")) return;
     const eventButton = target.closest("[data-event-id]");
     if (eventButton) selectMeetingCalendarDialogEvent(eventButton.getAttribute("data-event-id"));
 }
@@ -29424,6 +29598,16 @@ function ensureMeetingCalendarBound() {
 /** 收发件箱批量读取当前页专家摘要；失败必须向上抛出（I-4 不得冒充 0 场）。 */
 function mcHostGetMeetingSummaries(contactIds) {
     return meetingCalendarFetchSummaries(contactIds);
+}
+
+async function mcHostUpdateMeetingConfirmation(eventId, confirmationStatus, expectedUpdatedAt, contactId) {
+    const updated = await meetingCalendarUpdateConfirmation(eventId, {
+        confirmationStatus,
+        expectedUpdatedAt: expectedUpdatedAt || null
+    });
+    const resolvedContactId = contactId != null ? Number(contactId) : (updated && updated.contactId != null ? Number(updated.contactId) : null);
+    mcHostMeetingScheduleChanged(resolvedContactId);
+    return updated;
 }
 
 /** 排期已变更：按 contactId 失效并回读，同时广播给页面内其它订阅者（I-1/I-3）。 */
