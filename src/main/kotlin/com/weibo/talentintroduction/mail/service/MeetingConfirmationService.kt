@@ -213,6 +213,8 @@ class MeetingConfirmationService(
         )
         val uid = semanticSha256.take(32) + "@qingfei-calendar"
         val generatedAt = freezeGeneratedAt(input.generatedAt)
+        val organizerName = account.senderDisplayName?.trim()?.takeIf { it.isNotBlank() }
+            ?: variables["senderName"]?.trim()?.takeIf { it.isNotBlank() }
         val icsText = buildIcs(
             uid = uid,
             dtstamp = generatedAt,
@@ -221,7 +223,11 @@ class MeetingConfirmationService(
             summary = "Meeting with $salutation | Qingfei Tech Talent Team",
             description = "$meetingTime\n\nJoin Zoom meeting:\n$zoomUrl\n\n$signature",
             location = zoomUrl,
-            url = zoomUrl
+            url = zoomUrl,
+            organizerEmail = account.senderEmail,
+            organizerName = organizerName,
+            attendeeEmail = normalizedRecipient,
+            attendeeName = salutation
         )
         val icsBytes = icsText.toByteArray(Charsets.UTF_8)
         if (icsBytes.size > MAX_ICS_BYTES) {
@@ -526,29 +532,77 @@ class MeetingConfirmationService(
         summary: String,
         description: String,
         location: String,
-        url: String
+        url: String,
+        organizerEmail: String,
+        organizerName: String?,
+        attendeeEmail: String,
+        attendeeName: String?
     ): String {
-        val contentLines = listOf(
-            "BEGIN:VCALENDAR",
-            "VERSION:2.0",
-            "PRODID:-//Qingfei Tech Talent Team//Meeting Confirmation//EN",
-            "CALSCALE:GREGORIAN",
-            "BEGIN:VEVENT",
-            "UID:$uid",
-            "DTSTAMP:${basicUtc(dtstamp)}",
-            "DTSTART:${basicUtc(start)}",
-            "DTEND:${basicUtc(end)}",
-            "SUMMARY:${escapeText(summary)}",
-            "DESCRIPTION:${escapeText(description)}",
-            "LOCATION:${escapeText(location)}",
-            "URL:$url",
-            "STATUS:CONFIRMED",
-            "TRANSP:OPAQUE",
-            "END:VEVENT",
-            "END:VCALENDAR"
-        )
+        val escapedSummary = escapeText(summary)
+        val contentLines = mutableListOf<String>().apply {
+            add("BEGIN:VCALENDAR")
+            add("VERSION:2.0")
+            add("PRODID:-//Qingfei Tech Talent Team//Meeting Confirmation//EN")
+            add("CALSCALE:GREGORIAN")
+            add("METHOD:REQUEST")
+            add("BEGIN:VEVENT")
+            add("UID:$uid")
+            add("DTSTAMP:${basicUtc(dtstamp)}")
+            add("DTSTART:${basicUtc(start)}")
+            add("DTEND:${basicUtc(end)}")
+            add("SEQUENCE:0")
+            organizerLine(organizerEmail, organizerName)?.let(::add)
+            attendeeLine(attendeeEmail, attendeeName)?.let(::add)
+            add("SUMMARY:$escapedSummary")
+            add("DESCRIPTION:${escapeText(description)}")
+            add("LOCATION:${escapeText(location)}")
+            add("URL:$url")
+            add("STATUS:CONFIRMED")
+            add("TRANSP:OPAQUE")
+            add("BEGIN:VALARM")
+            add("ACTION:DISPLAY")
+            add("DESCRIPTION:Reminder: $escapedSummary")
+            add("TRIGGER:-P1D")
+            add("END:VALARM")
+            add("BEGIN:VALARM")
+            add("ACTION:DISPLAY")
+            add("DESCRIPTION:Reminder: $escapedSummary")
+            add("TRIGGER:-PT15M")
+            add("END:VALARM")
+            add("END:VEVENT")
+            add("END:VCALENDAR")
+        }
         return contentLines.joinToString("\r\n") { foldContentLine(it) } + "\r\n"
     }
+
+    private fun organizerLine(email: String, displayName: String?): String? {
+        val trimmedEmail = email.trim()
+        if (trimmedEmail.isEmpty()) return null
+        val cn = displayName?.let(::sanitizeParamValue)?.takeIf { it.isNotEmpty() }
+        return if (cn != null) {
+            "ORGANIZER;CN=\"$cn\":mailto:$trimmedEmail"
+        } else {
+            "ORGANIZER:mailto:$trimmedEmail"
+        }
+    }
+
+    private fun attendeeLine(email: String, displayName: String?): String? {
+        val trimmedEmail = email.trim()
+        if (trimmedEmail.isEmpty()) return null
+        val cn = displayName?.let(::sanitizeParamValue)?.takeIf { it.isNotEmpty() }
+        return if (cn != null) {
+            "ATTENDEE;ROLE=REQ-PARTICIPANT;PARTSTAT=NEEDS-ACTION;RSVP=TRUE;CN=\"$cn\":mailto:$trimmedEmail"
+        } else {
+            "ATTENDEE;ROLE=REQ-PARTICIPANT;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:$trimmedEmail"
+        }
+    }
+
+    /** RFC 5545 参数值清洗：去除双引号与控制字符，防止破坏 CN="..." 语法或折行注入。 */
+    private fun sanitizeParamValue(value: String): String =
+        value.map { ch -> if (ch == '"' || ch.isISOControl()) ' ' else ch }
+            .joinToString("")
+            .replace(Regex("\\s+"), " ")
+            .trim()
 
     private fun basicUtc(instant: Instant): String =
         instant.atOffset(ZoneOffset.UTC).format(BASIC_UTC_FORMAT)

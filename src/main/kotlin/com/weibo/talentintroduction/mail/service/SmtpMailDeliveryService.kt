@@ -106,22 +106,24 @@ class SmtpMailDeliveryService(
                 message.setText(wireMail.body, Charsets.UTF_8.name())
             }
         } else {
-            // fast-p 02/05 (I-3): 任一附件存在 → multipart/mixed 外层；part 1 包原文
-            // (alternative(plain,html) 或 text/plain)，之后先既有 ICS，再通用附件按
-            // 选择顺序。构造用 javax.mail MIME API，禁止自拼 MIME 字符串；
-            // 不重复第二个 html/plain，日历不做 METHOD/文本正文替代；通用附件一律
-            // Disposition=ATTACHMENT、快照 contentType、快照 filename 的原件字节
-            // （不改变字节、不展开压缩包、不把任意文件按 text/calendar 发送）。
+            // 任一附件存在 → multipart/mixed 外层；part 1 包原文（当 ICS 含 METHOD:REQUEST 等
+            // iMIP 方法时，在 multipart/alternative 中内嵌 text/calendar; method=<METHOD> 以支持
+            // Gmail/Outlook/Apple Mail 顶部 RSVP 确认卡片），之后保留 ICS 附件兜底兼容老客户端，
+            // 再按选择顺序附通用附件。
             val mixed = javax.mail.internet.MimeMultipart("mixed")
-            mixed.addBodyPart(originalBodyPart(wireMail))
+            val calendarMethod = calendar?.let { extractCalendarMethod(it.icsText) }
+            mixed.addBodyPart(originalBodyPart(wireMail, calendar, calendarMethod))
             if (calendar != null) {
-                // fast-p 02 (I-3): 快照 icsText 的 UTF-8 字节
-                // (text/calendar; charset=UTF-8、attachment disposition、安全 filename)。
+                val attachmentContentType = if (calendarMethod != null) {
+                    "text/calendar; charset=UTF-8; method=$calendarMethod"
+                } else {
+                    calendar.contentType
+                }
                 mixed.addBodyPart(javax.mail.internet.MimeBodyPart().apply {
                     dataHandler = javax.activation.DataHandler(
                         javax.mail.util.ByteArrayDataSource(
                             calendar.icsText.toByteArray(Charsets.UTF_8),
-                            calendar.contentType
+                            attachmentContentType
                         )
                     )
                     fileName = calendar.filename
@@ -166,27 +168,61 @@ class SmtpMailDeliveryService(
     }
 
     /**
-     * mixed 外层的 part 1（fast-p 02/05，I-3）：html 时 multipart/alternative(plain,
-     * html)，否则单 text/plain。与旧混合分支逐字同构（contentType 显式取自
-     * alternative 本体），仅从 send 中提取以便 ICS 与通用附件共用。
+     * mixed 外层的 part 1：html 或携带 iMIP 日历邀请时构造 multipart/alternative
+     * （plain [+ html] [+ inline text/calendar; method=...]），否则单 text/plain。
      */
-    private fun originalBodyPart(mail: ComposedMail): javax.mail.internet.MimeBodyPart =
+    private fun originalBodyPart(
+        mail: ComposedMail,
+        calendar: CalendarAttachmentSnapshot? = null,
+        calendarMethod: String? = null
+    ): javax.mail.internet.MimeBodyPart =
         javax.mail.internet.MimeBodyPart().apply {
-            if (mail.html) {
-                val plain = mail.text?.takeIf { it.isNotBlank() }
-                    ?: mailContentService.htmlToPlainText(mail.body)
+            val includeInlineCalendar = calendar != null && calendarMethod != null
+            if (mail.html || includeInlineCalendar) {
                 val alternative = javax.mail.internet.MimeMultipart("alternative")
-                alternative.addBodyPart(javax.mail.internet.MimeBodyPart().apply {
-                    setText(plain, Charsets.UTF_8.name())
-                })
-                alternative.addBodyPart(javax.mail.internet.MimeBodyPart().apply {
-                    setContent(mail.body, "text/html; charset=UTF-8")
-                })
+                if (mail.html) {
+                    val plain = mail.text?.takeIf { it.isNotBlank() }
+                        ?: mailContentService.htmlToPlainText(mail.body)
+                    alternative.addBodyPart(javax.mail.internet.MimeBodyPart().apply {
+                        setText(plain, Charsets.UTF_8.name())
+                    })
+                    alternative.addBodyPart(javax.mail.internet.MimeBodyPart().apply {
+                        setContent(mail.body, "text/html; charset=UTF-8")
+                    })
+                } else {
+                    alternative.addBodyPart(javax.mail.internet.MimeBodyPart().apply {
+                        setText(mail.body, Charsets.UTF_8.name())
+                    })
+                }
+                if (includeInlineCalendar) {
+                    alternative.addBodyPart(javax.mail.internet.MimeBodyPart().apply {
+                        dataHandler = javax.activation.DataHandler(
+                            javax.mail.util.ByteArrayDataSource(
+                                calendar!!.icsText.toByteArray(Charsets.UTF_8),
+                                "text/calendar; charset=UTF-8; method=$calendarMethod"
+                            )
+                        )
+                    })
+                }
                 setContent(alternative, alternative.contentType)
             } else {
                 setText(mail.body, Charsets.UTF_8.name())
             }
         }
+
+    private fun extractCalendarMethod(icsText: String): String? {
+        val unfolded = icsText.replace("\r\n ", "").replace("\r\n\t", "")
+        return unfolded.lineSequence()
+            .map { it.trim() }
+            .firstNotNullOfOrNull { line ->
+                if (line.startsWith("METHOD:", ignoreCase = true)) {
+                    line.substringAfter(':').trim().uppercase()
+                        .takeIf { CALENDAR_METHOD_REGEX.matches(it) }
+                } else {
+                    null
+                }
+            }
+    }
 
     private fun escapeAttribute(value: String): String = value
         .replace("&", "&amp;").replace("\"", "&quot;")
@@ -196,5 +232,6 @@ class SmtpMailDeliveryService(
         val log = LoggerFactory.getLogger(SmtpMailDeliveryService::class.java)
         val REPLY_SUBJECT = Regex("""(?i)^\s*(?:re(?:\[\d+\])?|回复|答复)\s*[:：]""")
         val BODY_END = Regex("</body\\s*>", RegexOption.IGNORE_CASE)
+        val CALENDAR_METHOD_REGEX = Regex("^[A-Z0-9-]+$")
     }
 }

@@ -11,6 +11,7 @@ import com.weibo.talentintroduction.template.service.ComposeTemplateRenderResult
 import com.weibo.talentintroduction.template.service.MailComposeTemplateService
 import org.junit.jupiter.api.Assertions.assertArrayEquals
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -504,22 +505,28 @@ class SmtpMailDeliveryServiceTest {
         )
         val reparsed = roundTrip(captureSentMime(testAccount(), mail, enabledTokenService))
 
-        // I-3：外层 multipart/mixed 恰好 2 part；part 2 为 text/calendar 附件。
+        // 外层 multipart/mixed 恰好 2 part：part 1 为 alternative(plain, html, inline text/calendar; method=REQUEST)，
+        // part 2 为兜底 .ics 附件。
         assertTrue(reparsed.contentType.startsWith("multipart/mixed"), "outer must be mixed: ${reparsed.contentType}")
         val mixed = reparsed.content as MimeMultipart
         assertEquals(2, mixed.count)
         val alternative = mixed.getBodyPart(0).content as MimeMultipart
         assertTrue(alternative.contentType.startsWith("multipart/alternative"))
-        assertEquals(2, alternative.count)
+        assertEquals(3, alternative.count)
         assertTrue(alternative.getBodyPart(0).contentType.lowercase().startsWith("text/plain"))
         assertEquals("Please join the meeting.", alternative.getBodyPart(0).content.toString().trim())
         assertTrue(alternative.getBodyPart(1).contentType.lowercase().startsWith("text/html"))
         assertEquals("<p>Please join the meeting.</p>", alternative.getBodyPart(1).content.toString())
+        val inlineCalendarPart = alternative.getBodyPart(2)
+        assertTrue(inlineCalendarPart.contentType.lowercase().startsWith("text/calendar"))
+        assertTrue(inlineCalendarPart.contentType.lowercase().contains("method=request"))
+        assertEquals(snapshot.icsText, inlineCalendarPart.inputStream.readBytes().toString(Charsets.UTF_8))
 
         val calendarPart = mixed.getBodyPart(1)
         assertEquals("meeting-2026-09-11-1000-${snapshot.semanticSha256.take(8)}.ics", calendarPart.fileName)
         assertEquals("attachment", calendarPart.disposition)
         assertTrue(calendarPart.contentType.lowercase().startsWith("text/calendar"))
+        assertTrue(calendarPart.contentType.lowercase().contains("method=request"))
         assertEquals(snapshot.icsText, calendarPart.inputStream.readBytes().toString(Charsets.UTF_8))
         assertEquals(snapshot.icsText.toByteArray(Charsets.UTF_8).size, calendarPart.inputStream.readBytes().size)
 
@@ -547,10 +554,46 @@ class SmtpMailDeliveryServiceTest {
         val mixed = reparsed.content as MimeMultipart
         assertTrue(reparsed.contentType.startsWith("multipart/mixed"))
         assertEquals(2, mixed.count)
-        assertEquals("Plain meeting body", mixed.getBodyPart(0).content.toString().trim())
+        val alternative = mixed.getBodyPart(0).content as MimeMultipart
+        assertTrue(alternative.contentType.startsWith("multipart/alternative"))
+        assertEquals(2, alternative.count)
+        assertEquals("Plain meeting body", alternative.getBodyPart(0).content.toString().trim())
+        assertTrue(alternative.getBodyPart(1).contentType.lowercase().contains("method=request"))
+        assertEquals(snapshot.icsText, alternative.getBodyPart(1).inputStream.readBytes().toString(Charsets.UTF_8))
         val calendarPart = mixed.getBodyPart(1)
         assertEquals("meeting-2026-09-11-1000-${snapshot.semanticSha256.take(8)}.ics", calendarPart.fileName)
         assertEquals(snapshot.icsText, calendarPart.inputStream.readBytes().toString(Charsets.UTF_8))
+    }
+
+    @Test
+    fun `send with legacy calendar snapshot without METHOD keeps plain body plus attachment without inline calendar`() {
+        val legacyIcs = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:legacy@test\r\nDTSTART:20260911T070000Z\r\nDTEND:20260911T073000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+        val legacyBytes = legacyIcs.toByteArray(Charsets.UTF_8)
+        val legacySnapshot = CalendarAttachmentSnapshot(
+            schemaVersion = 1,
+            filename = "meeting-2026-09-11-1000-12345678.ics",
+            contentType = MeetingConfirmationDomain.CALENDAR_CONTENT_TYPE,
+            icsText = legacyIcs,
+            sha256 = outboundSha256Hex(legacyBytes),
+            semanticSha256 = "a".repeat(64)
+        )
+        val mail = ComposedMail(
+            to = "recipient@example.com",
+            subject = "Meeting confirmation",
+            body = "Plain legacy body",
+            html = false,
+            calendarAttachment = legacySnapshot
+        )
+        val reparsed = roundTrip(captureSentMime(testAccount(), mail))
+
+        val mixed = reparsed.content as MimeMultipart
+        assertEquals(2, mixed.count)
+        assertEquals("Plain legacy body", mixed.getBodyPart(0).content.toString().trim())
+        val calendarPart = mixed.getBodyPart(1)
+        assertEquals("attachment", calendarPart.disposition)
+        assertTrue(calendarPart.contentType.lowercase().startsWith("text/calendar"))
+        assertFalse(calendarPart.contentType.lowercase().contains("method="))
+        assertEquals(legacyIcs, calendarPart.inputStream.readBytes().toString(Charsets.UTF_8))
     }
 
     @Test

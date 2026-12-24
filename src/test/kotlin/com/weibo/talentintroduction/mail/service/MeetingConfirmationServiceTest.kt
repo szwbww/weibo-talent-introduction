@@ -1017,9 +1017,13 @@ class MeetingConfirmationServiceTest {
         val propertyKeys = unfoldedPropertyNames(ics)
         assertEquals(
             listOf(
-                "BEGIN", "VERSION", "PRODID", "CALSCALE", "BEGIN", "UID",
-                "DTSTAMP", "DTSTART", "DTEND", "SUMMARY", "DESCRIPTION", "LOCATION", "URL",
-                "STATUS", "TRANSP", "END", "END"
+                "BEGIN", "VERSION", "PRODID", "CALSCALE", "METHOD",
+                "BEGIN", "UID", "DTSTAMP", "DTSTART", "DTEND", "SEQUENCE",
+                "ORGANIZER", "ATTENDEE",
+                "SUMMARY", "DESCRIPTION", "LOCATION", "URL", "STATUS", "TRANSP",
+                "BEGIN", "ACTION", "DESCRIPTION", "TRIGGER", "END",
+                "BEGIN", "ACTION", "DESCRIPTION", "TRIGGER", "END",
+                "END", "END"
             ),
             propertyKeys
         )
@@ -1027,19 +1031,61 @@ class MeetingConfirmationServiceTest {
         val unfoldedLines = ics.replace("\r\n ", "").split("\r\n").filter { it.isNotEmpty() }
         assertEquals("BEGIN:VCALENDAR", unfoldedLines.first())
         assertEquals("END:VCALENDAR", unfoldedLines.last())
+        assertTrue(unfoldedLines.contains("METHOD:REQUEST"))
         assertTrue(unfoldedLines.contains("BEGIN:VEVENT"))
         assertTrue(unfoldedLines.contains("END:VEVENT"))
         assertEquals("20260911T070000Z", propertyLine(response, "DTSTART"))
         assertEquals("20260911T073000Z", propertyLine(response, "DTEND"))
         assertEquals("20260909T030040Z", propertyLine(response, "DTSTAMP"))
+        assertEquals("0", propertyLine(response, "SEQUENCE"))
         assertEquals("Meeting with Professor Basdogan | Qingfei Tech Talent Team", propertyLine(response, "SUMMARY"))
         assertEquals(ZOOM_URL, propertyLine(response, "URL"))
-        // 无 METHOD/ORGANIZER/ATTENDEE；恰好 1 个 VEVENT
-        assertFalse(ics.contains("METHOD"))
-        assertFalse(ics.contains("ATTENDEE"))
-        assertFalse(ics.contains("ORGANIZER"))
+        // RSVP：ORGANIZER 与 ATTENDEE（RSVP=TRUE / PARTSTAT=NEEDS-ACTION）
+        assertTrue(
+            unfoldedLines.contains("ORGANIZER;CN=\"LuKai\":mailto:sender@example.com"),
+            "ORGANIZER line missing: $unfoldedLines"
+        )
+        assertTrue(
+            unfoldedLines.contains(
+                "ATTENDEE;ROLE=REQ-PARTICIPANT;PARTSTAT=NEEDS-ACTION;RSVP=TRUE;CN=\"Professor Basdogan\":mailto:expert@test.com"
+            ),
+            "ATTENDEE line missing: $unfoldedLines"
+        )
+        // VALARM：会前 24 小时（-P1D）+ 会前 15 分钟（-PT15M）
+        assertTrue(unfoldedLines.contains("TRIGGER:-P1D"))
+        assertTrue(unfoldedLines.contains("TRIGGER:-PT15M"))
         assertEquals(1, ics.split("BEGIN:VEVENT").size - 1)
         assertEquals(1, ics.split("END:VEVENT").size - 1)
+        assertEquals(2, ics.split("BEGIN:VALARM").size - 1)
+        assertEquals(2, ics.split("END:VALARM").size - 1)
+    }
+
+    @Test
+    fun `rsvp organizer and attendee sanitize quotes and control chars in CN`() {
+        stubIdentity(
+            requestedAccount = account().copy(
+                senderEmail = "sender@example.com",
+                senderDisplayName = "Lu \"Kai\"\r\nTalent"
+            )
+        )
+        stubInvitationTemplate()
+        stubVariables(mapOf("expertName" to "Prof. \"Basdogan\"\nLab"))
+
+        val response = preview()
+        val unfoldedLines = response.attachment.icsText.replace("\r\n ", "").split("\r\n").filter { it.isNotEmpty() }
+        assertTrue(
+            unfoldedLines.contains("ORGANIZER;CN=\"Lu Kai Talent\":mailto:sender@example.com"),
+            "Sanitized ORGANIZER missing: $unfoldedLines"
+        )
+        assertTrue(
+            unfoldedLines.contains(
+                "ATTENDEE;ROLE=REQ-PARTICIPANT;PARTSTAT=NEEDS-ACTION;RSVP=TRUE;CN=\"Prof. Basdogan Lab\":mailto:expert@test.com"
+            ),
+            "Sanitized ATTENDEE missing: $unfoldedLines"
+        )
+        response.attachment.icsText.split("\r\n").filter { it.isNotEmpty() }.forEach { line ->
+            assertTrue(line.toByteArray(Charsets.UTF_8).size <= 75)
+        }
     }
 
     @Test
@@ -1358,7 +1404,7 @@ class MeetingConfirmationServiceTest {
     private fun unfoldedPropertyNames(ics: String): List<String> {
         val unfolded = ics.replace("\r\n ", "")
         return unfolded.split("\r\n").filter { it.isNotEmpty() }.map { line ->
-            line.substringBefore(':')
+            line.substringBefore(':').substringBefore(';')
         }
     }
 
