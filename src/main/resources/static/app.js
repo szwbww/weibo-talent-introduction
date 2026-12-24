@@ -6657,18 +6657,20 @@ function validatePlaceholderText(text, options) {
     // Templates and reply snippets accept bare known tokens; QA retains its fallback requirement.
     const lenient = Boolean(options && options.lenient);
     const metaByKey = Object.fromEntries((state.variableMeta || []).map((meta) => [meta.key, meta]));
+    const extraAllowedKeys = new Set((options && options.extraAllowedKeys) || []);
     const violations = [];
     const regex = /\$\{([^}]*)\}/g;
     let match;
     while ((match = regex.exec(text)) !== null) {
         const parsed = parsePlaceholderToken(match[1]);
         const meta = metaByKey[parsed.key];
-        if (!meta) {
+        const isExtraAllowed = !meta && extraAllowedKeys.has(parsed.key);
+        if (!meta && !isExtraAllowed) {
             violations.push(match[0]);
             continue;
         }
         const blankDefault = parsed.fallback !== null && !parsed.fallback.trim().length;
-        if (lenient ? blankDefault : (meta.nullable && (parsed.fallback === null || blankDefault))) {
+        if (lenient ? blankDefault : (!isExtraAllowed && meta.nullable && (parsed.fallback === null || blankDefault))) {
             violations.push(match[0]);
         }
     }
@@ -6825,8 +6827,11 @@ function updateVarValidationForTarget(targetId, textarea) {
     const hint = document.getElementById(`varHint-${targetId}`);
     const form = textarea?.closest("form");
     const submitBtn = form?.querySelector('button[type="submit"]');
+    const isMeetingTemplate = isComposeTemplateVarTarget(targetId)
+        && state.selectedComposeTemplateCode === "MEETING_INVITATION";
     const { valid, violations } = validatePlaceholderText(textarea?.value || "", {
-        lenient: isComposeTemplateVarTarget(targetId) || isReplySnippetVarTarget(targetId)
+        lenient: isComposeTemplateVarTarget(targetId) || isReplySnippetVarTarget(targetId),
+        extraAllowedKeys: isMeetingTemplate ? ["meeting_time", "zoom_url"] : []
     });
     if (hint) {
         if (!valid) {
@@ -16856,6 +16861,7 @@ function renderComposeTemplatesTable() {
 
 function openComposeTemplateEditor(template) {
     state.selectedComposeTemplateId = template?.id ?? null;
+    state.selectedComposeTemplateCode = template?.templateCode || template?.mailType || null;
     state.selectedSubjectSnippetId = template?.subjectSnippetId == null ? null : Number(template.subjectSnippetId);
     const form = $("#composeTemplateForm");
     form.templateName.value = template?.templateName || "";
@@ -16880,6 +16886,7 @@ function openComposeTemplateEditor(template) {
 function hideComposeTemplateEditor() {
     $("#composeTemplateModal").hidden = true;
     state.selectedComposeTemplateId = null;
+    state.selectedComposeTemplateCode = null;
     state.selectedSubjectSnippetId = null;
     closeSubjectSnippetOptions();
     updateSubjectSnippetSource();

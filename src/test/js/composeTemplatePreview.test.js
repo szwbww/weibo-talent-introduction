@@ -501,4 +501,22 @@ describe("reply snippet placeholder validation", () => {
             }
         });
     }
+
+    it("MEETING_INVITATION compose template allows meeting_time and zoom_url without disabling save", () => {
+        const sb = createVarEditorSandbox();
+        sb.state.selectedComposeTemplateCode = "MEETING_INVITATION";
+        const input = sb.__textarea(
+            "composeBlockCustomText-1",
+            "We have noted the meeting time as ${meeting_time}.\n\n${zoom_url}"
+        );
+        const submit = { disabled: true };
+        input.closest = () => ({ querySelector: () => submit });
+
+        assert.equal(sb.updateVarValidationForTarget("composeBlockCustomText-1", input), true);
+        assert.equal(submit.disabled, false);
+
+        sb.state.selectedComposeTemplateCode = "INTRODUCTION";
+        assert.equal(sb.updateVarValidationForTarget("composeBlockCustomText-1", input), false);
+        assert.equal(submit.disabled, true);
+    });
 });
