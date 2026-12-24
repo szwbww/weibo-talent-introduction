@@ -27697,10 +27697,10 @@ async function meetingCalendarUpdateConfirmation(id, payload) {
 }
 
 const MEETING_CONFIRMATION_META = {
-    PENDING: { icon: "⏳", label: "待专家确认", short: "待确认" },
-    CONFIRMED: { icon: "✅", label: "已确认参会", short: "已确认" },
-    TENTATIVE: { icon: "❔", label: "专家暂定", short: "暂定" },
-    DECLINED: { icon: "❌", label: "已拒绝·需改期", short: "已拒绝" }
+    PENDING: { label: "待确认", short: "待确认" },
+    CONFIRMED: { label: "已确认", short: "已确认" },
+    TENTATIVE: { label: "暂定", short: "暂定" },
+    DECLINED: { label: "已拒绝", short: "已拒绝" }
 };
 
 function meetingCalendarConfirmationStatus(event) {
@@ -27882,10 +27882,10 @@ const MEETING_CALENDAR_CHROME_HTML =
     + '<div class="calendar-agenda-sub"><span data-role="agenda-summary"></span><span data-role="selected-date-chip"></span></div>'
     + '<div class="calendar-rsvp-filters" data-role="confirmation-filters" role="group" aria-label="按专家确认状态筛选">'
     + '<button class="calendar-pill" type="button" data-calendar-action="filter-confirmation" data-confirmation="ALL" aria-pressed="true">全部状态</button>'
-    + '<button class="calendar-pill" type="button" data-calendar-action="filter-confirmation" data-confirmation="PENDING" aria-pressed="false">⏳ 待确认</button>'
-    + '<button class="calendar-pill" type="button" data-calendar-action="filter-confirmation" data-confirmation="CONFIRMED" aria-pressed="false">✅ 已确认</button>'
-    + '<button class="calendar-pill" type="button" data-calendar-action="filter-confirmation" data-confirmation="TENTATIVE" aria-pressed="false">❔ 暂定</button>'
-    + '<button class="calendar-pill" type="button" data-calendar-action="filter-confirmation" data-confirmation="DECLINED" aria-pressed="false">❌ 已拒绝</button>'
+    + '<button class="calendar-pill" type="button" data-calendar-action="filter-confirmation" data-confirmation="PENDING" aria-pressed="false">待确认</button>'
+    + '<button class="calendar-pill" type="button" data-calendar-action="filter-confirmation" data-confirmation="CONFIRMED" aria-pressed="false">已确认</button>'
+    + '<button class="calendar-pill" type="button" data-calendar-action="filter-confirmation" data-confirmation="TENTATIVE" aria-pressed="false">暂定</button>'
+    + '<button class="calendar-pill" type="button" data-calendar-action="filter-confirmation" data-confirmation="DECLINED" aria-pressed="false">已拒绝</button>'
     + '</div>'
     + '<div data-role="calendar-agenda"></div>'
     + '<p class="calendar-agenda-note">排期与收发件箱同步</p></aside></div>';
@@ -28206,7 +28206,7 @@ function meetingCalendarFillEventButton(button, event, mode) {
         if (cancelled) statusEl.textContent = "已取消";
         else if (confStatus) {
             const confMeta = meetingCalendarConfirmationMeta(confStatus);
-            statusEl.textContent = `${confMeta.icon} ${confMeta.short}`;
+            statusEl.textContent = confMeta.short;
         } else if (phase === "ONGOING") statusEl.textContent = "进行中";
         else if (phase === "PAST") statusEl.textContent = "已结束";
         else if (linkState === "missing") statusEl.textContent = "缺链接";
@@ -28415,18 +28415,17 @@ function meetingCalendarBuildCardContent(card, event, options) {
 
     if (!cancelled && event && event.id != null) {
         const confStatus = meetingCalendarConfirmationStatus(event);
-        const confMeta = meetingCalendarConfirmationMeta(confStatus);
         const rsvpStrip = document.createElement("div");
         rsvpStrip.className = "calendar-rsvp-strip";
         rsvpStrip.setAttribute("data-rsvp", confStatus);
 
         const rsvpInfo = document.createElement("div");
         rsvpInfo.className = "calendar-rsvp-info";
-        const rsvpBadge = document.createElement("span");
-        rsvpBadge.className = "calendar-rsvp-badge";
-        rsvpBadge.setAttribute("data-rsvp", confStatus);
-        rsvpBadge.textContent = `${confMeta.icon} ${confMeta.label}`;
-        rsvpInfo.appendChild(rsvpBadge);
+        const rsvpDot = document.createElement("i");
+        rsvpDot.className = "calendar-rsvp-dot";
+        rsvpDot.setAttribute("data-rsvp", confStatus);
+        rsvpDot.setAttribute("aria-hidden", "true");
+        rsvpInfo.appendChild(rsvpDot);
         const rsvpMeta = document.createElement("span");
         rsvpMeta.className = "calendar-rsvp-meta";
         rsvpMeta.textContent = meetingCalendarConfirmationSourceText(event);
@@ -28443,12 +28442,13 @@ function meetingCalendarBuildCardContent(card, event, options) {
             confirmBtn.setAttribute("data-event-id", String(event.id));
             confirmBtn.setAttribute("data-contact-id", event.contactId != null ? String(event.contactId) : "");
             confirmBtn.setAttribute("data-updated-at", event.updatedAt ? String(event.updatedAt) : "");
-            confirmBtn.textContent = "✓ 标记已确认";
+            confirmBtn.textContent = "标记已确认";
             rsvpOps.appendChild(confirmBtn);
         }
         const selectEl = document.createElement("select");
         selectEl.className = "calendar-rsvp-select";
         selectEl.setAttribute("data-role", "calendar-rsvp-select");
+        selectEl.setAttribute("data-rsvp", confStatus);
         selectEl.setAttribute("data-rsvp-event-id", String(event.id));
         selectEl.setAttribute("data-contact-id", event.contactId != null ? String(event.contactId) : "");
         selectEl.setAttribute("data-updated-at", event.updatedAt ? String(event.updatedAt) : "");
@@ -28457,7 +28457,7 @@ function meetingCalendarBuildCardContent(card, event, options) {
             const opt = document.createElement("option");
             opt.value = code;
             const m = meetingCalendarConfirmationMeta(code);
-            opt.textContent = `${m.icon} ${m.short}`;
+            opt.textContent = m.short;
             if (code === confStatus) opt.selected = true;
             selectEl.appendChild(opt);
         });

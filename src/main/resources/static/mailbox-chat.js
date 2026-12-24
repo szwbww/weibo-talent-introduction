@@ -5803,11 +5803,11 @@
         function meetingConfirmationMeta(status) {
             const key = String(status || "PENDING").trim().toUpperCase();
             return {
-                PENDING: { icon: "⏳", label: "待专家确认", short: "待确认" },
-                CONFIRMED: { icon: "✅", label: "已确认参会", short: "已确认" },
-                TENTATIVE: { icon: "❔", label: "专家暂定", short: "暂定" },
-                DECLINED: { icon: "❌", label: "已拒绝·需改期", short: "已拒绝" }
-            }[key] || { icon: "⏳", label: "待专家确认", short: "待确认" };
+                PENDING: { label: "待确认", short: "待确认" },
+                CONFIRMED: { label: "已确认", short: "已确认" },
+                TENTATIVE: { label: "暂定", short: "暂定" },
+                DECLINED: { label: "已拒绝", short: "已拒绝" }
+            }[key] || { label: "待确认", short: "待确认" };
         }
 
         function meetingConfirmationSourceText(next) {
@@ -5815,7 +5815,7 @@
             const src = String(next.confirmationSource).toUpperCase();
             const when = next.confirmedAt ? beijingMeetingShort(next.confirmedAt) : "";
             const suffix = when ? ` · ${when}` : "";
-            if (src === "AUTO_RSVP") return `日历自动回执${suffix}`;
+            if (src === "AUTO_RSVP") return `日历回执${suffix}`;
             const actor = next.confirmedBy ? ` (${next.confirmedBy})` : "";
             return `人工${actor}${suffix}`;
         }
@@ -5831,7 +5831,7 @@
             if (next && next.confirmationStatus) {
                 const status = String(next.confirmationStatus).trim().toUpperCase();
                 const meta = meetingConfirmationMeta(status);
-                el.innerHTML = `<span class="mc-meeting-summary-text">${escapeText(text)}</span><span class="mc-rsvp-badge" data-rsvp="${escapeText(status)}">${escapeText(`${meta.icon} ${meta.short}`)}</span>`;
+                el.innerHTML = `<span class="mc-meeting-summary-text">${escapeText(text)}</span><span class="mc-rsvp-badge" data-rsvp="${escapeText(status)}">${escapeText(meta.short)}</span>`;
             } else {
                 el.textContent = text;
             }
@@ -5869,13 +5869,13 @@
                     bar.setAttribute("data-role", "mc-rsvp-bar");
                     bar.setAttribute("data-rsvp", status);
                     const quickHtml = status !== "CONFIRMED"
-                        ? `<button class="mc-rsvp-quick-btn" type="button" data-action="mc-quick-confirm-meeting" data-event-id="${escapeText(next.id)}" data-contact-id="${escapeText(contactId)}" data-updated-at="${escapeText(next.updatedAt || "")}">✓ 标记已确认</button>`
+                        ? `<button class="mc-rsvp-quick-btn" type="button" data-action="mc-quick-confirm-meeting" data-event-id="${escapeText(next.id)}" data-contact-id="${escapeText(contactId)}" data-updated-at="${escapeText(next.updatedAt || "")}">标记已确认</button>`
                         : "";
                     const optionsHtml = ["PENDING", "CONFIRMED", "TENTATIVE", "DECLINED"].map((code) => {
                         const m = meetingConfirmationMeta(code);
-                        return `<option value="${code}"${code === status ? " selected" : ""}>${escapeText(`${m.icon} ${m.short}`)}</option>`;
+                        return `<option value="${code}"${code === status ? " selected" : ""}>${escapeText(m.short)}</option>`;
                     }).join("");
-                    bar.innerHTML = `<div class="mc-rsvp-bar-info"><span class="mc-rsvp-bar-time">📅 排期：${escapeText(timeStr || meetingSummaryText(contactId))}</span><span class="mc-rsvp-badge" data-rsvp="${escapeText(status)}">${escapeText(`${meta.icon} ${meta.label}`)}</span><span class="mc-rsvp-bar-source">${escapeText(meetingConfirmationSourceText(next))}</span></div><div class="mc-rsvp-bar-ops">${quickHtml}<select class="mc-rsvp-select" data-action="mc-set-meeting-confirmation" data-event-id="${escapeText(next.id)}" data-contact-id="${escapeText(contactId)}" data-updated-at="${escapeText(next.updatedAt || "")}" aria-label="修改会议确认状态">${optionsHtml}</select></div>`;
+                    bar.innerHTML = `<div class="mc-rsvp-bar-info"><i class="mc-rsvp-dot" data-rsvp="${escapeText(status)}" aria-hidden="true"></i><span class="mc-rsvp-bar-time">排期 ${escapeText(timeStr || meetingSummaryText(contactId))}</span><span class="mc-rsvp-bar-source">${escapeText(meetingConfirmationSourceText(next))}</span></div><div class="mc-rsvp-bar-ops">${quickHtml}<select class="mc-rsvp-select" data-rsvp="${escapeText(status)}" data-action="mc-set-meeting-confirmation" data-event-id="${escapeText(next.id)}" data-contact-id="${escapeText(contactId)}" data-updated-at="${escapeText(next.updatedAt || "")}" aria-label="修改会议确认状态">${optionsHtml}</select></div>`;
                     if (!existingBar) {
                         const metaEl = head.querySelector(".mc-header-meta");
                         if (metaEl && metaEl.parentNode === head) head.insertBefore(bar, metaEl);
@@ -6162,11 +6162,11 @@
             if (direction === "INBOUND") {
                 const trimmedSubject = String(subject || "").trim();
                 if (/^(accepted|已接受)\s*[:：]/i.test(trimmedSubject)) {
-                    rsvpPillHtml = '<div class="mc-rsvp-msg-pill" data-rsvp="CONFIRMED">📅 日历回执 · 专家已点击「接受」</div>';
+                    rsvpPillHtml = '<div class="mc-rsvp-msg-pill" data-rsvp="CONFIRMED">日历回执 · 专家已接受</div>';
                 } else if (/^(declined|已拒绝)\s*[:：]/i.test(trimmedSubject)) {
-                    rsvpPillHtml = '<div class="mc-rsvp-msg-pill" data-rsvp="DECLINED">📅 日历回执 · 专家已点击「拒绝」</div>';
+                    rsvpPillHtml = '<div class="mc-rsvp-msg-pill" data-rsvp="DECLINED">日历回执 · 专家已拒绝</div>';
                 } else if (/^(tentative|暂定)\s*[:：]/i.test(trimmedSubject)) {
-                    rsvpPillHtml = '<div class="mc-rsvp-msg-pill" data-rsvp="TENTATIVE">📅 日历回执 · 专家已点击「暂定」</div>';
+                    rsvpPillHtml = '<div class="mc-rsvp-msg-pill" data-rsvp="TENTATIVE">日历回执 · 专家暂定</div>';
                 }
             }
             return `
