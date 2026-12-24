@@ -99,6 +99,7 @@ def _fetch_region_candidates(
             "level": "CANDIDATE",
             "operatorStatus": "NOT_CONTACTED",
             "region": region,
+            "discipline": "STEM",
             "sortBy": "quality",
             "size": batch_size,
             "from": offset,
@@ -161,6 +162,7 @@ def _fetch_holiday_aware_candidates(
     params = urllib.parse.urlencode({
         "level": "CANDIDATE",
         "operatorStatus": "NOT_CONTACTED",
+        "discipline": "STEM",
         "sortBy": "quality",
         "size": 80,
         "from": 0,

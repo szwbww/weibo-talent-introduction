@@ -116,9 +116,24 @@ def resolve_execution_plan(
                 default_dec = "APPROVE" if default_approve else ("DEFER_HOLIDAY" if is_holiday_tier else "SKIP")
                 decision = str(item.get("decision") or default_dec).upper()
 
-            if decision == "APPROVE" and rules.has_math_primary_field(item.get("originalResearchFields")):
+            if decision == "APPROVE" and (
+                rules.has_math_primary_field(item.get("originalResearchFields"))
+                or rules.has_math_department(item.get("institutionClue"))
+            ):
                 item["decision"] = "SKIP"
                 item["reasonCodes"] = ["MATH_PRIMARY_FIELD"]
+                rejected.append(item)
+            elif decision == "APPROVE" and rules.detect_non_target_discipline(
+                item.get("originalResearchFields"), item.get("institutionClue")
+            ):
+                item["decision"] = "SKIP"
+                item["reasonCodes"] = ["NON_TARGET_DISCIPLINE"]
+                rejected.append(item)
+            elif decision == "APPROVE" and not rules.matches_target_industrial_discipline(
+                item.get("originalResearchFields")
+            ):
+                item["decision"] = "SKIP"
+                item["reasonCodes"] = ["OUTSIDE_TARGET_WHITELIST"]
                 rejected.append(item)
             elif decision == "APPROVE":
                 approved.append(item)

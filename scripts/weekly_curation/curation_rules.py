@@ -131,7 +131,11 @@ PURE_THEORY_OR_HUMANITIES_TERMS = (
 )
 
 REASON_LABELS = {
-    "MATH_PRIMARY_FIELD": "数学主方向（含应用数学、数学教育）",
+    "NON_STEM_DISCIPLINE": "ES 学科分类为非 STEM（人文社科）",
+    "NON_TARGET_DISCIPLINE": "非目标产业研发专业（临床/口腔/兽医/食品农林/社科经管法教/纯天文粒子/生态水文）",
+    "OUTSIDE_TARGET_WHITELIST": "未命中核心产业研发正向白名单（计算机/AI/电子通信/机械制造/材料化工/能源/应用物理/生医工）",
+    "MATH_PRIMARY_FIELD": "数学主方向或数学/统计院系（含应用数学、数学教育）",
+    "DEGREE_OR_TITLE_UNQUALIFIED": "学历不符或无明确博士证据且未见副教授及以上职称",
     "MAINLAND_CHINA_TARGET": "中国大陆邮箱/机构（不符合海外申报）",
     "STUDENT_OR_ALUMNI_EMAIL": "学生/校友/学号或入学年份邮箱（资历不符或失效）",
     "SENSITIVE_ORG_EMAIL": "高敏感商业实验室或政府军工邮箱",
@@ -516,10 +520,321 @@ MATH_PRIMARY_FIELD = re.compile(
     re.IGNORECASE,
 )
 
+MATH_DEPARTMENT_RE = re.compile(
+    r"\b(?:department|faculty|school|institute|college)\s+of\s+(?:pure\s+|applied\s+|computational\s+)?(?:mathematics?|statistics?)\b"
+    r"|\binstitute\s+of\s+statistical\s+mathematics\b"
+    r"|\bcombinatorial\s+mathematics\b",
+    re.IGNORECASE,
+)
+
+NON_TARGET_DISCIPLINE_RULES: List[Tuple[str, re.Pattern[str]]] = [
+    (
+        "口腔/牙科",
+        re.compile(
+            r"\b(?:dentistry|dental\s+implant|dental\s+materials?|periodontal|periodontitis|"
+            r"oral\s+microbiology|orthodont\w*|endodont\w*|stomatology|prosthodont\w*|"
+            r"college\s+of\s+dentistry|school\s+of\s+dentistry|faculty\s+of\s+dentistry)\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "食品科学/营养/食用油/精油/农产加工",
+        re.compile(
+            r"\b(?:food\s+science|food\s+tech\w*|food\s+quality|food\s+safety|food\s+processing|"
+            r"food\s+microbiology|food\s+chemistry|food\s+engineering|food\s+drying|food\s+packaging|"
+            r"food\s+composition|food\s+and\s+agricultural|"
+            r"probiotics?|fermented\s+foods?|edible\s+oils?|essential\s+oils?|postharvest|"
+            r"phytochemical\w*|phytochemistry|medicinal\s+plant|flavonoids?\s+in\s+medical|"
+            r"vitamin\s+c\s+and\s+antioxidants?|agricultural\s+engineering)\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "临床医学/护理/兽医/公卫",
+        re.compile(
+            r"\b(?:veterinary|nursing|clinical\s+medicine|internal\s+medicine|"
+            r"coronary\s+interventions?|congenital\s+heart|osteoarthritis|cardiac\s+imaging|"
+            r"hiv/aids|hiv\s+research|public\s+health|epidemiology|"
+            r"lung\s+cancer\s+diagnosis|gastric\s+cancer|colorectal\s+cancer|hepatocellular\s+carcinoma|"
+            r"mri\s+in\s+cancer\s+diagnosis|cancer-related\s+molecular|cardiac\s+tumors?|atrial\s+fibrillation|"
+            r"inflammatory\s+bowel\s+disease|pancreatic\s+function\s+and\s+diabetes|retinal\s+diseases?|"
+            r"bone\s+metabolism\s+and\s+diseases?|gut\s+microbiota|sars-cov-2\s+and\s+covid-19|"
+            r"chronic\s+obstructive\s+pulmonary|asthma\s+and\s+respiratory|"
+            r"acute\s+myeloid\s+leukemia|acute\s+lymphoblastic\s+leukemia|hematopoietic\s+stem\s+cell|"
+            r"dermatologic\s+treatments?|acute\s+kidney\s+injury|"
+            r"pediatric\s+surgery|orthop[ae]dic\s+surgery|general\s+surgery|dental\s+surgery|"
+            r"ruminant\s+nutrition|reproductive\s+physiology\s+in\s+livestock|animal\s+nutrition|"
+            r"meat\s+and\s+animal\s+product|"
+            r"college\s+of\s+medicine|school\s+of\s+medicine|faculty\s+of\s+medicine|medical\s+college|"
+            r"children'?s\s+hospital|severance\s+hospital|dongsan\s+hospital|medical\s+center)\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "人文/社科/经管/法学/教育/心理/体育",
+        re.compile(
+            r"\b(?:legal\s+and\s+regulatory|jurisprudence|criminology|law\s+school|faculty\s+of\s+law|"
+            r"linguistic|literary\s+studies|literary\s+criticism|philosophy|theology|islamic\s+studies|religion|"
+            r"sociology|anthropology|archaeology|political\s+science|public\s+policy|public\s+administration|"
+            r"e-government|international\s+relations|psychological\s+science|evolutionary\s+psychology|"
+            r"psychotherapy|mental\s+health|"
+            r"science\s+education|engineering\s+education|higher\s+education|teacher\s+education|"
+            r"educational\s+methods|online\s+and\s+blended\s+learning|innovative\s+teaching|pedagogy|curriculum|"
+            r"tourism|hospitality|digital\s+marketing|accounting|banking|corporate\s+governance|"
+            r"entrepreneurship|macroeconomics|microeconomics|econometrics|economic\s+growth|"
+            r"climate\s+change\s+policy\s+and\s+economics|pharmaceutical\s+economics|health\s+systems|"
+            r"physical\s+education|sports\s+science|kinesiology|journalism|mass\s+communication|"
+            r"technology\s+adoption\s+and\s+user\s+behaviour)\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "纯物理/天文/天体/粒子/宇宙学",
+        re.compile(
+            r"\b(?:astrophysics|astrophysical|astronomy|astronomical|cosmology|dark\s+matter|black\s+holes?|"
+            r"galaxy\s+formation|galaxies:|stellar,\s*planetary|exoplanets?|gamma-ray\s+bursts?|supernovae|"
+            r"pulsars|gravitational\s+waves?|solar\s+and\s+space\s+plasma|ionosphere\s+and\s+magnetosphere|"
+            r"particle\s+physics|high\s+energy\s+physics|quantum\s+chromodynamics|quantum\s+field\s+theory|"
+            r"string\s+theory|quantum\s+gravity|neutrino\s+physics|higgs|relativity\s+and\s+gravitation)\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "纯农林/畜牧/生态/水文/古生物",
+        re.compile(
+            r"\b(?:agriculture\s+and\s+agroindustry|oil\s+palm|agronomy|plant\s+breeding|horticulture|"
+            r"plant\s+physiology\s+and\s+cultivation|plant\s+stress\s+responses?|plant\s+molecular\s+biology|"
+            r"insect-plant\s+interactions?|climate\s+change\s+impacts\s+on\s+agriculture|"
+            r"climate\s+variability\s+and\s+models|hydrology\s+and\s+watershed|"
+            r"soil\s+and\s+unsaturated\s+flow|soil\s+erosion|soil\s+science|"
+            r"forestry|silviculture|wildlife|zoology|botany|entomology|marine\s+invertebrate|"
+            r"fish\s+ecology|fisheries|aquaculture|livestock|poultry|paleontology|plant-microbe|"
+            r"polar\s+research\s+and\s+ecology|environmental\s+toxicology\s+and\s+ecotoxicology)\b",
+            re.IGNORECASE,
+        ),
+    ),
+]
+
+TARGET_RND_WHITELIST_RE = re.compile(
+    r"\b(?:"
+    # Computer Science / AI / Software / Security / Networks / Systems / Vision
+    r"machine\s+learning|deep\s+learning|neural\s+network\w*|artificial\s+intelligence|"
+    r"computer\s+vision|advanced\s+vision|image\s+processing|image\s+segmentation|image\s+compression|image\s+and\s+signal|"
+    r"remote-sensing\s+image|video\s+coding|data\s+compression|text\s+recognition|pattern\s+recognition|object\s+detection|face\s+recognition|"
+    r"natural\s+language|topic\s+modeling|speech\s+recognition|recommender|data\s+mining|big\s+data|data\s+management|information\s+retrieval|"
+    r"cloud\s+computing|edge\s+computing|fog\s+computing|distributed\s+computing|high\s+performance\s+computing|parallel\s+computing|"
+    r"embedded\s+system\w*|real-time\s+system\w*|cyber-physical|formal\s+methods|formal\s+verification|model\s+checking|"
+    r"software\s+engineering|programming\s+language|programming|type\s+system\w*|compiler|operating\s+system|database|"
+    r"cybersecurity|cryptograph\w*|encryption|steganography|watermarking|blockchain|network\s+security|"
+    r"privacy-preserving|intrusion\s+detection|malware|authentication|digital\s+forensics|"
+    r"wireless\s+network\w*|wireless\s+communication\w*|5g|6g|iot|internet\s+of\s+things|vehicular\s+network|ad\s+hoc\s+network|sensor\s+network\w*|"
+    r"network\s+traffic|routing\s+protocol|software-defined\s+network|telecommunication\w*|mobile\s+computing|complex\s+network\s+analysis|"
+    r"algorithm\w*|optimization|metaheuristic|evolutionary\s+computation|fuzzy\s+logic|graph\s+neural|"
+    r"human-computer|human-robot|virtual\s+reality|augmented\s+reality|computer\s+graphics|3d\s+reconstruction|"
+    r"reinforcement\s+learning|federated\s+learning|transfer\s+learning|anomaly\s+detection|explainable\s+ai|"
+    # EE / Semiconductors / Photonics / Optics / Sensors / Signal / Power
+    r"semiconductor\w*|transistor\w*|mosfet|cmos|vlsi|fpga|asic|integrated\s+circuit\w*|microelectronic\w*|"
+    r"nanoelectronic\w*|optoelectronic\w*|spintronic\w*|memristor\w*|memory\s+device\w*|neuromorphic|"
+    r"antenna\w*|metasurface\w*|metamaterial\w*|microwave|rf\s+|radar|terahertz|electromagnetic\w*|"
+    r"photonic\w*|optical|optics|laser\w*|fiber\s+optic|plasmonic\w*|waveguide\w*|lidar|holograph\w*|"
+    r"sensor\w*|biosensor\w*|actuator\w*|mems|nems|microfluidic\w*|lab-on-a-chip|transducer\w*|"
+    r"signal\s+processing|speech\s+processing|audio\s+processing|acoustic\w*|ultrasonic|ultrasound|"
+    r"power\s+electronics|converter\w*|inverter\w*|hvdc|electric\s+motor|electrical\s+machine|"
+    r"microgrid|smart\s+grid|power\s+system\w*|power\s+generation|high\s+voltage|circuit\s+design|"
+    # Mechanical / Manufacturing / Robotics / Control / Aerospace / Automotive / Naval / Structural
+    r"robot\w*|autonomous\s+vehicle\w*|unmanned\s+aerial|uav|drone\w*|mechatronic\w*|"
+    r"control\s+system\w*|adaptive\s+control|predictive\s+control|nonlinear\s+control|fault\s+diagnosis|"
+    r"manufacturing|machining|additive\s+manufacturing|3d\s+printing|welding|casting|forming|molding|"
+    r"tribology|friction|wear|lubrication|vibration|structural\s+health|fatigue|fracture\s+mechanics|"
+    r"fluid\s+dynamics|fluid\s+mechanics|hydrodynamic\w*|aerodynamic\w*|heat\s+transfer|thermal\s+management|thermodynamic\w*|"
+    r"combustion|turbomachinery|propulsion|aerospace|aviation|satellite|spacecraft|automotive|vehicle\s+dynamics|"
+    r"finite\s+element|computational\s+mechanics|topology\s+optimization|numerical\s+methods\s+in\s+engineering|"
+    r"geotechnical|rock\s+mechanics|structural\s+engineering|seismic\s+performance|concrete\s+and\s+cement|earthquake\s+engineering|"
+    r"building\s+energy|hvac|refrigeration|"
+    # Materials / Metallurgy / Polymers / Nano / Coatings / Textile
+    r"material\w*|alloy\w*|intermetallic\w*|steel|titanium|aluminum|aluminium|magnesium|copper|superalloy|"
+    r"composite\w*|ceramic\w*|polymer\w*|elastomer\w*|hydrogel\w*|nanomaterial\w*|nanoparticle\w*|"
+    r"nanotube\w*|nanowire\w*|nanofiber\w*|graphene|2d\s+material|mxene|perovskite|quantum\s+dot|"
+    r"thin\s+film\w*|coating\w*|corrosion|surface\s+engineering|metallurg\w*|crystallograph\w*|crystal\s+structures?|"
+    r"ferroelectric\w*|piezoelectric\w*|magnetic\s+propert|superconduct\w*|thermoelectric\w*|molecular\s+conductors?|"
+    r"dielectric\w*|insulator\w*|elastici\w*|rheology|cellulose|textile\s+fiber\w*|ionic\s+liquid\w*|"
+    # Chemical Engineering / Catalysis / Separation / Industrial Chemistry / Energy
+    r"chemical\s+engineering|catalys\w*|electrocatalys\w*|photocatalys\w*|zeolite|mof|metal-organic\s+framework|"
+    r"membrane\s+separation|adsorption|absorption|distillation|extraction|chromatograph\w*|spectroscop\w*|"
+    r"analytical\s+chemistry|electrochem\w*|polymerization|asymmetric\s+synthesis|organic\s+synthesis|organic\s+chemistry\s+synthesis|"
+    r"chemical\s+synthesis|coordination\s+chemistry|supercritical\s+water|"
+    r"wastewater\s+treatment|water\s+treatment|desalination|carbon\s+capture|co2\s+capture|"
+    r"bioreactor|process\s+engineering|process\s+control|process\s+optimization|"
+    r"petroleum\s+engineering|reservoir\s+engineering|oil\s+recovery|mining\s+engineering|mineral\s+processing|coal\s+and\s+coke|"
+    r"battery|batteries|lithium-ion|sodium-ion|solid-state\s+electrolyte|supercapacitor\w*|energy\s+storage|"
+    r"solar\s+cell\w*|photovoltaic\w*|wind\s+turbine\w*|wind\s+energy|renewable\s+energy|geothermal|"
+    r"fuel\s+cell\w*|hydrogen\s+production|hydrogen\s+storage|electrolyzer|water\s+splitting|"
+    r"biofuel\w*|biodiesel|biomass\s+conversion|biogas|"
+    r"nuclear\s+reactor|nuclear\s+engineering|fusion\s+energy|plasma\s+physics|plasma\s+diagnostics|plasma\s+engineering|"
+    # Applied Physics / Quantum Tech / Instrumentation / Biomedical Engineering
+    r"quantum\s+computing|quantum\s+information|quantum\s+communication|quantum\s+optics|quantum\s+sensing|"
+    r"condensed\s+matter|solid\s+state\s+physics|instrumentation|metrology|nondestructive\s+testing|"
+    r"x-ray\s+spectroscopy|electron\s+microscopy|synchrotron|"
+    r"biomedical\s+engineering|tissue\s+engineering|biomaterial\w*|brain-computer\s+interface|neural\s+engineering|"
+    r"computational\s+drug\s+discovery|drug\s+delivery|bioinformatics|medical\s+image|advanced\s+mri|"
+    r"prosthetic\w*|wearable\s+device|rehabilitation\s+robot|"
+    r"engineering\b|technology\b"
+    r")",
+    re.IGNORECASE,
+)
+
+SENIOR_ACADEMIC_TITLE_RE = re.compile(
+    r"(?:\b(?:associate\s+prof(?:essor|\.)?|assoc\.?\s*prof(?:essor|\.)?|"
+    r"full\s+prof(?:essor|\.)?|chair\s+prof(?:essor|\.)?|distinguished\s+prof(?:essor|\.)?|"
+    r"endowed\s+prof(?:essor|\.)?|prof\.?\s*dr\.?|do[cç]\.?\s*dr\.?|"
+    r"dean|vice\s+dean|associate\s+dean|provost|rector|vice\s+president|"
+    r"head\s+of\s+department|department\s+chair)\b|"
+    r"(?<!assistant\s)(?<!visiting\s)(?<!adjunct\s)(?<!emeritus\s)(?<!emerita\s)"
+    r"(?<!clinical\s)(?<!affiliate\s)(?<!honorary\s)(?<!research\s)\bprofessor\b|"
+    r"副教授|教授|准教授|研究员|부교수|정교수)",
+    re.IGNORECASE,
+)
+
+NON_SENIOR_TITLE_GUARD_RE = re.compile(
+    r"\b(?:assistant\s+prof|visiting\s+prof|adjunct\s+prof|emeritus|emerita|retired|"
+    r"phd\s+student|ph\.d\.?\s+student|doctoral\s+student|research\s+assistant|teaching\s+assistant|"
+    r"postdoc|post-doc|postdoctoral|lecturer|instructor)\b",
+    re.IGNORECASE,
+)
+
+_PHD_DEGREE_RE = re.compile(
+    r"(?:\b(?:ph\.?\s*d\.?|d\.?\s*phil\.?|doctor(?:ate|\s+of\s+philosophy|\s+of\s+engineering|\s+of\s+science|\s+in\b|'s\s+degree)?|"
+    r"dr\.?\s*-?\s*ing\.?|dr\.?\s+rer\.?\s+nat\.?|d\.?\s*eng\.?|d\.?\s*sc\.?|doktor|s3)\b|博士|工学博士|理学博士)",
+    re.IGNORECASE,
+)
+_PHD_IN_PROGRESS_RE = re.compile(
+    r"(?:\b(?:student|candidate|in\s+progress|ongoing|course|program|enrolled|pursuing)\b|在读|課程|课程)",
+    re.IGNORECASE,
+)
+_MASTER_OR_LOWER_RE = re.compile(
+    r"(?:\b(?:master(?:'s)?|magister|m\.?\s*sc\.?|m\.?\s*s\.?|m\.?\s*eng\.?|m\.?\s*e\.?|"
+    r"m\.?\s*a\.?|m\.?\s*tech\.?|m\.?\s*phil\.?|m\.?\s*b\.?\s*a\.?|m\.?\s*ed\.?|"
+    r"m\.?\s*agr\.?|m\.?\s*pd\.?|m\.?\s*kom\.?|m\.?\s*or\.?|s2|"
+    r"bachelor(?:'s)?|sarjana|b\.?\s*sc\.?|b\.?\s*s\.?|b\.?\s*eng\.?|b\.?\s*e\.?|b\.?\s*a\.?|b\.?\s*tech\.?|"
+    r"mb\s*,?\s*bch|mbbs|st|s1|undergrad\w*|"
+    r"m\.?\s*d\.?|d\.?\s*d\.?\s*s\.?|pharm\.?\s*d\.?|d\.?\s*v\.?\s*m\.?|research\s+assistant)\b|"
+    r"硕士|本科|学士)",
+    re.IGNORECASE,
+)
+
 
 def has_math_primary_field(fields: Optional[str]) -> bool:
     primary = re.split(r"[,，;；、\n]", (fields or "").strip(), maxsplit=1)[0]
     return bool(MATH_PRIMARY_FIELD.search(primary))
+
+
+def has_math_department(institution: Optional[str], employment: Optional[str] = "") -> bool:
+    text = f"{institution or ''} {employment or ''}"
+    return bool(MATH_DEPARTMENT_RE.search(text))
+
+
+def detect_non_target_discipline(
+    fields: Optional[str],
+    institution: Optional[str] = "",
+    employment: Optional[str] = "",
+) -> Optional[str]:
+    primary = re.split(r"[,，;；、\n]", (fields or "").strip(), maxsplit=1)[0]
+    text = f"{primary} | {institution or ''} | {employment or ''}"
+    for label, pattern in NON_TARGET_DISCIPLINE_RULES:
+        if pattern.search(text):
+            return label
+    return None
+
+
+def matches_target_industrial_discipline(fields: Optional[str]) -> bool:
+    """Positive whitelist: first 1-2 research fields must match core industrial R&D scope."""
+    parts = [p.strip() for p in re.split(r"[,，;；、\n]", (fields or "").strip()) if p.strip()]
+    if not parts:
+        return False
+    primary_two = ", ".join(parts[:2])
+    return bool(TARGET_RND_WHITELIST_RE.search(primary_two))
+
+
+def has_senior_academic_title(employments: Sequence[Sequence[Any]]) -> Optional[str]:
+    """Return matched senior title (Associate Professor or above) from ORCID employments, else None."""
+    for row in employments or ():
+        role = str(row[0] or "").strip() if len(row) > 0 else ""
+        if not role:
+            continue
+        if NON_SENIOR_TITLE_GUARD_RE.search(role):
+            continue
+        if SENIOR_ACADEMIC_TITLE_RE.search(role):
+            return role
+    return None
+
+
+def evaluate_degree_and_title(
+    educations: Sequence[Sequence[Any]],
+    employments: Sequence[Sequence[Any]],
+    current_year: int = 2026,
+) -> Tuple[bool, str, str]:
+    """Verify completed PhD or Associate Professor+ exemption when PhD evidence is missing."""
+    senior_title = has_senior_academic_title(employments)
+
+    # Reject if any current employment explicitly shows emeritus/retired
+    for row in employments or ():
+        role = str(row[0] or "").strip().lower() if len(row) > 0 else ""
+        end_y = row[3] if len(row) > 3 else None
+        if role and not end_y and any(term in role for term in EMERITUS_TERMS):
+            return False, "EMERITUS_IN_ORCID", f"ORCID 在职头衔含荣休/退休：{row[0]}"
+
+    has_completed_phd = False
+    has_phd_no_year = False
+    has_phd_in_progress = False
+    has_old_phd_student = False
+    has_non_phd = False
+    latest_master_year = 0
+
+    for row in educations or ():
+        role = str(row[0] or "").strip() if len(row) > 0 else ""
+        raw_y = row[1] if len(row) > 1 else None
+        year: Optional[int] = None
+        if raw_y is not None and str(raw_y).strip().isdigit():
+            year = int(str(raw_y).strip())
+        if not role:
+            continue
+        low = role.lower()
+        if re.search(r"\b(?:postdoc|post-doc|postdoctoral|honorary|visiting)\b", low):
+            continue
+        if _PHD_DEGREE_RE.search(role):
+            is_prog = bool(_PHD_IN_PROGRESS_RE.search(role))
+            if not is_prog and year is not None and year < current_year:
+                has_completed_phd = True
+            elif is_prog and year is not None and year <= current_year - 3:
+                has_old_phd_student = True
+            elif is_prog or (year is not None and year >= current_year):
+                has_phd_in_progress = True
+            else:
+                has_phd_no_year = True
+        elif _MASTER_OR_LOWER_RE.search(role):
+            has_non_phd = True
+            if year is not None and year > latest_master_year:
+                latest_master_year = year
+
+    if has_completed_phd:
+        return True, "CONFIRMED_PHD", "ORCID 博士已毕业"
+    if has_phd_in_progress:
+        return False, "PHD_IN_PROGRESS", "ORCID 显示博士在读或未毕业"
+    if has_old_phd_student:
+        if senior_title:
+            return True, "SENIOR_TITLE_EXEMPT", f"副教授及以上职称免核（{senior_title}）"
+        return False, "PHD_STUDENT_UNCONFIRMED", "ORCID 仅见博士生记录且无副教授及以上职称"
+    if has_phd_no_year:
+        if latest_master_year >= current_year - 4 and not senior_title:
+            return False, "PHD_LIKELY_IN_PROGRESS", f"近期硕士({latest_master_year})且博士无结束年份"
+        if senior_title:
+            return True, "SENIOR_TITLE_EXEMPT", f"副教授及以上职称免核博士年份（{senior_title}）"
+        return False, "PHD_NO_END_YEAR", "博士无结束年份且无副教授及以上职称"
+    if has_non_phd:
+        return False, "NON_PHD_ONLY", "ORCID 仅见硕/本/临床学位，未见博士"
+    if senior_title:
+        return True, "SENIOR_TITLE_EXEMPT", f"无博士记录，但为副教授及以上职称（{senior_title}）"
+    return False, "NO_DEGREE_AND_NO_SENIOR_TITLE", "无博士学历证据且未见副教授及以上职称"
 
 
 def evaluate_candidate_safety(expert: Dict[str, Any]) -> List[str]:
@@ -604,11 +919,19 @@ def evaluate_candidate_safety(expert: Dict[str, Any]) -> List[str]:
     ):
         reasons.append("EMERITUS_OR_RETIRED_ROLE")
 
-    # 7) Pure theory / humanities when production score is 0
+    # 7) Discipline & non-target field checks (unconditional — covers legacy non-discovery records too)
+    disc_cat = (expert.get("disciplineCategory") or "").strip().upper()
+    if disc_cat and disc_cat != "STEM":
+        reasons.append("NON_STEM_DISCIPLINE")
+
     prod_score = expert.get("expertProductionScore") or 0
     raw_fields = (expert.get("researchFields") or "").strip().lower()
-    if has_math_primary_field(raw_fields):
+    if has_math_primary_field(raw_fields) or has_math_department(institution, employment):
         reasons.append("MATH_PRIMARY_FIELD")
+    if detect_non_target_discipline(raw_fields, institution, employment):
+        reasons.append("NON_TARGET_DISCIPLINE")
+    elif raw_fields and not matches_target_industrial_discipline(raw_fields):
+        reasons.append("OUTSIDE_TARGET_WHITELIST")
     keyword = (expert.get("keyword") or "").strip().lower()
     combined_field_text = f"{raw_fields} {keyword}".strip()
     if prod_score == 0 and combined_field_text:
@@ -685,7 +1008,7 @@ def build_dual_timezone_task_configs(
         "tags": [tag],
         "excludeTags": exclude_tags,
         "emailDomains": [],
-        "discipline": None,
+        "discipline": "STEM",
         "operatorStatuses": ["NOT_CONTACTED"],
         "expertTypes": list(DEFAULT_EXPERT_TYPES),
         "senderAccountCodes": list(DEFAULT_SENDER_ACCOUNTS),

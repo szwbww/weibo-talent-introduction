@@ -54,6 +54,101 @@ class WeeklyCurationTest(unittest.TestCase):
         self.assertEqual([], plan["approved"])
         self.assertEqual(["MATH_PRIMARY_FIELD"], plan["rejected"][0]["reasonCodes"])
 
+    def test_non_stem_and_non_target_disciplines_blocked_even_with_production_score(self) -> None:
+        blocked_cases = [
+            ({"disciplineCategory": "HUMANITIES", "researchFields": "Supply Chain"}, "NON_STEM_DISCIPLINE"),
+            ({"researchFields": "Dental Implant Techniques and Outcomes", "expertProductionScore": 35}, "NON_TARGET_DISCIPLINE"),
+            ({"researchFields": "Veterinary Medicine and Surgery", "expertProductionScore": 60}, "NON_TARGET_DISCIPLINE"),
+            ({"researchFields": "Legal and Regulatory Analysis, Linguistic Studies", "expertProductionScore": 20}, "NON_TARGET_DISCIPLINE"),
+            ({"researchFields": "Astrophysics and Star Formation Studies", "expertProductionScore": 0}, "NON_TARGET_DISCIPLINE"),
+            ({"researchFields": "Probiotics and Fermented Foods, Polysaccharides Composition", "expertProductionScore": 0}, "NON_TARGET_DISCIPLINE"),
+            ({"researchFields": "Edible Oils Quality and Analysis, Lipid Oxidation", "expertProductionScore": 0}, "NON_TARGET_DISCIPLINE"),
+            ({"researchFields": "Developmental Biology and Gene Regulation, Cell Fate", "expertProductionScore": 20}, "OUTSIDE_TARGET_WHITELIST"),
+            ({"researchFields": "Machine Learning in Materials Science", "institution": "The Institute of Statistical Mathematics", "expertProductionScore": 15}, "MATH_PRIMARY_FIELD"),
+        ]
+        for exp, code in blocked_cases:
+            self.assertIn(code, rules.evaluate_candidate_safety(exp), exp)
+
+        # Positive whitelist passes core industrial R&D fields
+        for valid_rf in (
+            "Machine Learning and Computer Vision, Deep Neural Networks",
+            "Semiconductor Materials and Devices, CMOS Integrated Circuits",
+            "Additive Manufacturing, Intermetallics and Advanced Alloy Properties",
+            "Lithium-Ion Batteries, Solid-State Electrolytes",
+            "Catalysis and Chemical Engineering, Membrane Separation",
+        ):
+            self.assertTrue(rules.matches_target_industrial_discipline(valid_rf), valid_rf)
+
+        # Positive whitelist rejects vague/non-industrial biology/geology/food topics
+        for non_target_rf in (
+            "Probiotics and Fermented Foods, Polysaccharides Composition",
+            "Developmental Biology and Gene Regulation, Marine Physiology",
+            "Genomics and Phylogenetic Studies, Chromosomal Variations",
+            "Geology and Paleoclimatology Research, Stratigraphy",
+        ):
+            self.assertFalse(rules.matches_target_industrial_discipline(non_target_rf), non_target_rf)
+
+        # Engineering primary field should NOT be blocked by a secondary topic mentioning dental/epidemiology
+        self.assertIsNone(rules.detect_non_target_discipline(
+            "Mechanical Behavior of Composites, Composite Structure Analysis, Dental materials",
+            "TED University",
+        ))
+        self.assertIsNone(rules.detect_non_target_discipline(
+            "Distributed Control Multi-Agent Systems, Neural Networks, Epidemiology",
+            "School of Electrical and Electronic Engineering",
+        ))
+
+        snapshot = {"weeklyTag": "202612W4", "tierB": [{
+            "seq": 2, "decision": "APPROVE",
+            "originalResearchFields": "Dental Implant Techniques and Outcomes, Biomaterials",
+            "institutionClue": "College of Dentistry",
+        }]}
+        plan = applier.resolve_execution_plan(snapshot)
+        self.assertEqual([], plan["approved"])
+        self.assertEqual(["NON_TARGET_DISCIPLINE"], plan["rejected"][0]["reasonCodes"])
+
+    def test_degree_and_senior_title_exemption(self) -> None:
+        # Confirmed completed PhD passes
+        ok, code, _ = rules.evaluate_degree_and_title([("Ph.D.", "2018", "KAIST")], [], current_year=2026)
+        self.assertTrue(ok)
+        self.assertEqual("CONFIRMED_PHD", code)
+
+        # Missing education exempted for Associate Professor or Full Professor
+        for title in ("Associate Professor", "Professor", "Assoc. Prof. of Robotics", "准教授", "Doç. Dr."):
+            ok, code, _ = rules.evaluate_degree_and_title([], [(title, "EE", "2020", None, "Univ")], current_year=2026)
+            self.assertTrue(ok, title)
+            self.assertEqual("SENIOR_TITLE_EXEMPT", code)
+
+        # Missing education NOT exempted for Assistant Professor / Lecturer / empty
+        for title in ("Assistant Professor", "Lecturer", "Postdoctoral Fellow", "PhD Student"):
+            ok, code, _ = rules.evaluate_degree_and_title([], [(title, "EE", "2022", None, "Univ")], current_year=2026)
+            self.assertFalse(ok, title)
+            self.assertEqual("NO_DEGREE_AND_NO_SENIOR_TITLE", code)
+
+        # Explicit Master/Bachelor/Clinical only rejected even with subject suffix
+        for deg in ("MSc Petroleum Engineering", "ME applied electronics", "M.Agr", "M.Pd", "ST", "MB, BCh, BAO", "M.D."):
+            ok, code, _ = rules.evaluate_degree_and_title([(deg, "2017", "Univ")], [], current_year=2026)
+            self.assertFalse(ok, deg)
+            self.assertEqual("NON_PHD_ONLY", code)
+
+        # In-progress PhD / 2026 graduation / recent Master + undated PhD rejected
+        for edus in (
+            [("PhD", "2026", "Univ")],
+            [("Ph.D. Student", "2025", "KAIST")],
+            [("Ph.D.", None, "KAIST"), ("MS", "2022", "KAIST")],
+        ):
+            ok, _, _ = rules.evaluate_degree_and_title(edus, [], current_year=2026)
+            self.assertFalse(ok, edus)
+
+        # Current Emeritus rejected
+        ok, code, _ = rules.evaluate_degree_and_title(
+            [("Ph.D.", "1985", "Univ")],
+            [("Professor Emeritus", "ME", "2020", None, "Univ")],
+            current_year=2026,
+        )
+        self.assertFalse(ok)
+        self.assertEqual("EMERITUS_IN_ORCID", code)
+
     def test_regional_webmail(self) -> None:
         for domain in ("yahoo.co.id", "yahoo.com.sg", "yahoo.co.jp", "NAVER.COM", "mail.ru"):
             self.assertTrue(rules.is_free_webmail("user@" + domain))
@@ -77,6 +172,7 @@ class WeeklyCurationTest(unittest.TestCase):
         self.assertIn("Africa", configs[0]["regions"])
         self.assertEqual(["202612W4"], configs[0]["tags"])
         self.assertEqual(["微软系邮箱", "curated_excluded"], configs[0]["excludeTags"])
+        self.assertEqual("STEM", configs[0]["discipline"])
         self.assertFalse(configs[0]["autoEnabled"])
         self.assertEqual("0 0 15-18 ? * TUE-THU", configs[0]["cron"])
         self.assertEqual("0 0 21-23 ? * TUE-FRI", configs[1]["cron"])
