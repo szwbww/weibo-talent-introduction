@@ -50,6 +50,6 @@ curl -i -H 'Content-Type: application/json' -d '{}' https://qingfei.szwbww.com/t
 
 需要随信附上启明介绍时，调用 `preview_draft` 传 `attachQiming: true`。省略时，服务端根据英文正文中明确的随附文件名或项目介绍措辞判断。传 `false` 可关闭自动添加，已有草稿附件仍保留。预览返回 `attachments` 和 `attachmentWarning`，只在管理员确认保存时复制内置 PDF。
 
-需要随来信回复附上 Zoom 会议日历邀请（`.ics`）时，调用 `preview_draft` 传 `meeting`（`zoneId`、`startLocal`、`endLocal`、`zoomUrl`），或在审核页填写/修改对应字段（也可勾选移除已有日历附件）。服务端复用 `MeetingConfirmationService` 只读校验时区、时段与 Zoom 链接并生成 `.ics` 快照及会议正文块，预览返回 `calendarAttachment`，确认保存后在收发件箱可直接核对并带日历附件发送。日历附件仅支持回复专家来信的 `INBOUND` 草稿。
+需要随来信回复附上 Zoom 会议日历邀请（`.ics`）时，调用 `preview_draft` 传 `meeting`（`zoneId`、`startLocal`、`endLocal`、`zoomUrl`，可选 `mode`: `replace` 默认替换正文为系统 `MEETING_INVITATION` 模板，或 `append` 保留自定义正文并将模板会议块追加在末尾），或在审核页填写/修改对应字段（也可勾选移除已有日历附件）。服务端复用 `MeetingConfirmationService` 只读校验时区、时段与 Zoom 链接并生成 `.ics` 快照及会议正文块，预览返回 `calendarAttachment` 与 `renderedBody`，确认保存后在收发件箱可直接核对并带日历附件发送。日历附件仅支持回复专家来信的 `INBOUND` 草稿。
 
 企业介绍 PPT、合作方案等由管理员在审核页选择，可多选。单个文件最多 10 MB，合计最多 20 MB、10 个。正文识别出的随附文件名缺失、声明附带日历邀请却未填写会议信息、或声明附带文件但附件为空时，保存会提示补齐。英文识别无法覆盖所有表述，保存前仍需逐项核对文件与正文。MCP 不接受本地路径或远程下载地址。

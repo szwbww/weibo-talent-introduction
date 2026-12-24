@@ -22,12 +22,13 @@ class McpController(private val grants: McpGrants, private val tools: McpTools, 
                     "attachQiming" -> mapOf("type" to "boolean","description" to "Attach the built-in Qiming PDF to this reply only.")
                     "meeting" -> mapOf("type" to "object","additionalProperties" to false,
                         "required" to listOf("zoneId","startLocal","endLocal","zoomUrl"),
-                        "description" to "Optional Zoom meeting calendar (.ics) invitation for inbound reply drafts only.",
+                        "description" to "Optional Zoom meeting calendar (.ics) invitation for inbound reply drafts only. Server renders the official MEETING_INVITATION template block.",
                         "properties" to mapOf(
                             "zoneId" to mapOf("type" to "string","description" to "IANA timezone ID or UTC, e.g. Asia/Shanghai or Europe/Budapest."),
                             "startLocal" to mapOf("type" to "string","description" to "Meeting start local time in zoneId, format YYYY-MM-DDTHH:mm."),
                             "endLocal" to mapOf("type" to "string","description" to "Meeting end local time in zoneId, format YYYY-MM-DDTHH:mm."),
-                            "zoomUrl" to mapOf("type" to "string","description" to "Valid Zoom meeting URL (https://*.zoom.us/j/... or /my/...).")
+                            "zoomUrl" to mapOf("type" to "string","description" to "Valid Zoom meeting URL (https://*.zoom.us/j/... or /my/...)."),
+                            "mode" to mapOf("type" to "string","enum" to listOf("replace","append"),"description" to "replace (default): use server MEETING_INVITATION template as draft body; append: keep custom body above and append the server meeting block below.")
                         ))
                     "page" -> mapOf("type" to "integer","minimum" to 0)
                     "section" -> mapOf("type" to "string","enum" to listOf("rules","qa","examples"))

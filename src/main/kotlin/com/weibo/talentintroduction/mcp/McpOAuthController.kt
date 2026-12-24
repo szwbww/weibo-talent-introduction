@@ -167,8 +167,10 @@ class McpOAuthController(private val grants: McpGrants, private val tools: McpTo
         val view = tools.reviewView(id) ?: return page("预览已失效","请重新生成。",410)
         val calendarFields = if (view.canAttachCalendar) {
             val m = view.meeting
+            val mode = m?.mode ?: "replace"
             val clearBox = if (view.hasCalendar) """<p><label><input type="checkbox" name="clearMeeting" value="1"> 移除日历附件</label></p>""" else ""
             """<fieldset style="margin:16px 0;padding:12px 16px;border:1px solid #dce6eb;border-radius:8px"><legend>日历附件（.ics，可选）</legend>
+                <p><label>插入模式<br><select name="meetingMode" style="width:100%"><option value="replace"${if (mode == "replace") " selected" else ""}>替换正文（使用系统会议邀请模板）</option><option value="append"${if (mode == "append") " selected" else ""}>追加到正文末尾（保留上方自定义内容）</option></select></label></p>
                 <p><label>时区（IANA，如 Asia/Shanghai）<br><input type="text" name="meetingZoneId" value="${esc(m?.zoneId.orEmpty())}" placeholder="Asia/Shanghai" style="width:100%"></label></p>
                 <p><label>开始时间（YYYY-MM-DDTHH:mm）<br><input type="text" name="meetingStartLocal" value="${esc(m?.startLocal.orEmpty())}" placeholder="2026-12-28T14:00" style="width:100%"></label></p>
                 <p><label>结束时间（YYYY-MM-DDTHH:mm）<br><input type="text" name="meetingEndLocal" value="${esc(m?.endLocal.orEmpty())}" placeholder="2026-12-28T14:30" style="width:100%"></label></p>
@@ -204,6 +206,7 @@ class McpOAuthController(private val grants: McpGrants, private val tools: McpTo
         val values = listOf(zoneId,startLocal,endLocal,zoomUrl)
         if (values.all { it.isEmpty() }) return null
         if (values.any { it.isEmpty() }) throw AttachmentProblem("挂载日历附件需完整填写时区、开始时间、结束时间和 Zoom 链接。")
-        return McpMeetingUpdate(input=McpMeetingRequest(zoneId,startLocal,endLocal,zoomUrl))
+        val mode = req.getParameter("meetingMode")?.trim()?.takeIf { it.isNotEmpty() } ?: "replace"
+        return McpMeetingUpdate(input=McpMeetingRequest(zoneId,startLocal,endLocal,zoomUrl,mode))
     }
 }

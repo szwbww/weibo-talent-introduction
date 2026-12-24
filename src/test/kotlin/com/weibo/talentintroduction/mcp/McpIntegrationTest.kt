@@ -283,12 +283,14 @@ class McpIntegrationTest {
         Mockito.doReturn(MailReplyDraftDetail(version=2)).`when`(drafts).getTarget(OWNER,target)
 
         val zoom = "https://us02web.zoom.us/j/123456789"
+        val templateText = "Dear Dr. Ada,\n\nOur Zoom meeting is scheduled for Mon, Dec 28, 2026, 2:00 PM - 2:30 PM (UTC+08:00, Asia/Shanghai).\nJoin Zoom: $zoom\n\nBest regards,\nWuWei"
+        val templateHtml = "<p>Dear Dr. Ada,</p><p>Our Zoom meeting is scheduled for Mon, Dec 28, 2026, 2:00 PM - 2:30 PM (UTC+08:00, Asia/Shanghai).<br>Join Zoom: <a href=\"$zoom\" target=\"_blank\" rel=\"noopener noreferrer\">$zoom</a></p><p>Best regards,<br>WuWei</p>"
         val meetingPreview = MeetingPreviewResponse(
             targetKey = "42:X",
             resolvedAccountCode = "X",
             meeting = MeetingInput(zoneId="Asia/Shanghai",startLocal="2026-12-28T14:00",endLocal="2026-12-28T14:30",zoomUrl=zoom,generatedAt="2026-12-24T03:00:00Z"),
-            textBody = "Rendered",
-            htmlBody = "<p>Rendered</p>",
+            textBody = templateText,
+            htmlBody = templateHtml,
             meetingTime = "Mon, Dec 28, 2026, 2:00 PM - 2:30 PM (UTC+08:00, Asia/Shanghai)",
             startUtc = "2026-12-28T06:00:00Z",
             endUtc = "2026-12-28T06:30:00Z",
@@ -312,6 +314,14 @@ class McpIntegrationTest {
             MeetingPreviewRequest(42L,"X",MeetingInput(zoneId="Asia/Shanghai",startLocal="2026-12-28T14:00",endLocal="2026-12-28T14:30",zoomUrl="https://bad.example/zoom",generatedAt=""))
         )
 
+        val mailContent = MailContentService()
+        fun normalizeForSend(v: String) = v.replace("\r\n","\n").replace('\r','\n').replace('\u00A0',' ').replace(Regex("\\s+")," ").trim()
+        fun assertSendConsistent(savedContent: MailReplyDraftContent) {
+            val expected = normalizeForSend(templateText)
+            assertTrue(normalizeForSend(savedContent.text).contains(expected))
+            assertTrue(normalizeForSend(mailContent.htmlToPlainText(savedContent.html)).contains(expected))
+        }
+
         fun callMap(name: String, args: Map<String,Any>) =
             mapper.valueToTree<com.fasterxml.jackson.databind.JsonNode>(tools.call(g,name,mapper.valueToTree(args)))
 
@@ -319,7 +329,7 @@ class McpIntegrationTest {
         val ctxId = callMap("get_reply_context",mapOf("handle" to handle))["contextId"].asText()
         val body = "Dear Dr. Ada,\n\nI have attached the calendar invitation for our Zoom call.\n\nBest regards,\nWuWei"
 
-        // 1. preview_draft with meeting builds calendar attachment and clears warning
+        // 1. preview_draft with meeting (default replace mode) renders official MEETING_INVITATION template block
         val result = callMap("preview_draft",mapOf(
             "contextId" to ctxId,
             "subject" to "Re: Hello",
@@ -328,26 +338,44 @@ class McpIntegrationTest {
         ))
         assertEquals("meeting-2026-12-28-abc12345.ics",result["calendarAttachment"]["filename"].asText())
         assertEquals("meeting-2026-12-28-abc12345.ics",result["attachments"][0].asText())
+        assertEquals(templateText,result["renderedBody"].asText())
         assertEquals("",result["attachmentWarning"].asText())
 
         val reviewPath = context + "/mcp/review/" + result["reviewUrl"].asText().substringAfterLast("/")
         val html = mvc.perform(get(reviewPath).contextPath(context).session(session)).andReturn().response.contentAsString
         assertTrue(html.contains("meeting-2026-12-28-abc12345.ics"))
         assertTrue(html.contains("name=\"meetingZoneId\""))
+        assertTrue(html.contains("name=\"meetingMode\""))
         assertTrue(html.contains("name=\"clearMeeting\""))
         val csrf = Regex("""name="csrf" value="([^"]+)"""").find(html)!!.groupValues[1]
         val saveStatus = mvc.perform(multipart(reviewPath).contextPath(context).session(session).header("Origin",origin)
             .param("csrf",csrf).param("decision","save")
+            .param("meetingMode","replace")
             .param("meetingZoneId","Asia/Shanghai").param("meetingStartLocal","2026-12-28T14:00")
             .param("meetingEndLocal","2026-12-28T14:30").param("meetingZoomUrl",zoom)).andReturn().response.status
         assertEquals(200,saveStatus)
         val saved = Mockito.mockingDetails(drafts).invocations.last { it.method.name == "save" }.arguments[2] as MailReplyDraftSaveRequest
-        assertTrue(saved.content.html.startsWith("""<div class="meeting-body-block" data-meeting-block="true">"""))
+        assertEquals("""<div class="meeting-body-block" data-meeting-block="true">$templateHtml</div>""",saved.content.html)
+        assertEquals(templateText,saved.content.text)
         assertEquals("ready",saved.content.context.meeting!!.state)
         assertEquals("X",saved.content.context.meetingAccountCode)
         assertEquals("meeting-2026-12-28-abc12345.ics",saved.content.context.meeting!!.preview!!.attachment!!.filename)
-        assertEquals("Dear Dr. Ada,\nI have attached the calendar invitation for our Zoom call.\nBest regards,\nWuWei",
-            saved.content.context.meeting!!.blockText)
+        assertTrue(saved.content.context.meeting!!.blockText.contains("Join Zoom: $zoom"))
+        assertSendConsistent(saved.content)
+
+        // 1b. append mode keeps custom body above and appends official template block below
+        val ctxAppend = callMap("get_reply_context",mapOf("handle" to handle))["contextId"].asText()
+        val resAppend = callMap("preview_draft",mapOf(
+            "contextId" to ctxAppend,
+            "subject" to "Re: Hello",
+            "body" to "Thank you for your questions — all details below.",
+            "meeting" to mapOf("zoneId" to "Asia/Shanghai","startLocal" to "2026-12-28T14:00","endLocal" to "2026-12-28T14:30","zoomUrl" to zoom,"mode" to "append")
+        ))
+        tools.save(resAppend["reviewUrl"].asText().substringAfterLast("/"))
+        val savedAppend = Mockito.mockingDetails(drafts).invocations.last { it.method.name == "save" }.arguments[2] as MailReplyDraftSaveRequest
+        assertTrue(savedAppend.content.text.startsWith("Thank you for your questions — all details below."))
+        assertTrue(savedAppend.content.html.contains("""<div class="meeting-body-block" data-meeting-block="true">$templateHtml</div>"""))
+        assertSendConsistent(savedAppend.content)
 
         // 2. preview_draft without meeting warns on calendar claim; review page can supply it (and rejects partial/invalid)
         val ctx2 = callMap("get_reply_context",mapOf("handle" to handle))["contextId"].asText()
@@ -367,8 +395,10 @@ class McpIntegrationTest {
             "meetingEndLocal" to "2026-12-28T14:30","meetingZoomUrl" to "https://bad.example/zoom"))
         assertEquals(200,submitMeeting("meetingZoneId" to "Asia/Shanghai","meetingStartLocal" to "2026-12-28T14:00",
             "meetingEndLocal" to "2026-12-28T14:30","meetingZoomUrl" to zoom))
+        val savedFromReview = Mockito.mockingDetails(drafts).invocations.last { it.method.name == "save" }.arguments[2] as MailReplyDraftSaveRequest
+        assertSendConsistent(savedFromReview.content)
 
-        // 3. clearing meeting on review page removes meeting block and reverts HTML
+        // 3. clearing meeting on review page removes meeting block and restores original baseBody
         val ctx3 = callMap("get_reply_context",mapOf("handle" to handle))["contextId"].asText()
         val res3 = callMap("preview_draft",mapOf(
             "contextId" to ctx3,"subject" to "Re: Hello","body" to "See you soon.",
@@ -382,6 +412,7 @@ class McpIntegrationTest {
         val cleared = Mockito.mockingDetails(drafts).invocations.last { it.method.name == "save" }.arguments[2] as MailReplyDraftSaveRequest
         assertNull(cleared.content.context.meeting)
         assertNull(cleared.content.context.meetingAccountCode)
+        assertEquals("See you soon.",cleared.content.text)
         assertEquals("<div>See you soon.</div>",cleared.content.html)
 
         // 4. OUTBOUND target rejects meeting calendar attachment
