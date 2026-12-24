@@ -41,4 +41,34 @@ class McpAttachmentsTest {
         }
         Mockito.verifyNoInteractions(outbound,builtins)
     }
+
+    @Test
+    fun calendarAttachmentMentionRequiresCalendarAndCountsTowardMinimum() {
+        Mockito.doReturn(listOf(BuiltinAttachmentOption("qiming-program-information-v1",pdf,"application/pdf",10)))
+            .`when`(builtins).list(42)
+        val calBody = "I have attached the calendar invitation for our Zoom meeting."
+        val calContent = MailReplyDraftContent(text=calBody)
+        val withoutCal = service.plan(42,calContent,false,null)
+        assertTrue(withoutCal.requiresCalendar)
+        assertTrue(withoutCal.warning.contains("日历"))
+        assertThrows(AttachmentProblem::class.java) {
+            service.apply(42,MailReplyDraftSaveRequest(1,calContent),withoutCal,emptyList(),null)
+        }
+        val satisfiedOnReview = service.apply(42,MailReplyDraftSaveRequest(1,calContent),withoutCal,emptyList(),"meeting-2026-12-28-abc123.ics")
+        assertEquals(calContent,satisfiedOnReview.content)
+
+        val withCal = service.plan(42,calContent,false,"meeting-2026-12-28-abc123.ics")
+        assertEquals(listOf("meeting-2026-12-28-abc123.ics"),withCal.names)
+        assertTrue(withCal.warning.isEmpty())
+
+        val combined = MailReplyDraftContent(text="I have attached both $pdf and the calendar invite.")
+        assertTrue(service.plan(42,combined,true,null).warning.contains("日历"))
+        val combinedReady = service.plan(42,combined,true,"meeting-2026-12-28-abc123.ics")
+        assertEquals(listOf(pdf,"meeting-2026-12-28-abc123.ics"),combinedReady.names)
+        assertTrue(combinedReady.warning.isEmpty())
+
+        val historical = MailReplyDraftContent(text="Did you receive the previously attached calendar invite?")
+        assertTrue(service.plan(42,historical,false,null).warning.isEmpty())
+        Mockito.verifyNoInteractions(outbound)
+    }
 }

@@ -40,6 +40,7 @@ class McpIntegrationTest {
     @TempDir lateinit var root: Path
     private val contacts = Mockito.mock(ExpertContactRepository::class.java)
     private val repository = Mockito.mock(OutboundMailAttachmentRepository::class.java)
+    private val meetings = Mockito.mock(MeetingConfirmationService::class.java)
     private lateinit var grants: McpGrants
     private lateinit var tools: McpTools
     private lateinit var mvc: MockMvc
@@ -53,7 +54,7 @@ class McpIntegrationTest {
         Mockito.doReturn(true).`when`(contacts).existsById(42L)
         val outbound = OutboundAttachmentService(MailAttachmentStorageProperties(root.toString()), repository, contacts)
         val builtins = BuiltinAttachmentService(outbound,contacts)
-        tools = McpTools(conversations,drafts,grants,McpAttachments(builtins,outbound))
+        tools = McpTools(conversations,drafts,grants,McpAttachments(builtins,outbound),meetings)
         mvc = MockMvcBuilders.standaloneSetup(McpOAuthController(grants,tools),McpController(grants,tools,mapper)).build()
         ResourceDatabasePopulator(ClassPathResource("db/migration/V186__mcp_oauth.sql")).execute(db)
         val time = LocalDateTime.now()
@@ -260,6 +261,147 @@ class McpIntegrationTest {
         assertEquals("$origin/mcp",configured("/").resource)
         for (path in listOf("//evil.example", "/../admin", "/a?b", "talent", "/a%2fb")) {
             assertThrows(IllegalArgumentException::class.java) { configured(path) }
+        }
+    }
+
+    @Test
+    fun calendarAttachmentPreviewReviewAndSave() {
+        configure("/talent")
+        val code = grants.issue(Consent("state",challenge,permissions.joinToString(" "),now()+300))
+        val access = grants.exchange(secret,mapOf("code" to code,"code_verifier" to verifier,
+            "grant_type" to "authorization_code","redirect_uri" to callback))["access_token"].toString()
+        val g = grants.bearer(access)!!
+        val row = ConversationItemResponse(42,"Ada","a@example.org","",null,listOf("X"),false,
+            1,0,0,1,false,null,ConversationLatestInboundItem(11,"X",null,"today"),0)
+        Mockito.doReturn(ConversationListResponse(listOf(row),1,0,20)).`when`(conversations)
+            .listConversations(OWNER,"Ada",false,false,false,false,null,null,null,null,null,null,null,null,0,20)
+        val m = ConversationMessageItemResponse("INBOUND_PROCESSING",11,42,"INBOUND","X","Hello",
+            "Can we meet?",null,"today",null,null,0,emptyList(),null,null)
+        Mockito.doReturn(ConversationMessageListResponse(listOf(m),null,false)).`when`(conversations)
+            .listMessages(42,null,null,50,OWNER)
+        val target = MailReplyDraftTarget(42,MailReplyDraftKind.INBOUND,11,"X")
+        Mockito.doReturn(MailReplyDraftDetail(version=2)).`when`(drafts).getTarget(OWNER,target)
+
+        val zoom = "https://us02web.zoom.us/j/123456789"
+        val meetingPreview = MeetingPreviewResponse(
+            targetKey = "42:X",
+            resolvedAccountCode = "X",
+            meeting = MeetingInput(zoneId="Asia/Shanghai",startLocal="2026-12-28T14:00",endLocal="2026-12-28T14:30",zoomUrl=zoom,generatedAt="2026-12-24T03:00:00Z"),
+            textBody = "Rendered",
+            htmlBody = "<p>Rendered</p>",
+            meetingTime = "Mon, Dec 28, 2026, 2:00 PM - 2:30 PM (UTC+08:00, Asia/Shanghai)",
+            startUtc = "2026-12-28T06:00:00Z",
+            endUtc = "2026-12-28T06:30:00Z",
+            chinaTime = "2026年12月28日（周一）14:00 - 14:30（北京时间）",
+            durationMinutes = 30,
+            attachment = MeetingCalendarAttachment(
+                filename = "meeting-2026-12-28-abc12345.ics",
+                contentType = MeetingConfirmationDomain.CALENDAR_CONTENT_TYPE,
+                icsText = "BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n",
+                byteLength = 31,
+                sha256 = "a".repeat(64),
+                semanticSha256 = "b".repeat(64)
+            )
+        )
+        Mockito.doReturn(meetingPreview).`when`(meetings).preview(
+            11L,
+            MeetingPreviewRequest(42L,"X",MeetingInput(zoneId="Asia/Shanghai",startLocal="2026-12-28T14:00",endLocal="2026-12-28T14:30",zoomUrl=zoom,generatedAt=""))
+        )
+        Mockito.doThrow(IllegalArgumentException("请输入有效的 Zoom 会议链接")).`when`(meetings).preview(
+            11L,
+            MeetingPreviewRequest(42L,"X",MeetingInput(zoneId="Asia/Shanghai",startLocal="2026-12-28T14:00",endLocal="2026-12-28T14:30",zoomUrl="https://bad.example/zoom",generatedAt=""))
+        )
+
+        fun callMap(name: String, args: Map<String,Any>) =
+            mapper.valueToTree<com.fasterxml.jackson.databind.JsonNode>(tools.call(g,name,mapper.valueToTree(args)))
+
+        val handle = callMap("search_experts",mapOf("query" to "Ada"))["items"][0]["handle"].asText()
+        val ctxId = callMap("get_reply_context",mapOf("handle" to handle))["contextId"].asText()
+        val body = "Dear Dr. Ada,\n\nI have attached the calendar invitation for our Zoom call.\n\nBest regards,\nWuWei"
+
+        // 1. preview_draft with meeting builds calendar attachment and clears warning
+        val result = callMap("preview_draft",mapOf(
+            "contextId" to ctxId,
+            "subject" to "Re: Hello",
+            "body" to body,
+            "meeting" to mapOf("zoneId" to "Asia/Shanghai","startLocal" to "2026-12-28T14:00","endLocal" to "2026-12-28T14:30","zoomUrl" to zoom)
+        ))
+        assertEquals("meeting-2026-12-28-abc12345.ics",result["calendarAttachment"]["filename"].asText())
+        assertEquals("meeting-2026-12-28-abc12345.ics",result["attachments"][0].asText())
+        assertEquals("",result["attachmentWarning"].asText())
+
+        val reviewPath = context + "/mcp/review/" + result["reviewUrl"].asText().substringAfterLast("/")
+        val html = mvc.perform(get(reviewPath).contextPath(context).session(session)).andReturn().response.contentAsString
+        assertTrue(html.contains("meeting-2026-12-28-abc12345.ics"))
+        assertTrue(html.contains("name=\"meetingZoneId\""))
+        assertTrue(html.contains("name=\"clearMeeting\""))
+        val csrf = Regex("""name="csrf" value="([^"]+)"""").find(html)!!.groupValues[1]
+        val saveStatus = mvc.perform(multipart(reviewPath).contextPath(context).session(session).header("Origin",origin)
+            .param("csrf",csrf).param("decision","save")
+            .param("meetingZoneId","Asia/Shanghai").param("meetingStartLocal","2026-12-28T14:00")
+            .param("meetingEndLocal","2026-12-28T14:30").param("meetingZoomUrl",zoom)).andReturn().response.status
+        assertEquals(200,saveStatus)
+        val saved = Mockito.mockingDetails(drafts).invocations.last { it.method.name == "save" }.arguments[2] as MailReplyDraftSaveRequest
+        assertTrue(saved.content.html.startsWith("""<div class="meeting-body-block" data-meeting-block="true">"""))
+        assertEquals("ready",saved.content.context.meeting!!.state)
+        assertEquals("X",saved.content.context.meetingAccountCode)
+        assertEquals("meeting-2026-12-28-abc12345.ics",saved.content.context.meeting!!.preview!!.attachment!!.filename)
+        assertEquals("Dear Dr. Ada,\nI have attached the calendar invitation for our Zoom call.\nBest regards,\nWuWei",
+            saved.content.context.meeting!!.blockText)
+
+        // 2. preview_draft without meeting warns on calendar claim; review page can supply it (and rejects partial/invalid)
+        val ctx2 = callMap("get_reply_context",mapOf("handle" to handle))["contextId"].asText()
+        val res2 = callMap("preview_draft",mapOf("contextId" to ctx2,"subject" to "Re: Hello","body" to body))
+        assertTrue(res2["attachmentWarning"].asText().contains("日历"))
+        val reviewPath2 = context + "/mcp/review/" + res2["reviewUrl"].asText().substringAfterLast("/")
+        fun submitMeeting(vararg params: Pair<String,String>): Int {
+            val form = mvc.perform(get(reviewPath2).contextPath(context).session(session)).andReturn().response.contentAsString
+            val token = Regex("""name="csrf" value="([^"]+)"""").find(form)!!.groupValues[1]
+            val req = multipart(reviewPath2).contextPath(context).session(session).header("Origin",origin)
+                .param("csrf",token).param("decision","save")
+            params.forEach { (k,v) -> req.param(k,v) }
+            return mvc.perform(req).andReturn().response.status
+        }
+        assertEquals(422,submitMeeting("meetingZoneId" to "Asia/Shanghai"))
+        assertEquals(422,submitMeeting("meetingZoneId" to "Asia/Shanghai","meetingStartLocal" to "2026-12-28T14:00",
+            "meetingEndLocal" to "2026-12-28T14:30","meetingZoomUrl" to "https://bad.example/zoom"))
+        assertEquals(200,submitMeeting("meetingZoneId" to "Asia/Shanghai","meetingStartLocal" to "2026-12-28T14:00",
+            "meetingEndLocal" to "2026-12-28T14:30","meetingZoomUrl" to zoom))
+
+        // 3. clearing meeting on review page removes meeting block and reverts HTML
+        val ctx3 = callMap("get_reply_context",mapOf("handle" to handle))["contextId"].asText()
+        val res3 = callMap("preview_draft",mapOf(
+            "contextId" to ctx3,"subject" to "Re: Hello","body" to "See you soon.",
+            "meeting" to mapOf("zoneId" to "Asia/Shanghai","startLocal" to "2026-12-28T14:00","endLocal" to "2026-12-28T14:30","zoomUrl" to zoom)
+        ))
+        val reviewPath3 = context + "/mcp/review/" + res3["reviewUrl"].asText().substringAfterLast("/")
+        val form3 = mvc.perform(get(reviewPath3).contextPath(context).session(session)).andReturn().response.contentAsString
+        val token3 = Regex("""name="csrf" value="([^"]+)"""").find(form3)!!.groupValues[1]
+        assertEquals(200,mvc.perform(multipart(reviewPath3).contextPath(context).session(session).header("Origin",origin)
+            .param("csrf",token3).param("decision","save").param("clearMeeting","1")).andReturn().response.status)
+        val cleared = Mockito.mockingDetails(drafts).invocations.last { it.method.name == "save" }.arguments[2] as MailReplyDraftSaveRequest
+        assertNull(cleared.content.context.meeting)
+        assertNull(cleared.content.context.meetingAccountCode)
+        assertEquals("<div>See you soon.</div>",cleared.content.html)
+
+        // 4. OUTBOUND target rejects meeting calendar attachment
+        val outRow = ConversationItemResponse(43,"Bob","b@example.org","",null,listOf("X"),false,
+            0,1,0,0,false,null,null,0)
+        Mockito.doReturn(ConversationListResponse(listOf(outRow),1,0,20)).`when`(conversations)
+            .listConversations(OWNER,"Bob",false,false,false,false,null,null,null,null,null,null,null,null,0,20)
+        val outMsg = ConversationMessageItemResponse("MAIL_RECORD",21,43,"OUTBOUND","X","Intro",
+            "Hi",null,"today","SENT",null,0,emptyList(),null,null)
+        Mockito.doReturn(ConversationMessageListResponse(listOf(outMsg),null,false)).`when`(conversations)
+            .listMessages(43,null,null,50,OWNER)
+        Mockito.doReturn(MailReplyDraftDetail(version=0)).`when`(drafts)
+            .getTarget(OWNER,MailReplyDraftTarget(43,MailReplyDraftKind.OUTBOUND))
+        val bobHandle = callMap("search_experts",mapOf("query" to "Bob"))["items"][0]["handle"].asText()
+        val bobCtx = callMap("get_reply_context",mapOf("handle" to bobHandle))["contextId"].asText()
+        assertThrows(AttachmentProblem::class.java) {
+            callMap("preview_draft",mapOf(
+                "contextId" to bobCtx,"subject" to "Follow-up","body" to "Hello",
+                "meeting" to mapOf("zoneId" to "Asia/Shanghai","startLocal" to "2026-12-28T14:00","endLocal" to "2026-12-28T14:30","zoomUrl" to zoom)
+            ))
         }
     }
 }

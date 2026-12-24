@@ -164,10 +164,20 @@ class McpOAuthController(private val grants: McpGrants, private val tools: McpTo
     @GetMapping("/mcp/review/{id}")
     fun review(req: HttpServletRequest, @PathVariable id: String): ResponseEntity<String> {
         if (!admin(req)) return login()
-        val text = tools.review(id) ?: return page("预览已失效","请重新生成。",410)
-        return page("审核草稿","<pre>${esc(text)}</pre><p>保存会替换原草稿正文并清除旧 QA 绑定，不发送邮件。取消请关闭本页。</p>" +
+        val view = tools.reviewView(id) ?: return page("预览已失效","请重新生成。",410)
+        val calendarFields = if (view.canAttachCalendar) {
+            val m = view.meeting
+            val clearBox = if (view.hasCalendar) """<p><label><input type="checkbox" name="clearMeeting" value="1"> 移除日历附件</label></p>""" else ""
+            """<fieldset style="margin:16px 0;padding:12px 16px;border:1px solid #dce6eb;border-radius:8px"><legend>日历附件（.ics，可选）</legend>
+                <p><label>时区（IANA，如 Asia/Shanghai）<br><input type="text" name="meetingZoneId" value="${esc(m?.zoneId.orEmpty())}" placeholder="Asia/Shanghai" style="width:100%"></label></p>
+                <p><label>开始时间（YYYY-MM-DDTHH:mm）<br><input type="text" name="meetingStartLocal" value="${esc(m?.startLocal.orEmpty())}" placeholder="2026-12-28T14:00" style="width:100%"></label></p>
+                <p><label>结束时间（YYYY-MM-DDTHH:mm）<br><input type="text" name="meetingEndLocal" value="${esc(m?.endLocal.orEmpty())}" placeholder="2026-12-28T14:30" style="width:100%"></label></p>
+                <p><label>Zoom 链接<br><input type="url" name="meetingZoomUrl" value="${esc(m?.zoomUrl.orEmpty())}" placeholder="https://us02web.zoom.us/j/..." style="width:100%"></label></p>
+                $clearBox</fieldset>"""
+        } else ""
+        return page("审核草稿","<pre>${esc(view.summary)}</pre><p>保存会替换原草稿正文并清除旧 QA 绑定，不发送邮件。取消请关闭本页。</p>" +
             form(req,"/mcp/review/$id","""<label>追加企业介绍、合作方案等附件（单个 10 MB，总计 20 MB，最多 10 个）
-                <input type="file" name="files" multiple></label><p><button name="decision" value="save">确认保存草稿</button></p>""",id,multipart=true))
+                <input type="file" name="files" multiple></label>$calendarFields<p><button name="decision" value="save">确认保存草稿</button></p>""",id,multipart=true))
     }
 
     @PostMapping("/mcp/review/{id}")
@@ -175,12 +185,25 @@ class McpOAuthController(private val grants: McpGrants, private val tools: McpTo
         if (consume(req) != id || req.getParameter("decision") != "save") return login()
         return try {
             val files = (req as? org.springframework.web.multipart.MultipartHttpServletRequest)?.getFiles("files").orEmpty()
-            tools.save(id,files)
+            val meeting = parseMeetingUpdate(req)
+            tools.save(id,files,meeting)
             page("草稿已保存","未发送邮件。")
         } catch (e: AttachmentProblem) {
             page("附件待核对","<p>${esc(e.reason)}</p><a href=\"${grants.basePath}/mcp/review/${esc(id)}\">返回审核并重新选择文件</a>",422)
         } catch (_: Exception) {
             page("请回读最新草稿","授权、邮件或草稿可能已变化，请检查保存结果后重新预览。",409)
         }
+    }
+
+    private fun parseMeetingUpdate(req: HttpServletRequest): McpMeetingUpdate? {
+        if (req.getParameter("clearMeeting") == "1") return McpMeetingUpdate(clear=true)
+        val zoneId = req.getParameter("meetingZoneId")?.trim().orEmpty()
+        val startLocal = req.getParameter("meetingStartLocal")?.trim().orEmpty()
+        val endLocal = req.getParameter("meetingEndLocal")?.trim().orEmpty()
+        val zoomUrl = req.getParameter("meetingZoomUrl")?.trim().orEmpty()
+        val values = listOf(zoneId,startLocal,endLocal,zoomUrl)
+        if (values.all { it.isEmpty() }) return null
+        if (values.any { it.isEmpty() }) throw AttachmentProblem("挂载日历附件需完整填写时区、开始时间、结束时间和 Zoom 链接。")
+        return McpMeetingUpdate(input=McpMeetingRequest(zoneId,startLocal,endLocal,zoomUrl))
     }
 }
