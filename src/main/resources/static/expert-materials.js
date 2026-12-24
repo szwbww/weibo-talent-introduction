@@ -200,7 +200,7 @@
             tag: "",
             availableTags: [],
             availableCategories: [],
-            collapsedDirs: new Set(),
+            expandedDirs: new Set(),
             fileBusy: null,
             sourceKey: "",          // "type:id" 或 ""
             state: "",              // 存储状态筛选或 ""
@@ -1318,7 +1318,7 @@
         const metaByKey = new Map(TARGET_CATEGORIES.map((c) => [c.key, c]));
         groups.forEach((items, dirKey) => {
             if (!items.length) return;
-            const collapsed = store.collapsedDirs.has(dirKey);
+            const collapsed = !store.expandedDirs.has(dirKey);
             const group = el("div", collapsed ? "em-dir-group" : "em-dir-group em-dir-open", {
                 dataset: { dirKey }
             });
@@ -1728,23 +1728,23 @@
                 event.stopPropagation();
                 const dirKey = actionEl.getAttribute("data-dir-key");
                 if (!dirKey) return;
-                if (store.collapsedDirs.has(dirKey)) store.collapsedDirs.delete(dirKey);
-                else store.collapsedDirs.add(dirKey);
+                if (store.expandedDirs.has(dirKey)) store.expandedDirs.delete(dirKey);
+                else store.expandedDirs.add(dirKey);
                 store.views.forEach((v) => syncView(v, "dir-toggle"));
                 return;
             }
             if (action === "dir-expand-all") {
                 event.stopPropagation();
-                store.collapsedDirs.clear();
+                store.pageOrder.forEach((id) => {
+                    const item = byId(store, id);
+                    if (item) store.expandedDirs.add(resolveItemCategory(item));
+                });
                 store.views.forEach((v) => syncView(v, "dir-toggle"));
                 return;
             }
             if (action === "dir-collapse-all") {
                 event.stopPropagation();
-                store.pageOrder.forEach((id) => {
-                    const item = byId(store, id);
-                    if (item) store.collapsedDirs.add(resolveItemCategory(item));
-                });
+                store.expandedDirs.clear();
                 store.views.forEach((v) => syncView(v, "dir-toggle"));
                 return;
             }
