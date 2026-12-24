@@ -67,7 +67,10 @@ def _load_client(env_file: Optional[str]):
     import mailbox_bot
 
     path = env_file or str(REPO_ROOT / ".agents/skills/qingfei-expert-reply/scripts/.env.mailbot")
-    return mailbox_bot._require_client(path)
+    client = mailbox_bot._require_client(path)
+    if hasattr(client, "timeout"):
+        client.timeout = max(int(getattr(client, "timeout") or 30), 90)
+    return client
 
 
 def _get_json_with_retry(client: Any, url: str, retries: int = 3, base_delay: float = 2.0) -> Any:
@@ -446,6 +449,17 @@ def build_shortlist_snapshot(
             "recommendedEurasiaRoundSize": eurasia_round_size,
             "americasActiveThisWeek": any(x["scheduleGroup"] == rules.GROUP_AMERICAS for x in tier_a),
         },
+        "sizingGuidance": {
+            "allowedStates": list(rules.DEFAULT_ALLOWED_STATES),
+            "empiricalLiveVerificationPassRate": rules.EMPIRICAL_LIVE_VERIFICATION_PASS_RATE,
+            "recommendedPoolMultiplier": rules.RECOMMENDED_POOL_BUFFER_MULTIPLIER,
+            "estimatedSendsFromTierA": int(round(len(tier_a) * rules.EMPIRICAL_LIVE_VERIFICATION_PASS_RATE)),
+            "note": (
+                "严禁以 NOT_CONTACTED 估算剩余可发人数；打标/清洗/补量后必须调用 "
+                "POST /api/mail/batch-send/recipient-diagnostics 核对 eligibleBeforeLiveVerification，"
+                "在 deliverable+unknown 策略下按目标发送量 × 1.8–2.0 倍备货。"
+            ),
+        },
         "generatedAt": dt.datetime.now().isoformat(timespec="seconds"),
         "summary": {
             "fetched": len(candidates),
@@ -529,9 +543,59 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     parser.add_argument("--template-id", type=int, default=13)
     parser.add_argument("--output-dir", default=".")
     parser.add_argument("--env-file", default=None)
+    parser.add_argument("--diagnostics-tag", default=None, help="Optional existing tag to query recipient-diagnostics against")
     parser.add_argument("--skip-person-check", action="store_true")
     parser.add_argument("--person-workers", type=int, default=6)
     return parser.parse_args(argv)
+
+
+def _fetch_tag_diagnostics(
+    client: Any,
+    diag_tag: str,
+    candidates: List[Dict[str, Any]],
+    template_id: int,
+) -> Dict[str, Dict[str, Any]]:
+    """Query recipient-diagnostics scoped to diag_tag (chunks of 200) to avoid full-index scans."""
+    matching_ids = [
+        (e.get("esDocId") or e.get("orcidId") or "")
+        for e in candidates
+        if diag_tag in (e.get("tags") or []) and (e.get("esDocId") or e.get("orcidId"))
+    ]
+    if not matching_ids:
+        return {}
+    cfg = rules.build_dual_timezone_task_configs(diag_tag, template_id=template_id)[0]
+    snapshot = {
+        "mailType": cfg["mailType"],
+        "funnelLevel": cfg["funnelLevel"],
+        "tags": [diag_tag],
+        "excludeTags": cfg["excludeTags"],
+        "regions": cfg["regions"],
+        "emailDomains": cfg["emailDomains"],
+        "discipline": cfg["discipline"],
+        "operatorStatuses": cfg["operatorStatuses"],
+        "expertTypes": cfg["expertTypes"],
+        "senderAccountCodes": cfg["senderAccountCodes"],
+        "templateId": cfg["templateId"],
+        "gateFilterEnabled": cfg["gateFilterEnabled"],
+        "researchDirectionFilter": cfg["researchDirectionFilter"],
+        "emailVerificationEnabled": cfg["emailVerificationEnabled"],
+        "excludeVerifiedUnavailableEmails": cfg["excludeVerifiedUnavailableEmails"],
+        "emailVerificationAllowedStates": cfg["emailVerificationAllowedStates"],
+        "roundSize": cfg["roundSize"],
+        "roundsPerRun": cfg["roundsPerRun"],
+    }
+    by_doc: Dict[str, Dict[str, Any]] = {}
+    for start in range(0, len(matching_ids), 200):
+        chunk = matching_ids[start : start + 200]
+        resp = client.request_json(
+            "POST",
+            "/api/mail/batch-send/recipient-diagnostics",
+            {"snapshot": snapshot, "docIds": chunk},
+        ) or {}
+        for rec in (resp.get("recipients") or []):
+            if rec.get("status") == "OK" and rec.get("docId"):
+                by_doc[rec["docId"]] = rec
+    return by_doc
 
 
 def main(argv: Optional[List[str]] = None) -> int:
@@ -545,10 +609,15 @@ def main(argv: Optional[List[str]] = None) -> int:
     candidates, holiday_regions = _fetch_holiday_aware_candidates(
         client, args.fetch_size, send_start, send_end
     )
+    diagnostics = (
+        _fetch_tag_diagnostics(client, args.diagnostics_tag, candidates, args.template_id)
+        if args.diagnostics_tag
+        else {}
+    )
     snapshot = build_shortlist_snapshot(
         weekly_tag=tag,
         candidates=candidates,
-        diagnostics={},
+        diagnostics=diagnostics,
         send_start=send_start,
         send_end=send_end,
         target_a=args.target_a,

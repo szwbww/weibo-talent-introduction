@@ -24,7 +24,10 @@ def _load_client(env_file: Optional[str]):
     import mailbox_bot
 
     path = env_file or str(REPO_ROOT / ".agents/skills/qingfei-expert-reply/scripts/.env.mailbot")
-    return mailbox_bot._require_client(path)
+    client = mailbox_bot._require_client(path)
+    if hasattr(client, "timeout"):
+        client.timeout = max(int(getattr(client, "timeout") or 30), 90)
+    return client
 
 
 def _read_xlsx_sheet_decisions(xlsx_path: pathlib.Path, sheet_name: str) -> Dict[int, Dict[str, Any]]:
@@ -184,6 +187,144 @@ def resolve_execution_plan(
     }
 
 
+def _snapshot_from_config(cfg: Dict[str, Any]) -> Dict[str, Any]:
+    return {
+        "mailType": cfg.get("mailType") or "INTRODUCTION",
+        "funnelLevel": cfg.get("funnelLevel") or "CANDIDATE",
+        "tags": list(cfg.get("tags") or []),
+        "excludeTags": list(cfg.get("excludeTags") or []),
+        "regions": list(cfg.get("regions") or []),
+        "emailDomains": list(cfg.get("emailDomains") or []),
+        "discipline": cfg.get("discipline"),
+        "operatorStatuses": list(cfg.get("operatorStatuses") or ["NOT_CONTACTED"]),
+        "expertTypes": list(cfg.get("expertTypes") or list(rules.DEFAULT_EXPERT_TYPES)),
+        "senderAccountCodes": list(cfg.get("senderAccountCodes") or list(rules.DEFAULT_SENDER_ACCOUNTS)),
+        "templateId": int(cfg.get("templateId") or 13),
+        "gateFilterEnabled": bool(cfg.get("gateFilterEnabled", True)),
+        "researchDirectionFilter": cfg.get("researchDirectionFilter") or "PRESENT",
+        "emailVerificationEnabled": bool(cfg.get("emailVerificationEnabled", True)),
+        "excludeVerifiedUnavailableEmails": bool(cfg.get("excludeVerifiedUnavailableEmails", True)),
+        "emailVerificationAllowedStates": list(cfg.get("emailVerificationAllowedStates") or list(rules.DEFAULT_ALLOWED_STATES)),
+        "roundSize": int(cfg.get("roundSize") or 65),
+        "roundsPerRun": int(cfg.get("roundsPerRun") or 1),
+    }
+
+
+def diagnose_pool_readiness(
+    client: Any,
+    config_or_snapshot: Dict[str, Any],
+    *,
+    doc_ids: Optional[List[str]] = None,
+    target_sends: Optional[int] = None,
+    config_id: Optional[int] = None,
+) -> Dict[str, Any]:
+    """Read-only readiness check via POST /api/mail/batch-send/recipient-diagnostics.
+
+    NEVER uses ES NOT_CONTACTED counts to estimate remaining sendable capacity.
+    """
+    snapshot = _snapshot_from_config(config_or_snapshot)
+    tags = snapshot.get("tags") or []
+    if not tags:
+        raise ValueError("diagnose_pool_readiness requires non-empty snapshot.tags to avoid full-index scans")
+
+    probe_ids = [d for d in (doc_ids or []) if d]
+    if not probe_ids:
+        qs = urllib.parse.urlencode({"level": snapshot["funnelLevel"], "tag": tags[0], "size": 1, "from": 0})
+        resp = client.request_json("GET", f"/api/experts?{qs}") or {}
+        experts = resp.get("experts") or []
+        if experts:
+            first_id = experts[0].get("esDocId") or experts[0].get("orcidId")
+            if first_id:
+                probe_ids = [first_id]
+    if not probe_ids:
+        return {
+            "weeklyTag": tags[0],
+            "baseline": 0,
+            "excludedUnique": 0,
+            "eligibleBeforeLiveVerification": 0,
+            "awaitingVerification": 0,
+            "cachedRejectedCount": 0,
+            "estimatedSends": 0,
+            "recommendedEligibleForTarget": rules.recommended_eligible_pool_size(
+                target_sends or 0, snapshot["emailVerificationAllowedStates"]
+            ),
+            "shortfall": rules.recommended_eligible_pool_size(
+                target_sends or 0, snapshot["emailVerificationAllowedStates"]
+            ),
+            "ineligibleDocIds": [],
+            "cachedRejectedDocIds": [],
+            "reasonHits": [],
+            "recentZeroSendRuns": [],
+        }
+
+    summary_resp: Dict[str, Any] = {}
+    ineligible_doc_ids: List[str] = []
+    cached_rejected_doc_ids: List[str] = []
+    for start in range(0, len(probe_ids), 200):
+        chunk = probe_ids[start : start + 200]
+        resp = client.request_json(
+            "POST",
+            "/api/mail/batch-send/recipient-diagnostics",
+            {"snapshot": snapshot, "docIds": chunk},
+        ) or {}
+        if not summary_resp:
+            summary_resp = resp
+        for rec in (resp.get("recipients") or []):
+            did = rec.get("docId")
+            if not did:
+                continue
+            vp = rec.get("verificationPhase")
+            if vp == "CACHED_REJECTED":
+                cached_rejected_doc_ids.append(did)
+            if not rec.get("eligible") or vp == "CACHED_REJECTED":
+                ineligible_doc_ids.append(did)
+
+    reason_hits = summary_resp.get("reasonHits") or []
+    cached_rej_total = next(
+        (int(h.get("count") or 0) for h in reason_hits if h.get("reasonKey") == "EMAIL_VERIFICATION_REJECTED"),
+        0,
+    )
+    eligible = int(summary_resp.get("eligibleBeforeLiveVerification") or 0)
+    awaiting = int(summary_resp.get("awaitingVerification") or 0)
+    allowed_states = snapshot["emailVerificationAllowedStates"]
+    pass_rate = rules.EMPIRICAL_LIVE_VERIFICATION_PASS_RATE if "risky" not in {s.lower() for s in allowed_states} else 0.85
+    est_sends = int(round(eligible * pass_rate))
+    rec_pool = rules.recommended_eligible_pool_size(target_sends or 0, allowed_states)
+
+    recent_zero_runs: List[Dict[str, Any]] = []
+    if config_id is not None:
+        execs = client.request_json("GET", f"/api/mail/batch-send/configs/{int(config_id)}/executions?limit=6") or []
+        for ex in execs:
+            eid = ex.get("executionId") or ex.get("id")
+            if not eid:
+                continue
+            detail = client.request_json("GET", f"/api/mail/batch-send/configs/{int(config_id)}/executions/{eid}") or {}
+            if int(detail.get("success") or 0) == 0:
+                recent_zero_runs.append({
+                    "executionId": eid,
+                    "startedAt": detail.get("startedAt"),
+                    "target": detail.get("target"),
+                    "skipped": detail.get("skipped"),
+                    "skippedReasons": detail.get("skippedReasons") or {},
+                })
+
+    return {
+        "weeklyTag": tags[0],
+        "baseline": int(summary_resp.get("baseline") or 0),
+        "excludedUnique": int(summary_resp.get("excludedUnique") or 0),
+        "eligibleBeforeLiveVerification": eligible,
+        "awaitingVerification": awaiting,
+        "cachedRejectedCount": cached_rej_total,
+        "estimatedSends": est_sends,
+        "recommendedEligibleForTarget": rec_pool,
+        "shortfall": max(0, rec_pool - eligible) if target_sends else 0,
+        "ineligibleDocIds": ineligible_doc_ids if doc_ids else [],
+        "cachedRejectedDocIds": cached_rejected_doc_ids if doc_ids else [],
+        "reasonHits": [{"reasonKey": h.get("reasonKey"), "count": h.get("count")} for h in reason_hits],
+        "recentZeroSendRuns": recent_zero_runs,
+    }
+
+
 def apply_plan(
     client: Any,
     plan: Dict[str, Any],
@@ -192,6 +333,9 @@ def apply_plan(
     sync_configs: bool = False,
     enable_schedule: bool = False,
     disable_config_id: Optional[int] = None,
+    check_readiness: bool = False,
+    prune_cached_rejected: bool = False,
+    target_sends: Optional[int] = None,
 ) -> Dict[str, Any]:
     """Execute plan against backend API; strictly read-only when apply=False."""
     tag = plan["weeklyTag"]
@@ -278,6 +422,41 @@ def apply_plan(
         )
         report["disabledConfig"] = int(disable_config_id)
 
+    # 5) Optionally verify real sendable pool via recipient-diagnostics (and prune CACHED_REJECTED)
+    if (check_readiness or prune_cached_rejected) and plan.get("configs"):
+        tagged_ids = [item.get("docId") or item.get("orcidId") for item in plan["approved"] if item.get("docId") or item.get("orcidId")]
+        orcid_by_doc = {
+            (item.get("docId") or item.get("orcidId")): item.get("orcidId")
+            for item in plan["approved"]
+            if item.get("docId") or item.get("orcidId")
+        }
+        readiness = diagnose_pool_readiness(
+            client,
+            plan["configs"][0],
+            doc_ids=tagged_ids,
+            target_sends=target_sends,
+        )
+        pruned: List[str] = []
+        if prune_cached_rejected and readiness.get("ineligibleDocIds"):
+            for did in readiness["ineligibleDocIds"]:
+                oid = orcid_by_doc.get(did) or did
+                client.request_json(
+                    "POST",
+                    "/api/experts/tags/remove",
+                    {"orcidId": oid, "tag": tag, "level": "CANDIDATE"},
+                )
+                pruned.append(did)
+            remaining_ids = [d for d in tagged_ids if d not in set(pruned)]
+            if remaining_ids:
+                readiness = diagnose_pool_readiness(
+                    client,
+                    plan["configs"][0],
+                    doc_ids=remaining_ids[:1],
+                    target_sends=target_sends,
+                )
+        report["prunedIneligibleCount"] = len(pruned)
+        report["poolReadiness"] = readiness
+
     return report
 
 
@@ -289,19 +468,45 @@ def _parse_exclude_seq(raw: str) -> Set[int]:
 
 def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Apply confirmed weekly shortlist (dry-run by default).")
-    parser.add_argument("--snapshot", required=True, help="Path to <YYYYMMWn>_snapshot.json")
+    parser.add_argument("--snapshot", default=None, help="Path to <YYYYMMWn>_snapshot.json")
     parser.add_argument("--from-xlsx", default=None, help="Optional user-edited <YYYYMMWn>_review.xlsx")
     parser.add_argument("--exclude-seq", default="", help="Comma-separated seq numbers to exclude")
     parser.add_argument("--apply", action="store_true", help="Actually perform writes; default is dry-run")
     parser.add_argument("--sync-configs", action="store_true", help="Create/update dual-timezone batch configs")
     parser.add_argument("--enable-schedule", action="store_true", help="Set autoEnabled=true when syncing configs")
     parser.add_argument("--disable-config-id", type=int, default=None, help="Optional legacy config id to disable")
+    parser.add_argument("--check-readiness", action="store_true", help="Run recipient-diagnostics readiness check")
+    parser.add_argument("--prune-cached-rejected", action="store_true", help="After tagging, untag newly added CACHED_REJECTED/ineligible docs")
+    parser.add_argument("--config-id", type=int, default=None, help="Config id for standalone --check-readiness")
+    parser.add_argument("--weekly-tag", default=None, help="Weekly tag for standalone --check-readiness without --config-id")
+    parser.add_argument("--target-sends", type=int, default=None, help="Target send count to compare against 1.8x pool guidance")
     parser.add_argument("--env-file", default=None)
     return parser.parse_args(argv)
 
 
 def main(argv: Optional[List[str]] = None) -> int:
     args = parse_args(argv)
+    if args.check_readiness and not args.snapshot:
+        client = _load_client(args.env_file)
+        if args.config_id is not None:
+            cfg = client.request_json("GET", f"/api/mail/batch-send/configs/{int(args.config_id)}") or {}
+            report = diagnose_pool_readiness(
+                client,
+                cfg,
+                target_sends=args.target_sends,
+                config_id=args.config_id,
+            )
+        elif args.weekly_tag:
+            cfg = rules.build_dual_timezone_task_configs(args.weekly_tag)[0]
+            report = diagnose_pool_readiness(client, cfg, target_sends=args.target_sends)
+        else:
+            raise SystemExit("--check-readiness without --snapshot requires --config-id or --weekly-tag")
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+        return 0
+
+    if not args.snapshot:
+        raise SystemExit("--snapshot is required unless using standalone --check-readiness")
+
     snapshot = json.loads(pathlib.Path(args.snapshot).read_text(encoding="utf-8"))
     xlsx_path = pathlib.Path(args.from_xlsx) if args.from_xlsx else None
     plan = resolve_execution_plan(snapshot, xlsx_path=xlsx_path, exclude_seqs=_parse_exclude_seq(args.exclude_seq))
@@ -313,6 +518,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         sync_configs=args.sync_configs,
         enable_schedule=args.enable_schedule,
         disable_config_id=args.disable_config_id,
+        check_readiness=args.check_readiness,
+        prune_cached_rejected=args.prune_cached_rejected,
+        target_sends=args.target_sends,
     )
     print(json.dumps(report, ensure_ascii=False, indent=2))
     return 0

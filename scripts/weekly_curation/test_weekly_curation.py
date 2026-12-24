@@ -354,6 +354,76 @@ class WeeklyCurationTest(unittest.TestCase):
                 if method == "POST" and path == "/api/experts/tags/add" and body["tag"] == "curated_excluded"
             ]
             self.assertEqual([], tagged_excluded_ids)
+            self.assertEqual(rules.RECOMMENDED_POOL_BUFFER_MULTIPLIER, snapshot["sizingGuidance"]["recommendedPoolMultiplier"])
+
+    def test_pool_readiness_and_prune_cached_rejected(self) -> None:
+        self.assertEqual(468, rules.recommended_eligible_pool_size(260, ["deliverable", "unknown"]))
+        self.assertEqual(312, rules.recommended_eligible_pool_size(260, ["deliverable", "unknown", "risky"]))
+
+        class DiagnosticsStubClient:
+            def __init__(self) -> None:
+                self.calls = []
+                self.diag_calls = 0
+
+            def request_json(self, method, path, body=None):
+                self.calls.append((method, path, body))
+                if method == "GET" and path.startswith("/api/experts/template-overrides"):
+                    return {"version": 1, "values": {}, "original": {"researchFields": "Robotics"}}
+                if method == "POST" and path == "/api/mail/batch-send/recipient-diagnostics":
+                    self.diag_calls += 1
+                    if self.diag_calls == 1:
+                        return {
+                            "baseline": 100,
+                            "excludedUnique": 99,
+                            "eligibleBeforeLiveVerification": 1,
+                            "awaitingVerification": 1,
+                            "reasonHits": [{"reasonKey": "EMAIL_VERIFICATION_REJECTED", "count": 50}],
+                            "recipients": [
+                                {"docId": "D1", "status": "OK", "eligible": True, "verificationPhase": "AWAITING_VERIFICATION"},
+                                {"docId": "D2", "status": "OK", "eligible": False, "verificationPhase": "CACHED_REJECTED"},
+                            ],
+                        }
+                    return {
+                        "baseline": 99,
+                        "excludedUnique": 98,
+                        "eligibleBeforeLiveVerification": 1,
+                        "awaitingVerification": 1,
+                        "reasonHits": [{"reasonKey": "EMAIL_VERIFICATION_REJECTED", "count": 49}],
+                        "recipients": [
+                            {"docId": "D1", "status": "OK", "eligible": True, "verificationPhase": "AWAITING_VERIFICATION"},
+                        ],
+                    }
+                return {"success": True}
+
+        plan = {
+            "weeklyTag": "202612W4",
+            "approved": [
+                {"seq": 1, "docId": "D1", "orcidId": "O1"},
+                {"seq": 2, "docId": "D2", "orcidId": "O2"},
+            ],
+            "holidayDeferred": [],
+            "rejected": [],
+            "overrides": [],
+            "configs": rules.build_dual_timezone_task_configs("202612W4")[:1],
+        }
+        client = DiagnosticsStubClient()
+        report = applier.apply_plan(
+            client,
+            plan,
+            apply=True,
+            prune_cached_rejected=True,
+            target_sends=100,
+        )
+        self.assertEqual(1, report["prunedIneligibleCount"])
+        self.assertEqual(1, report["poolReadiness"]["eligibleBeforeLiveVerification"])
+        self.assertEqual(49, report["poolReadiness"]["cachedRejectedCount"])
+        self.assertEqual(179, report["poolReadiness"]["shortfall"])
+        removed = [
+            body["orcidId"]
+            for method, path, body in client.calls
+            if method == "POST" and path == "/api/experts/tags/remove"
+        ]
+        self.assertEqual(["O2"], removed)
 
 
 if __name__ == "__main__":

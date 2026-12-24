@@ -34,6 +34,20 @@ REGIONS_AMERICAS = [
 DEFAULT_SENDER_ACCOUNTS = ["LuKai_QF", "WuWei_QF", "LiLei_QF"]
 DEFAULT_EXPERT_TYPES = ["PRODUCTION_RND", "ACADEMIC_RND", "HYBRID_RND"]
 DEFAULT_ALLOWED_STATES = ["deliverable", "unknown"]
+EMPIRICAL_LIVE_VERIFICATION_PASS_RATE = 0.57
+RECOMMENDED_POOL_BUFFER_MULTIPLIER = 1.8
+
+
+def recommended_eligible_pool_size(
+    target_sends: int,
+    allowed_states: Sequence[str] = DEFAULT_ALLOWED_STATES,
+) -> int:
+    """Estimate eligible-before-live-verification pool size needed to achieve target_sends."""
+    if target_sends <= 0:
+        return 0
+    states = {str(s or "").strip().lower() for s in allowed_states if str(s or "").strip()}
+    multiplier = RECOMMENDED_POOL_BUFFER_MULTIPLIER if "risky" not in states else 1.2
+    return int(round(target_sends * multiplier))
 
 MAINLAND_EMAIL_DOMAINS = {
     "163.com", "126.com", "qq.com", "foxmail.com", "sina.com", "sina.cn",

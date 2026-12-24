@@ -19,6 +19,11 @@ description: Use for Qingfei / Qiming weekly outreach selection, shortlist revie
   - 明确仅见硕士/本科/临床学位（如 `MSc`、`ME`、`M.Agr`、`M.Pd`、`ST`、`MB, BCh`、`M.D.`、`PharmD` 等）或在读博士、当年及以后毕业、近期硕士且博士无结束年份者，一律移出发送池。
   - 对于 ORCID 教育栏空、无 ORCID 档案或博士无结束年份（且非在读/非近期硕士）的专家，须核查 ORCID/公开履历职称：**明确为副教授及以上（Associate Professor / Full Professor / 准教授 / 副教授 / 教授 / 研究员 / Doç. Dr. / Prof. Dr. 等，不含 Assistant Professor / Lecturer / Postdoc / Emeritus）可豁免学历缺证予以保留**；未见副教授及以上职称者一律移出发送池。
   - ADMITTED、一般职称（如 Assistant Professor）和引用量不能证明博士毕业。
+- 可发余量与验邮损耗硬规范（严禁以 `NOT_CONTACTED` 估算余量）：
+  - 实时验邮被拒（`EMAIL_VERIFICATION_REJECTED`）或因 `risky` 被策略跳过（`EMAIL_VERIFICATION_POLICY_SKIP`）的专家不会发信，其 `operatorStatus` 仍为 `NOT_CONTACTED`，但已进入 1 年验邮缓存。
+  - **建池、盘中清洗、补量前后必须调用 `POST /api/mail/batch-send/recipient-diagnostics`（按当周 `tags` 过滤，避免无 tag 全库扫描）**，以返回的 **`eligibleBeforeLiveVerification`** 与 `awaitingVerification` 作为唯一真实可发余量口径，并顺带核查定时任务最近执行是否已出现 `sourceExhausted` 或 0 发送轮次。
+  - 在 `emailVerificationAllowedStates = ["deliverable", "unknown"]` 策略下，高校机构邮箱存在大量 catch-all `risky`（实测综合验邮损耗率约 43%），**有效可验人数须按目标发信量的 1.8–2.0 倍准备**（不可按 10% 估算）。
+  - 打标后必须按 `docIds` 跑 `recipient-diagnostics` 剔除历史 `CACHED_REJECTED` 或预检不通过的账号（可用 `apply_weekly_shortlist.py --check-readiness` / `--prune-cached-rejected`），确保未联系池子里的有效余量真实可靠。
 - 排除时按档案 ID 移除当周标签，保留专家档案和历史邮件。逐条检查接口成功标志并回读标签，按 ID 对齐线上全集、Excel、快照及看板，检查主选和递补均无漏项。失败项单独重试，报告未核实项。保留原排期，变更发信需另获授权。
 
 ## 角色与核心原则
