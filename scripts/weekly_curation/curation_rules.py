@@ -710,9 +710,39 @@ SENIOR_ACADEMIC_TITLE_RE = re.compile(
 )
 
 NON_SENIOR_TITLE_GUARD_RE = re.compile(
-    r"\b(?:assistant\s+prof|visiting\s+prof|adjunct\s+prof|emeritus|emerita|retired|"
+    r"\b(?:assistant\s+prof|asst\.?\s*prof|visiting\s+prof|adjunct\s+prof|emeritus|emerita|retired|"
     r"phd\s+student|ph\.d\.?\s+student|doctoral\s+student|research\s+assistant|teaching\s+assistant|"
-    r"postdoc|post-doc|postdoctoral|lecturer|instructor)\b",
+    r"postdoc|post-doc|post\s+doc|postdoctoral|lecturer|instructor)\b",
+    re.IGNORECASE,
+)
+
+ASSISTANT_PROFESSOR_RE = re.compile(
+    r"(?:\b(?:assistant\s+prof(?:essor|\.)?|asst\.?\s*prof(?:essor|\.)?|"
+    r"dr\.?\s*öğr\.?\s*üyesi|dr\.?\s*ogr\.?\s*uyesi|"
+    r"yard[ıi]mc[ıi]\s+do[cç](?:ent|\.)?|yrd\.?\s*do[cç]\.?)\b|"
+    r"助理教授|조교수)",
+    re.IGNORECASE,
+)
+
+JUNIOR_ACADEMIC_EXCLUDED_RE = re.compile(
+    r"(?:\b(?:postdoc\w*|post-doc\w*|post\s+doc\w*|postdoctoral\w*|"
+    r"(?<!senior\s)(?<!principal\s)lecturer|assistant\s+lecturer|"
+    r"instructor|teaching\s+assistant|research\s+assistant|graduate\s+assistant|"
+    r"lab(?:oratory)?\s+assistant|demonstrator|tutor|"
+    r"ph\.?\s*d\.?\s*(?:student|candidate|fellow)|doctoral\s+(?:student|candidate|fellow))\b|"
+    r"讲师|助教|博士后|研究助理)",
+    re.IGNORECASE,
+)
+
+_BACHELOR_DEGREE_RE = re.compile(
+    r"(?:\b(?:bachelor(?:'s)?|sarjana|b\.?\s*sc\.?|b\.?\s*s\.?|b\.?\s*eng\.?|b\.?\s*e\.?|"
+    r"b\.?\s*a\.?|b\.?\s*tech\.?|st|s1|undergrad\w*)\b|本科|学士)",
+    re.IGNORECASE,
+)
+_MASTER_DEGREE_RE = re.compile(
+    r"(?:\b(?:master(?:'s)?|magister|m\.?\s*sc\.?|m\.?\s*s\.?|m\.?\s*eng\.?|m\.?\s*e\.?|"
+    r"m\.?\s*a\.?|m\.?\s*tech\.?|m\.?\s*phil\.?|m\.?\s*b\.?\s*a\.?|m\.?\s*ed\.?|"
+    r"m\.?\s*agr\.?|m\.?\s*pd\.?|m\.?\s*kom\.?|m\.?\s*or\.?|s2)\b|硕士)",
     re.IGNORECASE,
 )
 
@@ -782,34 +812,61 @@ def has_senior_academic_title(employments: Sequence[Sequence[Any]]) -> Optional[
     return None
 
 
+def _parse_year(raw: Any) -> Optional[int]:
+    if raw is None:
+        return None
+    s = str(raw).strip()
+    return int(s) if s.isdigit() else None
+
+
+def _current_employments(employments: Sequence[Sequence[Any]]) -> List[Sequence[Any]]:
+    rows = [row for row in (employments or ()) if len(row) > 0 and str(row[0] or "").strip()]
+    if not rows:
+        return []
+    ongoing = [row for row in rows if len(row) <= 3 or not str(row[3] or "").strip()]
+    if ongoing:
+        return ongoing
+    dated = [(row, _parse_year(row[3]) or 0) for row in rows]
+    max_end = max(y for _, y in dated)
+    return [row for row, y in dated if y == max_end]
+
+
 def evaluate_degree_and_title(
     educations: Sequence[Sequence[Any]],
     employments: Sequence[Sequence[Any]],
     current_year: int = 2026,
 ) -> Tuple[bool, str, str]:
-    """Verify completed PhD or Associate Professor+ exemption when PhD evidence is missing."""
-    senior_title = has_senior_academic_title(employments)
+    """Verify completed PhD + academic title gate (or Associate Professor+ exemption).
+
+    Academic title gate on confirmed PhDs (per Qiming Q16):
+    - Lecturer / Instructor / Postdoc / Teaching Assistant / Research Assistant: always excluded.
+    - Assistant Professor: allowed ONLY when PhD graduation is 3..10 years ago AND
+      estimated age < 40 (estimated conservatively from Bachelor/Master/PhD years).
+    - Associate Professor+ or industry R&D roles pass.
+    """
+    current_emps = _current_employments(employments)
+    current_senior_title = has_senior_academic_title(current_emps)
+    senior_title = current_senior_title or has_senior_academic_title(employments)
 
     # Reject if any current employment explicitly shows emeritus/retired
-    for row in employments or ():
-        role = str(row[0] or "").strip().lower() if len(row) > 0 else ""
-        end_y = row[3] if len(row) > 3 else None
-        if role and not end_y and any(term in role for term in EMERITUS_TERMS):
+    for row in current_emps:
+        role = str(row[0] or "").strip().lower()
+        if role and any(term in role for term in EMERITUS_TERMS):
             return False, "EMERITUS_IN_ORCID", f"ORCID 在职头衔含荣休/退休：{row[0]}"
 
     has_completed_phd = False
+    latest_phd_end_year: Optional[int] = None
     has_phd_no_year = False
     has_phd_in_progress = False
     has_old_phd_student = False
     has_non_phd = False
     latest_master_year = 0
+    age_estimates: List[int] = []
 
     for row in educations or ():
         role = str(row[0] or "").strip() if len(row) > 0 else ""
-        raw_y = row[1] if len(row) > 1 else None
-        year: Optional[int] = None
-        if raw_y is not None and str(raw_y).strip().isdigit():
-            year = int(str(raw_y).strip())
+        year = _parse_year(row[1]) if len(row) > 1 else None
+        start_year = _parse_year(row[3]) if len(row) > 3 else None
         if not role:
             continue
         low = role.lower()
@@ -819,6 +876,9 @@ def evaluate_degree_and_title(
             is_prog = bool(_PHD_IN_PROGRESS_RE.search(role))
             if not is_prog and year is not None and year < current_year:
                 has_completed_phd = True
+                if latest_phd_end_year is None or year > latest_phd_end_year:
+                    latest_phd_end_year = year
+                age_estimates.append(current_year - year + 28)
             elif is_prog and year is not None and year <= current_year - 3:
                 has_old_phd_student = True
             elif is_prog or (year is not None and year >= current_year):
@@ -827,10 +887,47 @@ def evaluate_degree_and_title(
                 has_phd_no_year = True
         elif _MASTER_OR_LOWER_RE.search(role):
             has_non_phd = True
-            if year is not None and year > latest_master_year:
+            if _BACHELOR_DEGREE_RE.search(role):
+                if start_year is not None:
+                    age_estimates.append(current_year - start_year + 18)
+                if year is not None:
+                    age_estimates.append(current_year - year + 22)
+            elif _MASTER_DEGREE_RE.search(role):
+                if year is not None:
+                    if year > latest_master_year:
+                        latest_master_year = year
+                    age_estimates.append(current_year - year + 24)
+            elif year is not None and year > latest_master_year:
                 latest_master_year = year
 
     if has_completed_phd:
+        if not current_senior_title:
+            current_roles = [str(row[0] or "").strip() for row in current_emps]
+            junior_role = next((r for r in current_roles if JUNIOR_ACADEMIC_EXCLUDED_RE.search(r)), None)
+            if junior_role:
+                return False, "JUNIOR_ACADEMIC_TITLE", f"高校初级岗位排除（{junior_role}）"
+            asst_role = next((r for r in current_roles if ASSISTANT_PROFESSOR_RE.search(r)), None)
+            if asst_role:
+                assert latest_phd_end_year is not None
+                years_since_phd = current_year - latest_phd_end_year
+                est_age = max(age_estimates) if age_estimates else (years_since_phd + 28)
+                if years_since_phd < 3:
+                    return (
+                        False,
+                        "ASST_PROF_PHD_TOO_RECENT",
+                        f"助理教授博士毕业未满3年（{asst_role}, PhD {latest_phd_end_year}）",
+                    )
+                if years_since_phd > 10 or est_age >= 40:
+                    return (
+                        False,
+                        "ASST_PROF_OVER_AGE_OR_TENURE",
+                        f"助理教授博士毕业超过10年或推算年满40周岁（{asst_role}, PhD {latest_phd_end_year}, 推算约{est_age}岁）",
+                    )
+                return (
+                    True,
+                    "CONFIRMED_PHD_YOUNG_ASST_PROF",
+                    f"青年助理教授放行（{asst_role}, PhD {latest_phd_end_year}, 推算约{est_age}岁）",
+                )
         return True, "CONFIRMED_PHD", "ORCID 博士已毕业"
     if has_phd_in_progress:
         return False, "PHD_IN_PROGRESS", "ORCID 显示博士在读或未毕业"

@@ -149,6 +149,61 @@ class WeeklyCurationTest(unittest.TestCase):
         self.assertFalse(ok)
         self.assertEqual("EMERITUS_IN_ORCID", code)
 
+        # Confirmed PhD with Lecturer / Postdoc / Teaching Assistant rejected unconditionally
+        for role in ("Lecturer", "Postdoctoral Researcher", "Post Doctoral Research Fellow", "Teaching Assistant", "Instructor"):
+            ok, code, _ = rules.evaluate_degree_and_title(
+                [("Ph.D.", "2019", "Univ")],
+                [(role, "CS", "2022", None, "Univ")],
+                current_year=2026,
+            )
+            self.assertFalse(ok, role)
+            self.assertEqual("JUNIOR_ACADEMIC_TITLE", code)
+
+        # Erkan DUMAN regression: PhD 2010 + Bachelor 1997-2001 + current Asst. Prof. rejected (over 10y / over 40)
+        ok, code, _ = rules.evaluate_degree_and_title(
+            [("phd", "2010", "Firat Univ", "2003"), ("master", "2003", "Firat Univ", "2001"), ("undergraduate", "2001", "Firat Univ", "1997")],
+            [("Asst. Prof.", "CE", "2001", None, "Firat Univ")],
+            current_year=2026,
+        )
+        self.assertFalse(ok)
+        self.assertEqual("ASST_PROF_OVER_AGE_OR_TENURE", code)
+
+        # Assistant Professor with PhD < 3 years ago rejected (Q16 requires 3y post-PhD)
+        ok, code, _ = rules.evaluate_degree_and_title(
+            [("Ph.D.", "2024", "Univ"), ("B.Sc.", "2019", "Univ")],
+            [("Assistant Professor", "EE", "2024", None, "Univ")],
+            current_year=2026,
+        )
+        self.assertFalse(ok)
+        self.assertEqual("ASST_PROF_PHD_TOO_RECENT", code)
+
+        # Assistant Professor with delayed PhD (PhD 2020, but Bachelor 2005 -> est age 43 >= 40) rejected
+        ok, code, _ = rules.evaluate_degree_and_title(
+            [("Ph.D.", "2020", "Univ"), ("B.Sc.", "2005", "Univ")],
+            [("Assistant Professor", "EE", "2020", None, "Univ")],
+            current_year=2026,
+        )
+        self.assertFalse(ok)
+        self.assertEqual("ASST_PROF_OVER_AGE_OR_TENURE", code)
+
+        # Young Assistant Professor (PhD 2020 = 6y ago, Bachelor 2014 -> est age 34 < 40) passes
+        ok, code, _ = rules.evaluate_degree_and_title(
+            [("Ph.D.", "2020", "Univ"), ("B.Sc.", "2014", "Univ")],
+            [("Assistant Professor", "EE", "2020", None, "Univ")],
+            current_year=2026,
+        )
+        self.assertTrue(ok)
+        self.assertEqual("CONFIRMED_PHD_YOUNG_ASST_PROF", code)
+
+        # Former Postdoc/Asst Prof who is now Associate Professor passes
+        ok, code, _ = rules.evaluate_degree_and_title(
+            [("Ph.D.", "2012", "Univ"), ("B.Sc.", "2007", "Univ")],
+            [("Associate Professor", "EE", "2021", None, "Univ"), ("Assistant Professor", "EE", "2015", "2021", "Univ"), ("Postdoctoral Fellow", "EE", "2012", "2015", "Univ")],
+            current_year=2026,
+        )
+        self.assertTrue(ok)
+        self.assertEqual("CONFIRMED_PHD", code)
+
     def test_regional_webmail(self) -> None:
         for domain in ("yahoo.co.id", "yahoo.com.sg", "yahoo.co.jp", "NAVER.COM", "mail.ru"):
             self.assertTrue(rules.is_free_webmail("user@" + domain))
