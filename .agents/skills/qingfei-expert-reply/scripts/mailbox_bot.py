@@ -13,6 +13,7 @@ Safety boundaries:
 from __future__ import annotations
 
 import argparse
+from datetime import datetime, timedelta, timezone
 import hashlib
 import html
 import http.cookiejar
@@ -999,8 +1000,33 @@ def cmd_fetch_thread(args: argparse.Namespace) -> None:
             }
         )
 
+    expert_location = None
+    try:
+        raw_loc = client.request_json("GET", f"/api/mail/contact-locations/{contact_id}")
+        if isinstance(raw_loc, dict) and raw_loc.get("configured"):
+            expert_location = {
+                "countryCode": raw_loc.get("countryCode"),
+                "countryLabel": raw_loc.get("countryLabel"),
+                "zoneId": raw_loc.get("effectiveZoneId") or raw_loc.get("zoneId"),
+                "zoneLabel": raw_loc.get("zoneLabel"),
+            }
+    except Exception:  # noqa: BLE001
+        expert_location = None
+
+    now_bj_dt = datetime.now(timezone(timedelta(hours=8)))
+    weekdays_zh = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"]
+    now_beijing = f"{now_bj_dt.strftime('%Y-%m-%d %H:%M')}（{weekdays_zh[now_bj_dt.weekday()]}，UTC+08:00）"
+    draft_recommended_send_time = None
+    if isinstance(existing_draft, dict):
+        raw_ctx = (existing_draft.get("content") or {}).get("context")
+        if isinstance(raw_ctx, dict) and isinstance(raw_ctx.get("recommendedSendTime"), dict):
+            draft_recommended_send_time = raw_ctx.get("recommendedSendTime")
+
     result = {
         "matchedCandidateCount": len(items),
+        "nowBeijing": now_beijing,
+        "expertLocation": expert_location,
+        "draftRecommendedSendTime": draft_recommended_send_time,
         "conversation": {
             "contactId": contact_id,
             "name": chosen.get("name"),
@@ -1124,6 +1150,7 @@ def cmd_save_draft(args: argparse.Namespace) -> None:
         "attachmentsSendable": saved.get("attachmentsSendable"),
         "attachedFiles": [it.get("filename") for it in saved_items if it.get("state") == "ready"],
         "preservedAttachmentCount": len(saved_items),
+        "recommendedSendTime": (((saved.get("content") or {}).get("context") or {}).get("recommendedSendTime")),
         "updatedAt": saved.get("updatedAt"),
     }
     print(json.dumps(summary, ensure_ascii=False, indent=2))

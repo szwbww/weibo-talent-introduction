@@ -156,3 +156,7 @@ description: Use for Qingfei / Qiming weekly outreach selection, shortlist revie
 8. **护照扫描件必须明确要求“摊开双页完整页”（2026-12-21 新增）**：
    - 在任何邮件中索要专家护照时，**不得只写 `copy of passport bio page`**（容易导致海外专家仅拍摄个人信息单面、漏掉对面的持照人签名页）；
    - 必须明确说明需要**将护照完全摊开平放的完整双页扫描件，同时包含个人信息页（bio/information page）和对面的持照人签名页（facing signature page），正向清晰、无反光**（英文参考：`full open passport spread showing both the bio/information page and the facing signature page, flat, clear, and without glare`）。
+9. **每次拟稿必须输出「推荐发送时间」，确认保存草稿时同步写入（2026-12-25 新增）**：
+   - 结合 `fetch-thread` / `get_reply_context` 返回的 `nowBeijing`、`expertLocation`（专家所在地与时区）、历史往来时间（`eventAt`）、来信中的 OOO/休假线索以及专家所在地法定节假日与周末，推算能让专家第一时间看到邮件的发送时机。
+   - 每次在对话中输出英文草稿与中文翻译后，固定附带「**推荐发送时间**」一行：明确写出**北京时间**（如 `12-28（周一）16:00`）、**对应专家当地时间**（如 `12-28（周一）09:00（贝尔格莱德）`）及**简短依据**；若信息不足确实无法判断，明确说明原因且不强行填写。
+   - 第三步调用 `mailbox_bot.py save-draft`（或 MCP `preview_draft`）保存草稿时，凡已推算出推荐发送时间，**必须**同步传入 `--recommended-send-beijing`、`--recommended-send-local` 及可选 `--recommended-send-reason`（MCP 传 `recommendedSendTime`），以便在收发信箱底部直接展示。

@@ -692,6 +692,7 @@ class MailboxBotUnitTest(unittest.TestCase):
                 ]
             },
             {"id": None, "version": 0, "state": None, "content": None},
+            {"configured": True, "countryCode": "RS", "countryLabel": "塞尔维亚", "effectiveZoneId": "Europe/Belgrade", "zoneLabel": "塞尔维亚 · 贝尔格莱德"},
         ]
         mock_client.list_inbound_attachments.return_value = [
             {"id": 975, "fileName": "PhD.pdf", "contentType": "APPLICATION/PDF", "fileSize": 23628},
@@ -704,6 +705,9 @@ class MailboxBotUnitTest(unittest.TestCase):
             with redirect_stdout(buf):
                 self.bot.cmd_fetch_thread(args)
         output = json.loads(buf.getvalue())
+        self.assertTrue(output["nowBeijing"])
+        self.assertEqual(output["expertLocation"]["zoneId"], "Europe/Belgrade")
+        self.assertIsNone(output["draftRecommendedSendTime"])
         self.assertEqual(len(output["messages"]), 2)
         outbound_msg, inbound_msg = output["messages"]
         self.assertEqual(outbound_msg["inboundAttachments"], [])
