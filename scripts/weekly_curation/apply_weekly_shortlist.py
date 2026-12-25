@@ -119,7 +119,11 @@ def resolve_execution_plan(
                 default_dec = "APPROVE" if default_approve else ("DEFER_HOLIDAY" if is_holiday_tier else "SKIP")
                 decision = str(item.get("decision") or default_dec).upper()
 
-            if decision == "APPROVE" and (
+            if decision == "APPROVE" and rules.has_manual_negative_tag(item.get("tags")):
+                item["decision"] = "SKIP"
+                item["reasonCodes"] = ["MANUAL_NEGATIVE_TAG"]
+                rejected.append(item)
+            elif decision == "APPROVE" and (
                 rules.has_math_primary_field(item.get("originalResearchFields"))
                 or rules.has_math_department(item.get("institutionClue"))
             ):

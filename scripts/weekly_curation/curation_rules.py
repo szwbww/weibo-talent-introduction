@@ -145,6 +145,7 @@ PURE_THEORY_OR_HUMANITIES_TERMS = (
 )
 
 REASON_LABELS = {
+    "MANUAL_NEGATIVE_TAG": "人工负向标签（专业/职称/学历不合适、邮箱异常或拒绝等）",
     "NON_STEM_DISCIPLINE": "ES 学科分类为非 STEM（人文社科）",
     "NON_TARGET_DISCIPLINE": "非目标产业研发专业（临床/口腔/兽医/食品农林/社科经管法教/纯天文粒子/生态水文）",
     "OUTSIDE_TARGET_WHITELIST": "未命中核心产业研发正向白名单（计算机/AI/电子通信/机械制造/材料化工/能源/应用物理/生医工）",
@@ -541,7 +542,50 @@ MATH_DEPARTMENT_RE = re.compile(
     re.IGNORECASE,
 )
 
+MANUAL_NEGATIVE_TAG_SUBSTRINGS = (
+    "专业不合适",
+    "职称不合适",
+    "学历不合适",
+    "年龄不合适",
+    "国籍不合适",
+    "不合适",
+    "不符合",
+    "不匹配",
+    "邮箱异常",
+    "拒绝合作",
+    "拒绝申报",
+    "黑名单",
+    "已退休",
+    "非博士",
+)
+
+
+def has_manual_negative_tag(tags: Optional[Iterable[str]]) -> Optional[str]:
+    """Return the first manual negative/exclusion tag matched on an expert profile, else None."""
+    for raw in tags or ():
+        tag = str(raw or "").strip()
+        if not tag:
+            continue
+        if tag in (EXCLUDED_TAG, LEGACY_EXCLUDE_TAG):
+            return tag
+        if any(term in tag for term in MANUAL_NEGATIVE_TAG_SUBSTRINGS):
+            return tag
+    return None
+
+
 NON_TARGET_DISCIPLINE_RULES: List[Tuple[str, re.Pattern[str]]] = [
+    (
+        "工业生物/微生物/发酵/生物燃料",
+        re.compile(
+            r"\b(?:microbial\s+metabolic|metabolic\s+engineering|bioproduction|bioprocess\w*|"
+            r"microbiology|microbial\s+ecology|microbial\s+fermentation|industrial\s+microbiology|"
+            r"biofuel\w*|biodiesel|bioethanol|biogas|bioconversion|biomass\s+conversion|"
+            r"anaerobic\s+digestion|lignocellulos\w*|enzymatic\s+hydrolysis|biorefiner\w*|"
+            r"fermentation\s+technology|institute\s+of\s+agricultural\s+technology|"
+            r"department\s+of\s+microbiology|school\s+of\s+biotechnology|faculty\s+of\s+biotechnology)\b",
+            re.IGNORECASE,
+        ),
+    ),
     (
         "口腔/牙科",
         re.compile(
@@ -678,12 +722,11 @@ TARGET_RND_WHITELIST_RE = re.compile(
     r"analytical\s+chemistry|electrochem\w*|polymerization|asymmetric\s+synthesis|organic\s+synthesis|organic\s+chemistry\s+synthesis|"
     r"chemical\s+synthesis|coordination\s+chemistry|supercritical\s+water|"
     r"wastewater\s+treatment|water\s+treatment|desalination|carbon\s+capture|co2\s+capture|"
-    r"bioreactor|process\s+engineering|process\s+control|process\s+optimization|"
+    r"process\s+engineering|process\s+control|process\s+optimization|"
     r"petroleum\s+engineering|reservoir\s+engineering|oil\s+recovery|mining\s+engineering|mineral\s+processing|coal\s+and\s+coke|"
     r"battery|batteries|lithium-ion|sodium-ion|solid-state\s+electrolyte|supercapacitor\w*|energy\s+storage|"
     r"solar\s+cell\w*|photovoltaic\w*|wind\s+turbine\w*|wind\s+energy|renewable\s+energy|geothermal|"
     r"fuel\s+cell\w*|hydrogen\s+production|hydrogen\s+storage|electrolyzer|water\s+splitting|"
-    r"biofuel\w*|biodiesel|biomass\s+conversion|biogas|"
     r"nuclear\s+reactor|nuclear\s+engineering|fusion\s+energy|plasma\s+physics|plasma\s+diagnostics|plasma\s+engineering|"
     # Applied Physics / Quantum Tech / Instrumentation / Biomedical Engineering
     r"quantum\s+computing|quantum\s+information|quantum\s+communication|quantum\s+optics|quantum\s+sensing|"
@@ -961,6 +1004,10 @@ def evaluate_candidate_safety(expert: Dict[str, Any]) -> List[str]:
     institution = (expert.get("institution") or "").strip().lower()
     institution_type = (expert.get("institutionType") or "").strip().lower()
     country_codes = _extract_country_codes(expert)
+
+    # 0) Manual negative/exclusion tags on ES profile
+    if has_manual_negative_tag(expert.get("tags")):
+        reasons.append("MANUAL_NEGATIVE_TAG")
 
     # 1) Mainland China
     mainland_email = domain == "cn" or domain.endswith(".cn") or _matches_domain_or_subdomain(

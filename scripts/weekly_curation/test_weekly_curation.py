@@ -63,6 +63,11 @@ class WeeklyCurationTest(unittest.TestCase):
             ({"researchFields": "Astrophysics and Star Formation Studies", "expertProductionScore": 0}, "NON_TARGET_DISCIPLINE"),
             ({"researchFields": "Probiotics and Fermented Foods, Polysaccharides Composition", "expertProductionScore": 0}, "NON_TARGET_DISCIPLINE"),
             ({"researchFields": "Edible Oils Quality and Analysis, Lipid Oxidation", "expertProductionScore": 0}, "NON_TARGET_DISCIPLINE"),
+            ({"researchFields": "Microbial Metabolic Engineering and Bioproduction, Biofuel production and bioconversion", "expertProductionScore": 35}, "NON_TARGET_DISCIPLINE"),
+            ({"researchFields": "Anaerobic Digestion and Biogas Production, Biomass Conversion", "expertProductionScore": 20}, "NON_TARGET_DISCIPLINE"),
+            ({"researchFields": "Machine Learning and Computer Vision", "tags": ["202612W4", "专业不合适"]}, "MANUAL_NEGATIVE_TAG"),
+            ({"researchFields": "Machine Learning and Computer Vision", "tags": ["202612W4", "职称不合适"]}, "MANUAL_NEGATIVE_TAG"),
+            ({"researchFields": "Machine Learning and Computer Vision", "tags": ["拒绝合作"]}, "MANUAL_NEGATIVE_TAG"),
             ({"researchFields": "Developmental Biology and Gene Regulation, Cell Fate", "expertProductionScore": 20}, "OUTSIDE_TARGET_WHITELIST"),
             ({"researchFields": "Machine Learning in Materials Science", "institution": "The Institute of Statistical Mathematics", "expertProductionScore": 15}, "MATH_PRIMARY_FIELD"),
         ]
