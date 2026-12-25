@@ -1131,6 +1131,31 @@ class ExpertMaterialServiceTest {
         Mockito.verifyNoInteractions(inboundMailProcessingRepository, mailRecordRepository)
     }
 
+    @Test
+    fun `resolveMessageAttachmentsBatch skips outbound mail records and batches direct inbound lookups`() {
+        val directA = attachment(10, null, 201, "cv.pdf")
+        val signatureA = attachment(11, null, 201, "smime.p7s")
+        val directB = attachment(12, null, 202, "paper.pdf")
+        Mockito.`when`(mailAttachmentRepository.findAllByInboundProcessingIdInOrderByCreatedAtAsc(Mockito.anyCollection()))
+            .thenReturn(listOf(directA, signatureA, directB))
+
+        val result = service.resolveMessageAttachmentsBatch(
+            listOf(
+                Triple("MAIL_RECORD", 501L, "OUTBOUND"),
+                Triple("INBOUND_PROCESSING", 201L, "INBOUND"),
+                Triple("INBOUND_PROCESSING", 202L, "INBOUND")
+            )
+        )
+
+        assertEquals(emptyList<MailAttachment>(), result["MAIL_RECORD" to 501L])
+        assertEquals(listOf(10L), result["INBOUND_PROCESSING" to 201L]?.map { it.id })
+        assertEquals(listOf(12L), result["INBOUND_PROCESSING" to 202L]?.map { it.id })
+        assertTrue(result.containsKey("MAIL_RECORD" to 501L))
+        Mockito.verify(mailAttachmentRepository, Mockito.times(1))
+            .findAllByInboundProcessingIdInOrderByCreatedAtAsc(Mockito.anyCollection())
+        Mockito.verifyNoInteractions(mailRecordRepository, jdbc)
+    }
+
 }
 
 /**

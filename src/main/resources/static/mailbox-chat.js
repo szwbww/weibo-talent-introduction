@@ -3206,8 +3206,23 @@
         let auxiliarySeq = 0;
         let auxiliaryKey = "";
         let auxiliaryAt = -Infinity;
+        let countsScopeKey = "";
+        let countsScopeAt = -Infinity;
         const resolvedListFeedback = new Set();
         let conversationReadSeq = 0;
+
+        function applyChipCountsFromServer(chipCounts) {
+            instance.chipCounts.seq += 1;
+            CHIP_COUNT_KEYS.forEach((key) => {
+                if (instance.chip === key && !instance.list.error) {
+                    setChipCount(key, Number(instance.list.total) || 0);
+                    return;
+                }
+                if (chipCounts && Object.prototype.hasOwnProperty.call(chipCounts, key) && chipCounts[key] != null) {
+                    setChipCount(key, Number(chipCounts[key]) || 0);
+                }
+            });
+        }
 
         function applyListTags(tagsByContact) {
             instance.list.items = instance.list.items.map((item) => {
@@ -3230,31 +3245,73 @@
             });
         }
 
-        function loadListAuxiliary(background) {
-            if (delegated || isUnmatchedChip() || instance.chip === CHIP_DRAFTS) return;
+        function loadListAuxiliary(background, options) {
+            if (delegated) return;
+            const opts = options || {};
+            const now = global.performance ? global.performance.now() : Date.now();
+            const owner = instance.user;
+            if (CHIP_COUNT_KEYS.indexOf(instance.chip) >= 0 && !instance.list.error) {
+                setChipCount(instance.chip, Number(instance.list.total) || 0);
+            }
+            if (isUnmatchedChip() || instance.chip === CHIP_DRAFTS) {
+                const scopeKey = `${owner}|${conversationsParams(0, CHIP_ALL, 1).toString()}`;
+                if (background && scopeKey === countsScopeKey && now - countsScopeAt < 30000) return;
+                countsScopeKey = scopeKey;
+                countsScopeAt = now;
+                const seq = ++auxiliarySeq;
+                const countsParams = conversationsParams(0, CHIP_ALL, 1);
+                countsParams.set("projection", "COUNTS");
+                hostApi()(`/api/mail/mailbox/conversations?${countsParams}`).then((data) => {
+                    if (instance.disposed || owner !== instance.user || seq !== auxiliarySeq) return;
+                    if (data && data.chipCounts && typeof data.chipCounts === "object") {
+                        applyChipCountsFromServer(data.chipCounts);
+                    } else {
+                        loadChipCounts();
+                    }
+                }).catch(() => {
+                    if (instance.disposed || owner !== instance.user || seq !== auxiliarySeq) return;
+                    loadChipCounts();
+                });
+                return;
+            }
             const params = conversationsParams(instance.list.page);
             const key = params.toString();
-            const owner = instance.user;
-            const now = global.performance ? global.performance.now() : Date.now();
             if (background && key === auxiliaryKey && now - auxiliaryAt < 30000) return;
             auxiliaryKey = key;
             auxiliaryAt = now;
             const seq = ++auxiliarySeq;
             const current = () => !instance.disposed && owner === instance.user && seq === auxiliarySeq
                 && conversationsParams(instance.list.page).toString() === key;
-            params.set("projection", "TAGS");
-            hostApi()(`/api/mail/mailbox/conversations?${params}`).then((data) => {
-                if (!current() || !data || !data.expertTagsByContact) return;
-                applyListTags(data.expertTagsByContact);
-            }).catch(() => {
-                if (!current()) return;
-                applyListTags(Object.fromEntries(instance.list.items.map(item => [item.contactId, null])));
-            });
-            params.set("projection", "COUNTS");
-            hostApi()(`/api/mail/mailbox/conversations?${params}`).then((data) => {
+            const pageContactIds = instance.list.items
+                .map((item) => Number(item && item.contactId))
+                .filter((id) => Number.isFinite(id) && id > 0);
+            if (pageContactIds.length > 0) {
+                const tagParams = conversationsParams(instance.list.page);
+                tagParams.set("projection", "TAGS");
+                pageContactIds.forEach((id) => tagParams.append("contactIds", String(id)));
+                hostApi()(`/api/mail/mailbox/conversations?${tagParams}`).then((data) => {
+                    if (!current() || !data || !data.expertTagsByContact) return;
+                    applyListTags(data.expertTagsByContact);
+                }).catch(() => {
+                    if (!current()) return;
+                    applyListTags(Object.fromEntries(instance.list.items.map(item => [item.contactId, null])));
+                });
+            }
+            const scopeKey = `${owner}|${conversationsParams(0, CHIP_ALL, 1).toString()}`;
+            if (opts.isPaging && scopeKey === countsScopeKey) return;
+            countsScopeKey = scopeKey;
+            countsScopeAt = now;
+            const countsParams = conversationsParams(instance.list.page);
+            countsParams.set("projection", "COUNTS");
+            hostApi()(`/api/mail/mailbox/conversations?${countsParams}`).then((data) => {
                 if (!current() || !data) return;
                 instance.filterCounts = data.filterCounts || null;
                 renderExpertScope();
+                if (data.chipCounts && typeof data.chipCounts === "object") {
+                    applyChipCountsFromServer(data.chipCounts);
+                } else {
+                    loadChipCounts();
+                }
             }).catch(() => {
                 if (!current()) return;
                 instance.filterCounts = null;
@@ -3370,10 +3427,10 @@
                     instance.defaultProbe.decided = true;
                     instance.defaultProbe.active = false;
                     if ((Number(instance.list.total) || 0) === 0) {
+                        setChipCount(CHIP_PENDING, 0);
                         instance.chip = CHIP_FOLLOWED;
                         syncChipButtons();
                         instance.list.page = 0;
-                        loadChipCounts();
                         return performListFetch({ page: 0 });
                     }
                 }
@@ -3389,9 +3446,8 @@
                     loadMeetingSummaries();
                 }
                 if (options.background && !unmatched && selectedWasVisible) resolveFocusAndSelection({ refresh: false });
-                loadListAuxiliary(options.background);
+                loadListAuxiliary(options.background, options);
                 loadDraftSummaries();
-                loadChipCounts();
                 return data;
             }).catch((err) => {
                 if (instance.disposed || mySeq !== instance.listSeq) return null;
@@ -11698,7 +11754,7 @@
                 if (instance.paginationBusy) return;
                 const page = instance.list.page + (action === "mc-page-prev" ? -1 : 1);
                 if (page < 0 || page > Math.max(0, Math.ceil(instance.list.total / PAGE_SIZE) - 1)) return;
-                fetchList({ page, showLoading: true });
+                fetchList({ page, showLoading: true, isPaging: true });
                 return;
             }
             if (action === "mc-retry-list") {

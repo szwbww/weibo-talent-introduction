@@ -6,6 +6,7 @@ import com.weibo.talentintroduction.document.domain.DocumentStatus
 import com.weibo.talentintroduction.document.domain.ExpertDocument
 import com.weibo.talentintroduction.document.repository.ExpertDocumentRepository
 import com.weibo.talentintroduction.document.repository.ManualExpertMaterialUploadRepository
+import com.weibo.talentintroduction.mail.domain.InboundMailProcessing
 import com.weibo.talentintroduction.mail.domain.MailAttachment
 import com.weibo.talentintroduction.mail.domain.MailAttachmentTransfer
 import com.weibo.talentintroduction.mail.repository.InboundMailProcessingRepository
@@ -795,6 +796,200 @@ class ExpertMaterialService(
     fun resolveMessageAttachments(source: String, id: Long): List<MailAttachment> {
         return resolveRawMessageAttachments(source, id)
             .filter { ExpertMaterialEligibility.isMaterial(it.fileName, it.contentType) && fileMetadata?.isDeleted(it.id!!) != true && fileMetadata?.isDerived(it.id!!) != true }
+    }
+
+    /**
+     * 批量消息附件解析（与单条 [resolveMessageAttachments] 严格同口径），用于会话时间线
+     * 消除逐条消息、逐个附件的 N+1 查询。返回的 Map 保证包含输入中的每一个去重键
+     * （无附件时值为 emptyList()）。
+     *
+     * @param messages 每条消息的 (source, id, direction?)；当 source=MAIL_RECORD 且 direction 已知
+     *                 非 INBOUND 时直接短路返回空，无需查 mail_record。
+     */
+    fun resolveMessageAttachmentsBatch(
+        messages: Collection<Triple<String, Long, String?>>
+    ): Map<Pair<String, Long>, List<MailAttachment>> {
+        if (messages.isEmpty()) return emptyMap()
+        val result = LinkedHashMap<Pair<String, Long>, List<MailAttachment>>(messages.size)
+        val unknownDirMailRecordIds = linkedSetOf<Long>()
+        val inboundMailRecordIds = linkedSetOf<Long>()
+        val processingIds = linkedSetOf<Long>()
+
+        for ((source, id, direction) in messages) {
+            val key = source to id
+            if (result.containsKey(key)) continue
+            result[key] = emptyList()
+            when (source) {
+                SOURCE_TYPE_MAIL_RECORD -> when {
+                    direction == null -> unknownDirMailRecordIds.add(id)
+                    direction == "INBOUND" -> inboundMailRecordIds.add(id)
+                    else -> { /* OUTBOUND 契约恒为空，无需查库 */ }
+                }
+                SOURCE_TYPE_INBOUND_PROCESSING -> processingIds.add(id)
+                else -> throw IllegalArgumentException("Unknown mailbox source: $source")
+            }
+        }
+
+        if (unknownDirMailRecordIds.isNotEmpty()) {
+            mailRecordRepository.findAllById(unknownDirMailRecordIds)
+                .filter { it.id != null && it.direction == "INBOUND" }
+                .forEach { inboundMailRecordIds.add(requireNotNull(it.id)) }
+        }
+
+        val rawByKey = LinkedHashMap<Pair<String, Long>, List<MailAttachment>>()
+        if (inboundMailRecordIds.isNotEmpty()) {
+            val byRecord = mailAttachmentRepository
+                .findAllByMailRecordIdInOrderByCreatedAtAsc(inboundMailRecordIds)
+                .groupBy { it.mailRecordId }
+            for (recordId in inboundMailRecordIds) {
+                val atts = byRecord[recordId]
+                if (!atts.isNullOrEmpty()) {
+                    rawByKey[SOURCE_TYPE_MAIL_RECORD to recordId] = atts
+                }
+            }
+        }
+
+        if (processingIds.isNotEmpty()) {
+            // 1. 直连附件（1 次 IN 查询）
+            val directByProc = mailAttachmentRepository
+                .findAllByInboundProcessingIdInOrderByCreatedAtAsc(processingIds)
+                .groupBy { it.inboundProcessingId }
+            val unresolvedAfterDirect = mutableListOf<Long>()
+            for (procId in processingIds) {
+                val direct = directByProc[procId]
+                if (!direct.isNullOrEmpty()) {
+                    rawByKey[SOURCE_TYPE_INBOUND_PROCESSING to procId] = direct
+                } else {
+                    unresolvedAfterDirect.add(procId)
+                }
+            }
+
+            // 2. transfer 桥接附件（最多 2 次 IN 查询）
+            val unresolvedAfterBridge = mutableListOf<Long>()
+            if (unresolvedAfterDirect.isNotEmpty()) {
+                val bridgedIdPairs = bridgedAttachmentIdsByProcessings(unresolvedAfterDirect)
+                val allBridgedAttachmentIds = bridgedIdPairs.values.flatten().distinct()
+                val bridgedById = if (allBridgedAttachmentIds.isNotEmpty()) {
+                    mailAttachmentRepository.findAllById(allBridgedAttachmentIds)
+                        .filter { it.id != null }
+                        .associateBy { requireNotNull(it.id) }
+                } else emptyMap()
+                for (procId in unresolvedAfterDirect) {
+                    val bridged = bridgedIdPairs[procId].orEmpty().mapNotNull { bridgedById[it] }
+                    if (bridged.isNotEmpty()) {
+                        rawByKey[SOURCE_TYPE_INBOUND_PROCESSING to procId] = bridged
+                    } else {
+                        unresolvedAfterBridge.add(procId)
+                    }
+                }
+            }
+
+            // 3. 严格唯一旧关系 legacy mail_record（最多 3 次批量查询）
+            if (unresolvedAfterBridge.isNotEmpty()) {
+                val processings = inboundMailProcessingRepository.findAllById(unresolvedAfterBridge)
+                    .filter { it.id != null && !it.messageId.isNullOrBlank() && it.expertContactId != null }
+                if (processings.isNotEmpty()) {
+                    val legacyByProc = legacyInboundRecordIdByProcessings(processings)
+                    val uniqueLegacyRecordIds = legacyByProc.values.distinct()
+                    if (uniqueLegacyRecordIds.isNotEmpty()) {
+                        val legacyAttsByRecord = mailAttachmentRepository
+                            .findAllByMailRecordIdInOrderByCreatedAtAsc(uniqueLegacyRecordIds)
+                            .groupBy { it.mailRecordId }
+                        for ((procId, recordId) in legacyByProc) {
+                            val atts = legacyAttsByRecord[recordId]
+                            if (!atts.isNullOrEmpty()) {
+                                rawByKey[SOURCE_TYPE_INBOUND_PROCESSING to procId] = atts
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (rawByKey.isEmpty()) return result
+
+        // 4. 统一材料准入 + 一次批量排除已删除/派生文件
+        val eligibleByKey = rawByKey.mapValues { (_, list) ->
+            list.filter { ExpertMaterialEligibility.isMaterial(it.fileName, it.contentType) }
+        }
+        val candidateAttachmentIds = eligibleByKey.values.flatten().mapNotNull { it.id }.distinct()
+        val excludedIds = if (fileMetadata != null && candidateAttachmentIds.isNotEmpty()) {
+            fileMetadata.excludedAttachmentIds(candidateAttachmentIds)
+        } else emptySet()
+
+        for ((key, list) in eligibleByKey) {
+            result[key] = if (excludedIds.isEmpty()) {
+                list
+            } else {
+                list.filter { it.id == null || it.id !in excludedIds }
+            }
+        }
+        return result
+    }
+
+    private fun bridgedAttachmentIdsByProcessings(processingIds: List<Long>): Map<Long, List<Long>> {
+        if (processingIds.isEmpty()) return emptyMap()
+        val grouped = LinkedHashMap<Long, MutableList<Long>>()
+        jdbc.query(
+            """
+            SELECT inbound_processing_id, attachment_id FROM mail_attachment_transfer
+             WHERE inbound_processing_id IN (:processingIds)
+               AND attachment_id IS NOT NULL
+             ORDER BY id
+            """,
+            MapSqlParameterSource("processingIds", processingIds)
+        ) { rs ->
+            grouped.getOrPut(rs.getLong("inbound_processing_id")) { mutableListOf() }
+                .add(rs.getLong("attachment_id"))
+        }
+        return grouped
+    }
+
+    private fun legacyInboundRecordIdByProcessings(
+        processings: List<InboundMailProcessing>
+    ): Map<Long, Long> {
+        val contactIds = processings.mapNotNull { it.expertContactId }.distinct()
+        val messageIds = processings.mapNotNull { it.messageId?.takeIf(String::isNotBlank) }.distinct()
+        if (contactIds.isEmpty() || messageIds.isEmpty()) return emptyMap()
+
+        data class LegacyCandidate(val id: Long, val contactId: Long, val messageId: String, val accountCode: String?)
+        val candidatesByPair = mutableMapOf<Pair<Long, String>, MutableList<LegacyCandidate>>()
+        jdbc.query(
+            """
+            SELECT id, expert_contact_id, message_id, sender_account_code
+              FROM mail_record
+             WHERE direction = 'INBOUND'
+               AND expert_contact_id IN (:contactIds)
+               AND message_id IN (:messageIds)
+             ORDER BY id
+            """,
+            MapSqlParameterSource()
+                .addValue("contactIds", contactIds)
+                .addValue("messageIds", messageIds)
+        ) { rs ->
+            val candidate = LegacyCandidate(
+                id = rs.getLong("id"),
+                contactId = rs.getLong("expert_contact_id"),
+                messageId = rs.getString("message_id"),
+                accountCode = rs.getString("sender_account_code")
+            )
+            candidatesByPair.getOrPut(candidate.contactId to candidate.messageId) { mutableListOf() }
+                .add(candidate)
+        }
+
+        val resolved = LinkedHashMap<Long, Long>()
+        for (proc in processings) {
+            val procId = proc.id ?: continue
+            val contactId = proc.expertContactId ?: continue
+            val messageId = proc.messageId?.takeIf(String::isNotBlank) ?: continue
+            val matched = candidatesByPair[contactId to messageId].orEmpty().filter {
+                it.accountCode == null || it.accountCode == proc.senderAccountCode
+            }
+            if (matched.size == 1) {
+                resolved[procId] = matched.single().id
+            }
+        }
+        return resolved
     }
 
     private fun resolveRawMessageAttachments(source: String, id: Long): List<MailAttachment> {

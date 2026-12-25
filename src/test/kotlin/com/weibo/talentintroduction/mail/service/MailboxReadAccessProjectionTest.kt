@@ -474,6 +474,104 @@ class MailboxReadAccessProjectionTest {
         verifyNoInteractions(expertMaterialService, mailRecordRepository)
     }
 
+    @Test
+    fun `TAGS projection with explicit contactIds skips pageConversations and filters unauthorized contacts for reader`() {
+        val allowed = ExpertContact(
+            id = CONTACT_ID,
+            campaignId = 1L,
+            orcidId = "0000-0000-0000-0007",
+            expertName = "Allowed Expert",
+            expertEmail = "allowed@example.org",
+            currentIndexLevel = "APPLICATION"
+        )
+        Mockito.`when`(readAccessService.accessLevels(listOf(CONTACT_ID, OTHER_CONTACT_ID)))
+            .thenReturn(mapOf(CONTACT_ID to ExpertMailAccessLevel.READ, OTHER_CONTACT_ID to ExpertMailAccessLevel.NONE))
+        Mockito.`when`(expertContactRepository.findAllById(listOf(CONTACT_ID)))
+            .thenReturn(listOf(allowed))
+        Mockito.`when`(expertSearchService.searchByOrcidIds(
+            listOf("0000-0000-0000-0007"),
+            com.weibo.talentintroduction.expert.domain.ExpertIndexLevel.APPLICATION
+        ))
+            .thenReturn(listOf(
+                com.weibo.talentintroduction.expert.domain.ExpertProfile(
+                    orcidId = "0000-0000-0000-0007",
+                    email = "allowed@example.org",
+                    givenNames = "Allowed",
+                    familyNames = "Expert",
+                    country = "US",
+                    keyword = null,
+                    employment = null,
+                    tags = listOf("AI", "Robotics")
+                )
+            ))
+
+        val response = service.listConversations(
+            username = MailReadOnlyPolicy.READER_USERNAME,
+            q = null, followed = false, repliedOnly = false, pendingOnly = false, waitingReply = false,
+            accountCode = null, direction = null, startDate = null, endDate = null,
+            subject = null, label = null, recipientEmail = null, keyword = null,
+            page = 0, size = 20,
+            projection = ConversationProjection.TAGS,
+            contactIds = listOf(CONTACT_ID, OTHER_CONTACT_ID)
+        )
+
+        assertEquals(mapOf(CONTACT_ID to listOf("AI", "Robotics")), response.expertTagsByContact)
+        verify(repository, never()).pageConversations(anyString(), anyFilter(), anyInt(), anyLong())
+    }
+
+    @Test
+    fun `COUNTS projection returns merged chipCounts alongside toolbar counts`() {
+        Mockito.`when`(repository.filterCounts(Mockito.anyList())).thenReturn(5L to 2L)
+        Mockito.`when`(repository.reviewPendingTotal(anyString(), anyFilter())).thenReturn(2L)
+        Mockito.`when`(repository.chipCounts(anyString(), anyFilter()))
+            .thenReturn(MailboxConversationRepository.ConversationChipCountsRow(pending = 7L, awaitingReply = 3L, suspended = 1L))
+
+        val response = service.listConversations(
+            username = MailReadOnlyPolicy.ADMIN_USERNAME,
+            q = null, followed = false, repliedOnly = false, pendingOnly = false, waitingReply = false,
+            accountCode = null, direction = null, startDate = null, endDate = null,
+            subject = null, label = null, recipientEmail = null, keyword = null,
+            page = 0, size = 20,
+            projection = ConversationProjection.COUNTS
+        )
+
+        assertEquals(2L, response.reviewPendingTotal)
+        assertEquals(5L, response.filterCounts?.user1FullExpertCount)
+        assertEquals(7L, response.chipCounts?.pending)
+        assertEquals(3L, response.chipCounts?.awaitingReply)
+        assertEquals(1L, response.chipCounts?.suspended)
+    }
+
+    @Test
+    fun `listMessages uses batch attachment resolution without per-message fallback when batch returns keys`() {
+        Mockito.`when`(readAccessService.accessLevel(CONTACT_ID)).thenReturn(ExpertMailAccessLevel.FULL)
+        val inbound = inboundRow(id = 31L, messageId = "in-31")
+        val outbound = outboundSentRow(id = 77L, subject = "Me: intro")
+        Mockito.`when`(repository.timelineMessages(anyLong(), anyFilter(), Mockito.any(), anyInt()))
+            .thenReturn(TimelinePage(listOf(outbound, inbound), false))
+        Mockito.`when`(inboundMailTagService.listTagsBatch(listOf(31L))).thenReturn(emptyMap())
+        Mockito.`when`(expertMaterialService.resolveMessageAttachmentsBatch(Mockito.anyCollection()))
+            .thenReturn(
+                mapOf(
+                    (MailboxConversationRepository.SOURCE_MAIL_RECORD to 77L) to emptyList(),
+                    (MailboxConversationRepository.SOURCE_INBOUND_PROCESSING to 31L) to listOf(
+                        MailAttachment(
+                            id = 11L, mailRecordId = null, inboundProcessingId = 31L,
+                            fileName = "cv.pdf", contentType = "application/pdf", fileSize = 10L, storagePath = null
+                        )
+                    )
+                )
+            )
+
+        val response = service.listMessages(CONTACT_ID, null, null, 50, MailReadOnlyPolicy.ADMIN_USERNAME)
+
+        val inboundItem = response.items.first { it.source == MailboxConversationRepository.SOURCE_INBOUND_PROCESSING }
+        assertEquals(1, inboundItem.attachmentCount)
+        assertEquals(listOf("cv.pdf"), inboundItem.firstAttachmentNames)
+        verify(expertMaterialService, times(1)).resolveMessageAttachmentsBatch(Mockito.anyCollection())
+        verify(expertMaterialService, never()).resolveMessageAttachments(anyString(), anyLong())
+    }
+
     // ------------------------------------------------------------------
     // 工具
     // ------------------------------------------------------------------

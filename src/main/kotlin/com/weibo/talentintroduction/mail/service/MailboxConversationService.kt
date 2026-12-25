@@ -12,6 +12,7 @@ import com.weibo.talentintroduction.expert.service.ExpertIdNormalizer
 import com.weibo.talentintroduction.expert.service.ExpertRoleBindingService
 import com.weibo.talentintroduction.expert.service.ExpertSearchService
 import com.weibo.talentintroduction.mail.controller.ConversationCalendarAttachment
+import com.weibo.talentintroduction.mail.controller.ConversationChipCounts
 import com.weibo.talentintroduction.mail.controller.ConversationItemResponse
 import com.weibo.talentintroduction.mail.controller.ConversationLatestInboundItem
 import com.weibo.talentintroduction.mail.controller.ConversationLatestMessageItem
@@ -143,7 +144,8 @@ class MailboxConversationService(
         meetingFilter: String = "ALL",
         sortBy: String = "DEFAULT",
         boundRole: String? = null,
-        materialFilter: String? = null
+        materialFilter: String? = null,
+        contactIds: List<Long>? = null
     ): ConversationListResponse {
         val reader = MailReadOnlyPolicy.isReader(username)
         require(accessLevel in setOf("ALL", "READ", "FULL")) { "非法 accessLevel" }
@@ -182,8 +184,11 @@ class MailboxConversationService(
             com.weibo.talentintroduction.mail.controller.ConversationFilterCounts(counts.first, counts.second)
         } else null
         if (activeCodes.isEmpty() || (accountCode != null && accountCode !in activeCodes)) {
-            return ConversationListResponse(emptyList(), 0, page.coerceAtLeast(0), size.coerceIn(1, MAX_PAGE_SIZE),
-                filterCounts = filterCounts)
+            return ConversationListResponse(
+                emptyList(), 0, page.coerceAtLeast(0), size.coerceIn(1, MAX_PAGE_SIZE),
+                filterCounts = filterCounts,
+                chipCounts = if (projection == ConversationProjection.COUNTS) ConversationChipCounts(0, 0, 0) else null
+            )
         }
         val pageIndex = page.coerceAtLeast(0)
         val pageSize = size.coerceIn(1, MAX_PAGE_SIZE)
@@ -221,13 +226,33 @@ class MailboxConversationService(
         // Toolbar counts ignore mutually exclusive chips, including an empty chip result/page.
         val reviewPendingTotal = if (reader || !includeCounts) 0L else repository.reviewPendingTotal(sessionUser, filter)
         if (projection == ConversationProjection.COUNTS) {
-            return ConversationListResponse(emptyList(), 0, pageIndex, pageSize, reviewPendingTotal, filterCounts)
+            val chips = repository.chipCounts(sessionUser, filter)
+            return ConversationListResponse(
+                emptyList(), 0, pageIndex, pageSize, reviewPendingTotal, filterCounts,
+                chipCounts = ConversationChipCounts(
+                    pending = chips.pending,
+                    awaitingReply = chips.awaitingReply,
+                    suspended = chips.suspended
+                )
+            )
         }
-        // TAGS uses the same authorized/filter-scoped page, without unrelated summary projections.
+        // TAGS: 若前端传入当前页 contactIds，直接做权限校验 + ES 批量查标签，不再重跑全表分页 SQL；
+        // 缺省时回退到原 pageConversations 路径以兼容旧调用方。
         if (projection == ConversationProjection.TAGS) {
-            val rows = repository.pageConversations(sessionUser, filter, pageSize, pageIndex.toLong() * pageSize)
+            val tagsByContact = if (contactIds != null) {
+                val requested = contactIds.filter { it > 0L }.distinct()
+                require(requested.size <= MAX_PAGE_SIZE) { "contactIds 数量不能超过 $MAX_PAGE_SIZE" }
+                val authorized = if (reader && requested.isNotEmpty()) {
+                    val levels = readAccessService.accessLevels(requested)
+                    requested.filter { levels[it]?.canRead == true }
+                } else requested
+                currentPageExpertTagsByIds(authorized)
+            } else {
+                val rows = repository.pageConversations(sessionUser, filter, pageSize, pageIndex.toLong() * pageSize)
+                currentPageExpertTags(rows)
+            }
             return ConversationListResponse(emptyList(), 0, pageIndex, pageSize,
-                expertTagsByContact = currentPageExpertTags(rows))
+                expertTagsByContact = tagsByContact)
         }
         val total = repository.countConversations(sessionUser, filter)
         if (total == 0L || projection == ConversationProjection.COUNT) {
@@ -414,6 +439,17 @@ class MailboxConversationService(
                 .associateBy { requireNotNull(it.id) }
         }
 
+        // 批量解析当前窗口消息的入站附件，避免 50 条消息触发 50~150 次 N+1 查询；
+        // 真实实现保证所有请求键均存在（空列表亦在 map 中）；未 stub 批量方法的旧 mock 测试自动回退单条解析。
+        val attachmentTargets = page.rows
+            .filter { it.source != MailboxConversationRepository.SOURCE_DELAYED_MANUAL_REPLY }
+            .map { Triple(it.source, it.id, it.direction) }
+        val attachmentsByKey = if (attachmentTargets.isEmpty()) {
+            emptyMap()
+        } else {
+            expertMaterialService.resolveMessageAttachmentsBatch(attachmentTargets)
+        }
+
         // 行按 DESC（新→旧）返回；正序呈现最新窗口。
         val items = page.rows.asReversed().map { row ->
             val job = delayed[row.id].takeIf { row.source == MailboxConversationRepository.SOURCE_DELAYED_MANUAL_REPLY }
@@ -424,7 +460,8 @@ class MailboxConversationService(
             val attachments = if (row.source == MailboxConversationRepository.SOURCE_DELAYED_MANUAL_REPLY) {
                 emptyList()
             } else {
-                expertMaterialService.resolveMessageAttachments(row.source, row.id)
+                attachmentsByKey[row.source to row.id]
+                    ?: expertMaterialService.resolveMessageAttachments(row.source, row.id)
             }
             val calendarAttachment = calendarAttachmentOf(attachmentRow, mailRecordRowsById[attachmentRow.id])
             val outboundAttachments = if (job != null && job.view.status != DelayedManualReplyStatus.SENT) job.attachments
@@ -664,9 +701,12 @@ class MailboxConversationService(
      *   _source 投影），不触发发现/补全/晋级；某层异常仅该层降级为 null，不影响其它层、
      *   SQL 排序、分页与整页响应。
      */
-    private fun currentPageExpertTags(rows: List<ConversationSummarySqlRow>): Map<Long, List<String>?> {
-        if (rows.isEmpty()) return emptyMap()
-        val contacts = expertContactRepository.findAllById(rows.map { it.expertContactId })
+    private fun currentPageExpertTags(rows: List<ConversationSummarySqlRow>): Map<Long, List<String>?> =
+        currentPageExpertTagsByIds(rows.map { it.expertContactId })
+
+    private fun currentPageExpertTagsByIds(contactIds: List<Long>): Map<Long, List<String>?> {
+        if (contactIds.isEmpty()) return emptyMap()
+        val contacts = expertContactRepository.findAllById(contactIds)
             .associateBy { requireNotNull(it.id) }
         val profilesByLevelAndOrcid = mutableMapOf<Pair<String, String>, ExpertProfile>()
         for ((levelName, orcidIds) in levelOrcidIdsOf(contacts)) {
@@ -684,9 +724,9 @@ class MailboxConversationService(
                 )
             }
         }
-        return rows.associate { row ->
-            val contact = contacts[row.expertContactId]
-            val tags = when {
+        return contactIds.associateWith { contactId ->
+            val contact = contacts[contactId]
+            when {
                 contact == null -> null
                 contact.currentIndexLevel !in LEVEL_NAMES -> null
                 contact.orcidId.isBlank() -> null
@@ -703,7 +743,6 @@ class MailboxConversationService(
                     }
                 }
             }
-            row.expertContactId to tags
         }
     }
 

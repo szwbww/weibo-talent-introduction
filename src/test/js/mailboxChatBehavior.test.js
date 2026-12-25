@@ -8021,4 +8021,49 @@ describe("meeting schedule filter, sort order, and outbound/tag guard", () => {
         assert.equal(tag.disabled, false);
         ctx.api.unmount();
     });
+
+    it("passes current-page contactIds to TAGS, consumes merged chipCounts from COUNTS without COUNT calls, and skips COUNTS on paging", async () => {
+        const page0Items = Array.from({ length: 20 }, (_, i) => expertA({ contactId: i + 1, name: `Expert ${i + 1}` }));
+        const page1Items = [expertA({ contactId: 21, name: "Expert 21" })];
+        const ctx = await bootChat({
+            route(url, method, body, entry, next) {
+                if (url.includes("/api/mail/mailbox/conversations?")) {
+                    const q = queryOf(url);
+                    const proj = q.get("projection");
+                    if (proj === "SUMMARY") {
+                        const page = Number(q.get("page") || 0);
+                        return { items: page === 0 ? page0Items : page1Items, total: 21, page, size: 20 };
+                    }
+                    if (proj === "TAGS") {
+                        const ids = q.getAll("contactIds");
+                        return { items: [], total: 0, page: 0, size: 20, expertTagsByContact: Object.fromEntries(ids.map((id) => [Number(id), ["AI"]])) };
+                    }
+                    if (proj === "COUNTS") {
+                        return {
+                            items: [], total: 0, page: 0, size: 20,
+                            filterCounts: { user1FullExpertCount: 4, pendingReviewDraftCount: 1 },
+                            chipCounts: { pending: 21, awaitingReply: 6, suspended: 3 }
+                        };
+                    }
+                }
+                return next(url, method, body);
+            }
+        });
+
+        const tagReqs0 = ctx.calls.api.filter((r) => r.url.includes("projection=TAGS"));
+        assert.equal(tagReqs0.length, 1);
+        assert.deepStrictEqual(queryOf(tagReqs0[0].url).getAll("contactIds").slice(0, 3), ["1", "2", "3"]);
+        assert.equal(ctx.calls.api.filter((r) => r.url.includes("projection=COUNT&") || /projection=COUNT$/.test(r.url)).length, 0,
+            "merged chipCounts eliminates separate projection=COUNT requests");
+        assert.equal(ctx.host.querySelector('.mailbox-suspend-count[data-chip-count="awaitingReply"]').textContent, "6");
+
+        const countsBeforePaging = ctx.calls.api.filter((r) => r.url.includes("projection=COUNTS")).length;
+        click(ctx.host.querySelector('[data-action="mc-page-next"]'));
+        await flush();
+        const countsAfterPaging = ctx.calls.api.filter((r) => r.url.includes("projection=COUNTS")).length;
+        assert.equal(countsAfterPaging, countsBeforePaging, "pure paging reuses filter/chip counts without re-querying COUNTS");
+        const tagReqs1 = ctx.calls.api.filter((r) => r.url.includes("projection=TAGS"));
+        assert.deepStrictEqual(queryOf(tagReqs1[tagReqs1.length - 1].url).getAll("contactIds"), ["21"]);
+        ctx.api.unmount();
+    });
 });

@@ -49,7 +49,7 @@ class MailboxConversationRepository(
         feed(contactId.toString())
         if (accountCodes.isNotEmpty()) {
             val sql = """
-                SELECT u.* FROM (${rawMailUnionSql(includeBody = true)}) u
+                SELECT u.* FROM (${rawMailUnionSql(includeBody = true, includeDetails = true, scope = ContactScope.SINGLE)}) u
                 JOIN mail_sender_account a ON a.account_code=u.account_code
                 WHERE u.expert_contact_id=:contactId AND a.account_code<>:simulator
                 ORDER BY u.source_rank,u.id
@@ -209,6 +209,14 @@ class MailboxConversationRepository(
         val hasMore: Boolean
     )
 
+    data class ConversationChipCountsRow(
+        val pending: Long,
+        val awaitingReply: Long,
+        val suspended: Long
+    )
+
+    private enum class ContactScope { ALL, SINGLE, BATCH }
+
     // ------------------------------------------------------------------
     // summary / count
     // ------------------------------------------------------------------
@@ -220,7 +228,7 @@ class MailboxConversationRepository(
         val sql = """
             SELECT COUNT(*) FROM (
                 SELECT u.expert_contact_id AS expert_contact_id
-                  FROM (${uiMessageUnionSql(includeBody = false)}) u
+                  FROM (${uiMessageUnionSql(includeBody = false, includeDetails = false)}) u
                   JOIN expert_contact ec ON ec.id = u.expert_contact_id
                  WHERE ${expertPredicates(username, filter, eligibility)}
                  GROUP BY u.expert_contact_id
@@ -228,6 +236,45 @@ class MailboxConversationRepository(
             ) counted
         """.trimIndent()
         return jdbcTemplate.queryForObject(sql, params(username, filter), Long::class.java) ?: 0L
+    }
+
+    /**
+     * 单次轻量聚合同时计算待处理 / 待答复 / 已挂起 3 个 Chip 的精确计数，
+     * 语义与分别按 pendingOnly / awaitingReplyOnly / suspendedOnly 调用 [countConversations] 完全一致。
+     */
+    fun chipCounts(username: String, filter: ConversationFilter): ConversationChipCountsRow {
+        if (filter.accountCodes.isEmpty()) return ConversationChipCountsRow(0L, 0L, 0L)
+        val scope = filter.copy(
+            followed = false, providedOnly = false, awaitingReplyOnly = false, repliedOnly = false,
+            pendingOnly = false, waitingReply = false, suspendedOnly = false,
+            staleFollowUpOnly = false, staleFollowUpCutoff = null
+        )
+        val eligibility = membership(scope)
+        if (eligibility.impossible) return ConversationChipCountsRow(0L, 0L, 0L)
+        val sql = """
+            SELECT COALESCE(SUM(CASE WHEN per_contact.hold_type IS NULL AND per_contact.pending_sum > 0 THEN 1 ELSE 0 END), 0) AS pending_count,
+                   COALESCE(SUM(CASE WHEN per_contact.hold_type = 'AWAITING_REPLY' THEN 1 ELSE 0 END), 0) AS awaiting_reply_count,
+                   COALESCE(SUM(CASE WHEN per_contact.hold_type = 'SUSPENDED' THEN 1 ELSE 0 END), 0) AS suspended_count
+              FROM (
+                  SELECT u.expert_contact_id AS expert_contact_id,
+                         SUM(u.pending_flag) AS pending_sum,
+                         MAX(ems.hold_type) AS hold_type
+                    FROM (${uiMessageUnionSql(includeBody = false, includeDetails = false)}) u
+                    JOIN expert_contact ec ON ec.id = u.expert_contact_id
+                    LEFT JOIN expert_mailbox_suspension ems
+                           ON ems.username = :username
+                          AND ems.expert_contact_id = ec.id
+                   WHERE ${expertPredicates(username, scope, eligibility)}
+                   GROUP BY u.expert_contact_id
+              ) per_contact
+        """.trimIndent()
+        return jdbcTemplate.queryForObject(sql, params(username, scope)) { rs, _ ->
+            ConversationChipCountsRow(
+                pending = rs.getLong("pending_count"),
+                awaitingReply = rs.getLong("awaiting_reply_count"),
+                suspended = rs.getLong("suspended_count")
+            )
+        } ?: ConversationChipCountsRow(0L, 0L, 0L)
     }
 
     /** Page projection: one query for all contacts, without loading any draft content. */
@@ -258,15 +305,14 @@ class MailboxConversationRepository(
         )
         val eligibility = membership(scope)
         if (eligibility.impossible) return 0L
+        // 以待审核草稿表驱动（通常 0~几十行），避免为计数物化全库三路 UNION。
         val sql = """
-            SELECT COUNT(*) FROM mailbox_review_draft d
-              JOIN (
-                  SELECT DISTINCT u.expert_contact_id
-                    FROM (${uiMessageUnionSql(includeBody = false)}) u
-                    JOIN expert_contact ec ON ec.id = u.expert_contact_id
-                   WHERE ${expertPredicates(username, scope, eligibility)}
-              ) candidates ON candidates.expert_contact_id = d.expert_contact_id
+            SELECT COUNT(*)
+              FROM mailbox_review_draft d
+              JOIN expert_contact ec ON ec.id = d.expert_contact_id
              WHERE ${reviewPendingPredicate()}
+               AND ${expertPredicates(username, scope, eligibility)}
+               AND ${hasConversationMessageExistsSql()}
         """.trimIndent()
         return jdbcTemplate.queryForObject(sql, params(username, scope), Long::class.java) ?: 0L
     }
@@ -275,17 +321,38 @@ class MailboxConversationRepository(
     fun filterCounts(accountCodes: List<String>): Pair<Long, Long> {
         if (accountCodes.isEmpty()) return 0L to 0L
         val scope = ConversationFilter(accountCodes)
+        // 以 user1 FULL 授权表驱动 + EXISTS 索引探测，避免全表三路 UNION。
         val writable = jdbcTemplate.queryForObject("""
-            SELECT COUNT(DISTINCT u.expert_contact_id)
-              FROM (${uiMessageUnionSql(includeBody = false)}) u
-              JOIN expert_contact ec ON ec.id = u.expert_contact_id
-             WHERE ec.archived_at IS NULL AND EXISTS (
-                 SELECT 1 FROM expert_mail_read_access access_grant
-                  WHERE access_grant.expert_contact_id = ec.id
-                    AND access_grant.username = 'user1' AND access_grant.access_level = 'FULL')
+            SELECT COUNT(*)
+              FROM expert_mail_read_access access_grant
+              JOIN expert_contact ec ON ec.id = access_grant.expert_contact_id
+             WHERE access_grant.username = 'user1'
+               AND access_grant.access_level = 'FULL'
+               AND ec.archived_at IS NULL
+               AND ${hasConversationMessageExistsSql()}
         """.trimIndent(), params("", scope), Long::class.java) ?: 0L
         return writable to reviewPendingTotal("admin", scope)
     }
+
+    private fun hasConversationMessageExistsSql(): String = """
+        (EXISTS (
+            SELECT 1 FROM mail_record mr_any
+             WHERE mr_any.expert_contact_id = ec.id
+               AND mr_any.direction = 'OUTBOUND'
+               AND mr_any.sender_account_code IN (:accountCodes)
+               AND (:accountCode IS NULL OR mr_any.sender_account_code = :accountCode)
+        ) OR EXISTS (
+            SELECT 1 FROM inbound_mail_processing imp_any
+             WHERE imp_any.expert_contact_id = ec.id
+               AND imp_any.sender_account_code IN (:accountCodes)
+               AND (:accountCode IS NULL OR imp_any.sender_account_code = :accountCode)
+        ) OR EXISTS (
+            SELECT 1 FROM delayed_manual_reply dmr_any
+             WHERE dmr_any.expert_contact_id = ec.id
+               AND dmr_any.account_code IN (:accountCodes)
+               AND (:accountCode IS NULL OR dmr_any.account_code = :accountCode)
+        ))
+    """.trimIndent()
 
     /** Account existence, not automatic-send eligibility, determines review visibility. */
     private fun reviewPendingPredicate(): String = """
@@ -327,7 +394,7 @@ class MailboxConversationRepository(
                         WHERE ef.username = :username
                           AND ef.expert_contact_id = u.expert_contact_id
                    ), 'NONE') AS progress_status
-              FROM (${uiMessageUnionSql(includeBody = false)}) u
+              FROM (${uiMessageUnionSql(includeBody = false, includeDetails = false)}) u
               JOIN expert_contact ec ON ec.id = u.expert_contact_id
              WHERE ${expertPredicates(username, filter, eligibility)}
              GROUP BY u.expert_contact_id, ec.expert_name, ec.expert_email, ec.orcid_id
@@ -368,7 +435,7 @@ class MailboxConversationRepository(
                         WHERE ef.username = :username
                           AND ef.expert_contact_id = u.expert_contact_id
                    ), 'NONE') AS progress_status
-              FROM (${uiMessageUnionSql(includeBody = false)}) u
+              FROM (${uiMessageUnionSql(includeBody = false, includeDetails = false)}) u
               JOIN expert_contact ec ON ec.id = u.expert_contact_id
              WHERE ${expertPredicates(username, filter, eligibility)}
              GROUP BY u.expert_contact_id, ec.expert_name, ec.expert_email, ec.orcid_id
@@ -424,93 +491,166 @@ class MailboxConversationRepository(
     // summary 追加投影（本页 contact id 集合）
     // ------------------------------------------------------------------
 
-    /** 每位专家的最近一条消息（双来源中 event 最大者；并列按 (source_rank, id) 稳定）。
-     *  MySQL 5.7 兼容：同一账号范围/来源内 NOT EXISTS 反连接实现 groupwise max，
-     *  禁 ROW_NUMBER/OVER（旧线上服务端解析窗口函数报 1064）。 */
+    /**
+     * 每位专家的最近一条消息（三来源中 event 最大者；并列按 (source_rank, id) 稳定）。
+     * MySQL 5.7 兼容（禁窗口函数）：先在已下推 `IN (:contactIds)` 的轻量 UNION 上
+     * 取 (contactId, source_rank, id, event_at) 选出每人的唯一胜出键，再按主键点查
+     * ≤N 条消息的 subject/preview，避免双层全表物化与无关正文回表。
+     */
     fun latestMessageByContacts(
         contactIds: List<Long>,
         accountCodes: List<String>,
         accountCode: String?
     ): Map<Long, ConversationLatestMessageRow> {
-        if (contactIds.isEmpty()) return emptyMap()
-        val sql = """
-            SELECT u.expert_contact_id AS expert_contact_id,
-                   u.source AS source,
-                   u.id AS id,
-                   u.direction AS direction,
-                   u.account_code AS account_code,
-                   u.subject AS subject,
-                   u.preview AS preview,
-                   u.event_at AS event_at,
-                   u.send_status AS send_status,
-                   u.process_status AS process_status
-              FROM (${uiMessageUnionSql(includeBody = false)}) u
-             WHERE u.expert_contact_id IN (:contactIds)
-               AND NOT EXISTS (
-                   SELECT 1
-                     FROM (${uiMessageUnionSql(includeBody = false)}) newer
-                    WHERE newer.expert_contact_id = u.expert_contact_id
-                      AND (newer.event_at > u.event_at
-                           OR (newer.event_at = u.event_at
-                               AND newer.source_rank > u.source_rank)
-                           OR (newer.event_at = u.event_at
-                               AND newer.source_rank = u.source_rank
-                               AND newer.id > u.id))
-               )
-        """.trimIndent()
+        if (contactIds.isEmpty() || accountCodes.isEmpty()) return emptyMap()
         val p = MapSqlParameterSource()
             .addValue("contactIds", contactIds)
             .addValue("accountCodes", accountCodes)
             .addValue("accountCode", accountCode)
             .addValue("username", "")
-        return jdbcTemplate.query(sql, p) { rs, _ ->
-            rs.getLong("expert_contact_id") to rs.toLatestMessageRow()
-        }.toMap()
+        val keySql = """
+            SELECT u.expert_contact_id AS expert_contact_id,
+                   u.source_rank AS source_rank,
+                   u.id AS id,
+                   u.event_at AS event_at
+              FROM (${uiMessageUnionSql(includeBody = false, includeDetails = false, scope = ContactScope.BATCH)}) u
+        """.trimIndent()
+        data class WinnerKey(val contactId: Long, val sourceRank: Int, val id: Long, val eventAt: LocalDateTime)
+        val winners = mutableMapOf<Long, WinnerKey>()
+        jdbcTemplate.query(keySql, p) { rs ->
+            val contactId = rs.getLong("expert_contact_id")
+            val candidate = WinnerKey(
+                contactId = contactId,
+                sourceRank = rs.getInt("source_rank"),
+                id = rs.getLong("id"),
+                eventAt = rs.localDateTime("event_at")
+            )
+            val current = winners[contactId]
+            if (current == null ||
+                candidate.eventAt.isAfter(current.eventAt) ||
+                (candidate.eventAt == current.eventAt && candidate.sourceRank > current.sourceRank) ||
+                (candidate.eventAt == current.eventAt && candidate.sourceRank == current.sourceRank && candidate.id > current.id)
+            ) {
+                winners[contactId] = candidate
+            }
+        }
+        if (winners.isEmpty()) return emptyMap()
+
+        val result = mutableMapOf<Long, ConversationLatestMessageRow>()
+        val mailRecordIds = winners.values.filter { it.sourceRank == 1 }.map { it.id }
+        val inboundIds = winners.values.filter { it.sourceRank == 2 }.map { it.id }
+        val delayedIds = winners.values.filter { it.sourceRank == 3 }.map { it.id }
+
+        if (mailRecordIds.isNotEmpty()) {
+            jdbcTemplate.query(
+                """
+                SELECT mr.expert_contact_id AS expert_contact_id,
+                       'MAIL_RECORD' AS source,
+                       mr.id AS id,
+                       'OUTBOUND' AS direction,
+                       mr.sender_account_code AS account_code,
+                       mr.subject AS subject,
+                       SUBSTRING(COALESCE(mr.cleaned_body, mr.body), 1, 200) AS preview,
+                       COALESCE(mr.sent_at, mr.created_at) AS event_at,
+                       mr.send_status AS send_status,
+                       NULL AS process_status
+                  FROM mail_record mr
+                 WHERE mr.id IN (:ids)
+                """.trimIndent(),
+                MapSqlParameterSource("ids", mailRecordIds)
+            ) { rs, _ ->
+                rs.getLong("expert_contact_id") to rs.toLatestMessageRow()
+            }.forEach { (contactId, row) -> result[contactId] = row }
+        }
+        if (inboundIds.isNotEmpty()) {
+            jdbcTemplate.query(
+                """
+                SELECT imp.expert_contact_id AS expert_contact_id,
+                       'INBOUND_PROCESSING' AS source,
+                       imp.id AS id,
+                       'INBOUND' AS direction,
+                       imp.sender_account_code AS account_code,
+                       imp.subject AS subject,
+                       SUBSTRING(COALESCE(imp.cleaned_body, imp.body), 1, 200) AS preview,
+                       imp.received_at AS event_at,
+                       NULL AS send_status,
+                       imp.process_status AS process_status
+                  FROM inbound_mail_processing imp
+                 WHERE imp.id IN (:ids)
+                """.trimIndent(),
+                MapSqlParameterSource("ids", inboundIds)
+            ) { rs, _ ->
+                rs.getLong("expert_contact_id") to rs.toLatestMessageRow()
+            }.forEach { (contactId, row) -> result[contactId] = row }
+        }
+        if (delayedIds.isNotEmpty()) {
+            jdbcTemplate.query(
+                """
+                SELECT j.expert_contact_id AS expert_contact_id,
+                       'DELAYED_MANUAL_REPLY' AS source,
+                       j.id AS id,
+                       'OUTBOUND' AS direction,
+                       j.account_code AS account_code,
+                       j.subject AS subject,
+                       SUBSTRING(j.text_body, 1, 200) AS preview,
+                       FROM_UNIXTIME(j.created_at_ms / 1000.0) AS event_at,
+                       j.status AS send_status,
+                       NULL AS process_status
+                  FROM delayed_manual_reply j
+                 WHERE j.id IN (:ids)
+                """.trimIndent(),
+                MapSqlParameterSource("ids", delayedIds)
+            ) { rs, _ ->
+                rs.getLong("expert_contact_id") to rs.toLatestMessageRow()
+            }.forEach { (contactId, row) -> result[contactId] = row }
+        }
+        return result
     }
 
-    /** 每位专家最近一封来信（真实 processing.id，绝不从 mail_record 推算）。
-     *  MySQL 5.7 兼容：候选与反连接对手都限 INBOUND_PROCESSING，见 [latestMessageByContacts]。 */
+    /**
+     * 每位专家最近一封来信（真实 processing.id，绝不从 mail_record 推算）。
+     * MySQL 5.7 兼容（禁窗口函数）：只查单表 inbound_mail_processing（按 contactIds 索引范围扫描），
+     * 在内存中按 (received_at, id) 取最大，避免无意义的三表 UNION 与双层反连接。
+     */
     fun latestInboundByContacts(
         contactIds: List<Long>,
         accountCodes: List<String>,
         accountCode: String?
     ): Map<Long, ConversationLatestInboundRow> {
-        if (contactIds.isEmpty()) return emptyMap()
+        if (contactIds.isEmpty() || accountCodes.isEmpty()) return emptyMap()
         val sql = """
-            SELECT u.expert_contact_id AS expert_contact_id,
-                   u.id AS processing_id,
-                   u.account_code AS account_code,
-                   u.message_id AS message_id,
-                   u.event_at AS received_at
-              FROM (${uiMessageUnionSql(includeBody = false)}) u
-             WHERE u.expert_contact_id IN (:contactIds)
-               AND u.source = 'INBOUND_PROCESSING'
-               AND NOT EXISTS (
-                   SELECT 1
-                     FROM (${uiMessageUnionSql(includeBody = false)}) newer
-                    WHERE newer.expert_contact_id = u.expert_contact_id
-                      AND newer.source = 'INBOUND_PROCESSING'
-                      AND (newer.event_at > u.event_at
-                           OR (newer.event_at = u.event_at
-                               AND newer.source_rank > u.source_rank)
-                           OR (newer.event_at = u.event_at
-                               AND newer.source_rank = u.source_rank
-                               AND newer.id > u.id))
-               )
+            SELECT imp.expert_contact_id AS expert_contact_id,
+                   imp.id AS processing_id,
+                   imp.sender_account_code AS account_code,
+                   imp.message_id AS message_id,
+                   imp.received_at AS received_at
+              FROM inbound_mail_processing imp
+             WHERE imp.expert_contact_id IN (:contactIds)
+               AND imp.sender_account_code IN (:accountCodes)
+               AND (:accountCode IS NULL OR imp.sender_account_code = :accountCode)
         """.trimIndent()
         val p = MapSqlParameterSource()
             .addValue("contactIds", contactIds)
             .addValue("accountCodes", accountCodes)
             .addValue("accountCode", accountCode)
-            .addValue("username", "")
-        return jdbcTemplate.query(sql, p) { rs, _ ->
-            rs.getLong("expert_contact_id") to ConversationLatestInboundRow(
+        val winners = mutableMapOf<Long, ConversationLatestInboundRow>()
+        jdbcTemplate.query(sql, p) { rs ->
+            val contactId = rs.getLong("expert_contact_id")
+            val candidate = ConversationLatestInboundRow(
                 processingId = rs.getLong("processing_id"),
                 accountCode = rs.getString("account_code"),
                 messageId = rs.getString("message_id"),
                 receivedAt = rs.localDateTime("received_at")
             )
-        }.toMap()
+            val current = winners[contactId]
+            if (current == null ||
+                candidate.receivedAt.isAfter(current.receivedAt) ||
+                (candidate.receivedAt == current.receivedAt && candidate.processingId > current.processingId)
+            ) {
+                winners[contactId] = candidate
+            }
+        }
+        return winners
     }
 
     /** 每位专家在账号范围内出现过的发件账号（去重，排序稳定）。 */
@@ -519,12 +659,11 @@ class MailboxConversationRepository(
         accountCodes: List<String>,
         accountCode: String?
     ): Map<Long, List<String>> {
-        if (contactIds.isEmpty()) return emptyMap()
+        if (contactIds.isEmpty() || accountCodes.isEmpty()) return emptyMap()
         val sql = """
             SELECT u.expert_contact_id AS expert_contact_id,
                    GROUP_CONCAT(DISTINCT u.account_code ORDER BY u.account_code SEPARATOR ',') AS account_codes
-              FROM (${uiMessageUnionSql(includeBody = false)}) u
-             WHERE u.expert_contact_id IN (:contactIds)
+              FROM (${uiMessageUnionSql(includeBody = false, includeDetails = false, scope = ContactScope.BATCH)}) u
              GROUP BY u.expert_contact_id
         """.trimIndent()
         val p = MapSqlParameterSource()
@@ -704,7 +843,7 @@ class MailboxConversationRepository(
                    u.process_status AS process_status,
                    u.message_id AS message_id,
                    u.in_reply_to AS in_reply_to
-              FROM (${uiMessageUnionSql(includeBody = true)}) u
+              FROM (${uiMessageUnionSql(includeBody = true, includeDetails = true, scope = ContactScope.SINGLE)}) u
              WHERE u.expert_contact_id = :contactId
                AND (:beforeTime IS NULL
                     OR u.event_at < :beforeTime
@@ -729,14 +868,43 @@ class MailboxConversationRepository(
     // SQL 装配
     // ------------------------------------------------------------------
 
+    private fun contactScopePredicate(alias: String, scope: ContactScope): String = when (scope) {
+        ContactScope.ALL -> ""
+        ContactScope.SINGLE -> "\n               AND $alias.expert_contact_id = :contactId"
+        ContactScope.BATCH -> "\n               AND $alias.expert_contact_id IN (:contactIds)"
+    }
+
     /**
      * 归一化 UNION 基础：OUTBOUND mail_record UNION ALL linked inbound_mail_processing。
      * 两个分支的文本列显式 CONVERT + COLLATE utf8mb4_unicode_ci，避免 UNION 排序/物化
-     * 时字符集冲突。includeBody 仅 timeline 需要（summary 永不读正文列）。
-     * 注意：本 SQL 片段同时作为 count/summary/latest 系列/accountCodes/timeline 的数据基础，
-     * 各列位置与别名必须保持一致。
+     * 时字符集冲突。
+     * - includeBody：仅 timeline / reviewContext 需要完整正文；
+     * - includeDetails：仅 timeline / reviewContext 需要 subject/preview/message_id/in_reply_to；
+     *   summary/count/accountCodes/latestKey 走 false，彻底避免触碰 LONGTEXT/TEXT 大页；
+     * - scope：将 contactId / contactIds 谓词直接下推到各分支内部（MySQL 5.7 无法外推派生表）；
+     * - excludeDelayed：uiMessageUnionSql 专用，直接在 mail_record 分支排除已关联 delayed 的行，
+     *   避免外层派生表包装与 mail_record 自连接。
      */
-    private fun rawMailUnionSql(includeBody: Boolean): String {
+    private fun rawMailUnionSql(
+        includeBody: Boolean,
+        includeDetails: Boolean = true,
+        scope: ContactScope = ContactScope.ALL,
+        excludeDelayed: Boolean = false
+    ): String {
+        val outboundDetails = if (includeDetails) {
+            """,
+                   CONVERT(mr.subject USING utf8mb4) COLLATE utf8mb4_unicode_ci AS subject,
+                   CONVERT(SUBSTRING(COALESCE(mr.cleaned_body, mr.body), 1, 200) USING utf8mb4) COLLATE utf8mb4_unicode_ci AS preview,
+                   CONVERT(mr.message_id USING utf8mb4) COLLATE utf8mb4_unicode_ci AS message_id,
+                   CONVERT(mr.in_reply_to USING utf8mb4) COLLATE utf8mb4_unicode_ci AS in_reply_to"""
+        } else ""
+        val inboundDetails = if (includeDetails) {
+            """,
+                   CONVERT(imp.subject USING utf8mb4) COLLATE utf8mb4_unicode_ci AS subject,
+                   CONVERT(SUBSTRING(COALESCE(imp.cleaned_body, imp.body), 1, 200) USING utf8mb4) COLLATE utf8mb4_unicode_ci AS preview,
+                   CONVERT(imp.message_id USING utf8mb4) COLLATE utf8mb4_unicode_ci AS message_id,
+                   CONVERT(imp.in_reply_to USING utf8mb4) COLLATE utf8mb4_unicode_ci AS in_reply_to"""
+        } else ""
         val outboundBody = if (includeBody) {
             """,
                    CONVERT(mr.body USING utf8mb4) COLLATE utf8mb4_unicode_ci AS body,
@@ -747,6 +915,13 @@ class MailboxConversationRepository(
                    CONVERT(imp.body USING utf8mb4) COLLATE utf8mb4_unicode_ci AS body,
                    CONVERT(imp.cleaned_body USING utf8mb4) COLLATE utf8mb4_unicode_ci AS cleaned_body"""
         } else ""
+        val delayedFlag = if (excludeDelayed) ",\n                   0 AS delayed_waiting_flag" else ""
+        val excludeDelayedPredicate = if (excludeDelayed) {
+            """
+               AND (mr.mail_send_attempt_id IS NULL OR NOT EXISTS (
+                   SELECT 1 FROM delayed_manual_reply job
+                    WHERE job.send_attempt_id = mr.mail_send_attempt_id))"""
+        } else ""
         return """
             SELECT mr.expert_contact_id AS expert_contact_id,
                    1 AS source_rank,
@@ -756,20 +931,16 @@ class MailboxConversationRepository(
                    CONVERT(mr.sender_account_code USING utf8mb4) COLLATE utf8mb4_unicode_ci AS account_code,
                    COALESCE(mr.sent_at, mr.created_at) AS event_at,
                    CONVERT(mr.send_status USING utf8mb4) COLLATE utf8mb4_unicode_ci AS send_status,
-                   CONVERT(CAST(NULL AS CHAR) USING utf8mb4) COLLATE utf8mb4_unicode_ci AS process_status,
-                   CONVERT(mr.subject USING utf8mb4) COLLATE utf8mb4_unicode_ci AS subject,
-                   CONVERT(SUBSTRING(COALESCE(mr.cleaned_body, mr.body), 1, 200) USING utf8mb4) COLLATE utf8mb4_unicode_ci AS preview,
-                   CONVERT(mr.message_id USING utf8mb4) COLLATE utf8mb4_unicode_ci AS message_id,
-                   CONVERT(mr.in_reply_to USING utf8mb4) COLLATE utf8mb4_unicode_ci AS in_reply_to,
+                   CONVERT(CAST(NULL AS CHAR) USING utf8mb4) COLLATE utf8mb4_unicode_ci AS process_status$outboundDetails,
                    CASE WHEN mr.send_status = 'SENT' THEN 1 ELSE 0 END AS sent_flag,
                    CASE WHEN mr.send_status = 'FAILED' THEN 1 ELSE 0 END AS failed_flag,
                    0 AS received_flag,
-                   0 AS pending_flag$outboundBody
+                   0 AS pending_flag$outboundBody$delayedFlag
               FROM mail_record mr
              WHERE mr.direction = 'OUTBOUND'
-               AND mr.expert_contact_id IS NOT NULL
+               AND mr.expert_contact_id IS NOT NULL${contactScopePredicate("mr", scope)}
                AND mr.sender_account_code IN (:accountCodes)
-               AND (:accountCode IS NULL OR mr.sender_account_code = :accountCode)
+               AND (:accountCode IS NULL OR mr.sender_account_code = :accountCode)$excludeDelayedPredicate
             UNION ALL
             SELECT imp.expert_contact_id AS expert_contact_id,
                    2 AS source_rank,
@@ -779,11 +950,7 @@ class MailboxConversationRepository(
                    CONVERT(imp.sender_account_code USING utf8mb4) COLLATE utf8mb4_unicode_ci AS account_code,
                    imp.received_at AS event_at,
                    CONVERT(CAST(NULL AS CHAR) USING utf8mb4) COLLATE utf8mb4_unicode_ci AS send_status,
-                   CONVERT(imp.process_status USING utf8mb4) COLLATE utf8mb4_unicode_ci AS process_status,
-                   CONVERT(imp.subject USING utf8mb4) COLLATE utf8mb4_unicode_ci AS subject,
-                   CONVERT(SUBSTRING(COALESCE(imp.cleaned_body, imp.body), 1, 200) USING utf8mb4) COLLATE utf8mb4_unicode_ci AS preview,
-                   CONVERT(imp.message_id USING utf8mb4) COLLATE utf8mb4_unicode_ci AS message_id,
-                   CONVERT(imp.in_reply_to USING utf8mb4) COLLATE utf8mb4_unicode_ci AS in_reply_to,
+                   CONVERT(imp.process_status USING utf8mb4) COLLATE utf8mb4_unicode_ci AS process_status$inboundDetails,
                    0 AS sent_flag,
                    0 AS failed_flag,
                    1 AS received_flag,
@@ -794,26 +961,37 @@ class MailboxConversationRepository(
                                   WHERE owner_access.username = :username
                                     AND owner_access.expert_contact_id = imp.expert_contact_id
                                     AND owner_access.access_level = 'FULL'))
-                        THEN 1 ELSE 0 END AS pending_flag$inboundBody
+                        THEN 1 ELSE 0 END AS pending_flag$inboundBody$delayedFlag
               FROM inbound_mail_processing imp
-             WHERE imp.expert_contact_id IS NOT NULL
+             WHERE imp.expert_contact_id IS NOT NULL${contactScopePredicate("imp", scope)}
                AND imp.sender_account_code IN (:accountCodes)
                AND (:accountCode IS NULL OR imp.sender_account_code = :accountCode)
         """.trimIndent()
     }
 
     /** UI identity survives retries and success; real records remain available to reviewContext. */
-    private fun uiMessageUnionSql(includeBody: Boolean): String {
-        val body = if (includeBody) """,
-            CONVERT(j.text_body USING utf8mb4) COLLATE utf8mb4_unicode_ci AS body,
-            CONVERT(j.text_body USING utf8mb4) COLLATE utf8mb4_unicode_ci AS cleaned_body""" else ""
+    private fun uiMessageUnionSql(
+        includeBody: Boolean,
+        includeDetails: Boolean = true,
+        scope: ContactScope = ContactScope.ALL
+    ): String {
+        val details = if (includeDetails) {
+            """,
+                   CONVERT(j.subject USING utf8mb4) COLLATE utf8mb4_unicode_ci,
+                   CONVERT(SUBSTRING(j.text_body, 1, 200) USING utf8mb4) COLLATE utf8mb4_unicode_ci,
+                   CONVERT(mr.message_id USING utf8mb4) COLLATE utf8mb4_unicode_ci,
+                   CONVERT(mr.in_reply_to USING utf8mb4) COLLATE utf8mb4_unicode_ci"""
+        } else ""
+        val body = if (includeBody) {
+            """,
+                   CONVERT(j.text_body USING utf8mb4) COLLATE utf8mb4_unicode_ci AS body,
+                   CONVERT(j.text_body USING utf8mb4) COLLATE utf8mb4_unicode_ci AS cleaned_body"""
+        } else ""
+        val joinMailRecord = if (includeDetails) {
+            "\n              LEFT JOIN mail_record mr ON mr.mail_send_attempt_id = j.send_attempt_id"
+        } else ""
         return """
-            SELECT r.*, 0 AS delayed_waiting_flag
-              FROM (${rawMailUnionSql(includeBody)}) r
-             WHERE r.source_rank <> 1 OR NOT EXISTS (
-                 SELECT 1 FROM mail_record linked
-                 JOIN delayed_manual_reply job ON job.send_attempt_id=linked.mail_send_attempt_id
-                 WHERE linked.id=r.id)
+            ${rawMailUnionSql(includeBody = includeBody, includeDetails = includeDetails, scope = scope, excludeDelayed = true)}
             UNION ALL
             SELECT j.expert_contact_id, 3,
                    CONVERT('DELAYED_MANUAL_REPLY' USING utf8mb4) COLLATE utf8mb4_unicode_ci,
@@ -822,19 +1000,14 @@ class MailboxConversationRepository(
                    CONVERT(j.account_code USING utf8mb4) COLLATE utf8mb4_unicode_ci,
                    FROM_UNIXTIME(j.created_at_ms / 1000.0),
                    CONVERT(j.status USING utf8mb4) COLLATE utf8mb4_unicode_ci,
-                   CONVERT(CAST(NULL AS CHAR) USING utf8mb4) COLLATE utf8mb4_unicode_ci,
-                   CONVERT(j.subject USING utf8mb4) COLLATE utf8mb4_unicode_ci,
-                   CONVERT(SUBSTRING(j.text_body,1,200) USING utf8mb4) COLLATE utf8mb4_unicode_ci,
-                   CONVERT(mr.message_id USING utf8mb4) COLLATE utf8mb4_unicode_ci,
-                   CONVERT(mr.in_reply_to USING utf8mb4) COLLATE utf8mb4_unicode_ci,
-                   CASE WHEN j.status='SENT' THEN 1 ELSE 0 END,
-                   CASE WHEN j.status IN ('FAILED','UNKNOWN') THEN 1 ELSE 0 END,
+                   CONVERT(CAST(NULL AS CHAR) USING utf8mb4) COLLATE utf8mb4_unicode_ci$details,
+                   CASE WHEN j.status = 'SENT' THEN 1 ELSE 0 END,
+                   CASE WHEN j.status IN ('FAILED', 'UNKNOWN') THEN 1 ELSE 0 END,
                    0, 0$body,
-                   CASE WHEN j.status IN ('WAITING','SENDING') THEN 1 ELSE 0 END
-              FROM delayed_manual_reply j
-              LEFT JOIN mail_record mr ON mr.mail_send_attempt_id=j.send_attempt_id
-             WHERE j.account_code IN (:accountCodes)
-               AND (:accountCode IS NULL OR j.account_code=:accountCode)
+                   CASE WHEN j.status IN ('WAITING', 'SENDING') THEN 1 ELSE 0 END
+              FROM delayed_manual_reply j$joinMailRecord
+             WHERE j.account_code IN (:accountCodes)${contactScopePredicate("j", scope)}
+               AND (:accountCode IS NULL OR j.account_code = :accountCode)
         """.trimIndent()
     }
 
@@ -872,8 +1045,8 @@ class MailboxConversationRepository(
             EXISTS (
                 SELECT 1 FROM mail_record mro
                  WHERE mro.direction = 'OUTBOUND'
-                   AND NOT EXISTS (SELECT 1 FROM delayed_manual_reply j WHERE j.send_attempt_id=mro.mail_send_attempt_id)
-                   AND mro.expert_contact_id = u.expert_contact_id
+                   AND (mro.mail_send_attempt_id IS NULL OR NOT EXISTS (SELECT 1 FROM delayed_manual_reply j WHERE j.send_attempt_id=mro.mail_send_attempt_id))
+                   AND mro.expert_contact_id = ec.id
                    AND mro.sender_account_code IN (:accountCodes)
                    AND (:accountCode IS NULL OR mro.sender_account_code = :accountCode)
                    AND (:startTime IS NULL OR COALESCE(mro.sent_at, mro.created_at) >= :startTime)
@@ -887,7 +1060,7 @@ class MailboxConversationRepository(
             ) OR EXISTS (
                 SELECT 1 FROM delayed_manual_reply j
                 JOIN mail_send_attempt attempt ON attempt.id=j.send_attempt_id
-                 WHERE j.expert_contact_id=u.expert_contact_id
+                 WHERE j.expert_contact_id=ec.id
                    AND j.account_code IN (:accountCodes)
                    AND (:accountCode IS NULL OR j.account_code=:accountCode)
                    AND (:startTime IS NULL OR FROM_UNIXTIME(j.created_at_ms / 1000.0)>=:startTime)
@@ -903,7 +1076,7 @@ class MailboxConversationRepository(
             """
             EXISTS (
                 SELECT 1 FROM inbound_mail_processing impi
-                 WHERE impi.expert_contact_id = u.expert_contact_id
+                 WHERE impi.expert_contact_id = ec.id
                    AND impi.sender_account_code IN (:accountCodes)
                    AND (:accountCode IS NULL OR impi.sender_account_code = :accountCode)
                    AND (:startTime IS NULL OR impi.received_at >= :startTime)
@@ -1007,14 +1180,14 @@ class MailboxConversationRepository(
             clauses += """
                 EXISTS (
                     SELECT 1 FROM meeting_calendar_event mce_filter
-                     WHERE mce_filter.expert_contact_id = u.expert_contact_id
+                     WHERE mce_filter.expert_contact_id = ec.id
                        AND mce_filter.status = 'ACTIVE')
             """.trimIndent()
         } else if (filter.meetingFilter == "NO_MEETING") {
             clauses += """
                 NOT EXISTS (
                     SELECT 1 FROM meeting_calendar_event mce_filter
-                     WHERE mce_filter.expert_contact_id = u.expert_contact_id
+                     WHERE mce_filter.expert_contact_id = ec.id
                        AND mce_filter.status = 'ACTIVE')
             """.trimIndent()
         }
@@ -1037,7 +1210,7 @@ class MailboxConversationRepository(
             (:followed = 0 OR EXISTS (
                 SELECT 1 FROM expert_follow eff
                  WHERE eff.username = :username
-                   AND eff.expert_contact_id = u.expert_contact_id
+                   AND eff.expert_contact_id = ec.id
                    AND eff.progress_status = 'FOLLOWING'))
         """.trimIndent()
         // 01 (I-4)：已提供与跟进中同层、互斥（同一行 progress_status 只能取一个值），
@@ -1047,7 +1220,7 @@ class MailboxConversationRepository(
             (:providedOnly = 0 OR EXISTS (
                 SELECT 1 FROM expert_follow ef_provided
                  WHERE ef_provided.username = :username
-                   AND ef_provided.expert_contact_id = u.expert_contact_id
+                   AND ef_provided.expert_contact_id = ec.id
                    AND ef_provided.progress_status = 'PROVIDED'))
         """.trimIndent()
         // 01 (I-4)：挂起/待答复归类与关注/待处理同层，OR 组外再 AND（q/followed 不可被绕过）。
@@ -1059,7 +1232,7 @@ class MailboxConversationRepository(
                 EXISTS (
                     SELECT 1 FROM expert_mailbox_suspension ems_suspended
                      WHERE ems_suspended.username = :username
-                       AND ems_suspended.expert_contact_id = u.expert_contact_id
+                       AND ems_suspended.expert_contact_id = ec.id
                        AND ems_suspended.hold_type = 'SUSPENDED')
             """.trimIndent()
         }
@@ -1068,7 +1241,7 @@ class MailboxConversationRepository(
                 EXISTS (
                     SELECT 1 FROM expert_mailbox_suspension ems_awaiting
                      WHERE ems_awaiting.username = :username
-                       AND ems_awaiting.expert_contact_id = u.expert_contact_id
+                       AND ems_awaiting.expert_contact_id = ec.id
                        AND ems_awaiting.hold_type = 'AWAITING_REPLY')
             """.trimIndent()
         }
@@ -1077,7 +1250,7 @@ class MailboxConversationRepository(
                 NOT EXISTS (
                     SELECT 1 FROM expert_mailbox_suspension ems_not_suspended
                      WHERE ems_not_suspended.username = :username
-                       AND ems_not_suspended.expert_contact_id = u.expert_contact_id)
+                       AND ems_not_suspended.expert_contact_id = ec.id)
             """.trimIndent()
         }
         if (filter.staleFollowUpOnly) {
@@ -1085,13 +1258,13 @@ class MailboxConversationRepository(
                 EXISTS (
                     SELECT 1 FROM expert_follow ef_stale
                      WHERE ef_stale.username = :username
-                       AND ef_stale.expert_contact_id = u.expert_contact_id
+                       AND ef_stale.expert_contact_id = ec.id
                        AND ef_stale.progress_status = 'FOLLOWING')
             """.trimIndent()
             clauses += """
                 EXISTS (
                     SELECT 1 FROM inbound_mail_processing imp_stale_has
-                     WHERE imp_stale_has.expert_contact_id = u.expert_contact_id
+                     WHERE imp_stale_has.expert_contact_id = ec.id
                        AND (imp_stale_has.reason_type IS NULL OR imp_stale_has.reason_type <> 'AUTO_RESPONSE'
                             OR imp_stale_has.resolved_at IS NOT NULL)
                        AND imp_stale_has.sender_account_code IN (:accountCodes)
@@ -1100,7 +1273,7 @@ class MailboxConversationRepository(
             clauses += """
                 NOT EXISTS (
                     SELECT 1 FROM inbound_mail_processing imp_stale_recent
-                     WHERE imp_stale_recent.expert_contact_id = u.expert_contact_id
+                     WHERE imp_stale_recent.expert_contact_id = ec.id
                        AND (imp_stale_recent.reason_type IS NULL OR imp_stale_recent.reason_type <> 'AUTO_RESPONSE'
                             OR imp_stale_recent.resolved_at IS NOT NULL)
                        AND imp_stale_recent.sender_account_code IN (:accountCodes)
@@ -1113,12 +1286,12 @@ class MailboxConversationRepository(
                 NOT EXISTS (
                     SELECT 1 FROM expert_follow ef_replied
                      WHERE ef_replied.username = :username
-                       AND ef_replied.expert_contact_id = u.expert_contact_id)
+                       AND ef_replied.expert_contact_id = ec.id)
             """.trimIndent()
             clauses += """
                 EXISTS (
                     SELECT 1 FROM mail_record mr_replied
-                     WHERE mr_replied.expert_contact_id = u.expert_contact_id
+                     WHERE mr_replied.expert_contact_id = ec.id
                        AND mr_replied.direction = 'OUTBOUND'
                        AND mr_replied.send_status = 'SENT'
                        AND mr_replied.sender_account_code IN (:accountCodes)
@@ -1127,7 +1300,7 @@ class MailboxConversationRepository(
             clauses += """
                 EXISTS (
                     SELECT 1 FROM inbound_mail_processing imp_replied
-                     WHERE imp_replied.expert_contact_id = u.expert_contact_id
+                     WHERE imp_replied.expert_contact_id = ec.id
                        AND (imp_replied.reason_type IS NULL OR imp_replied.reason_type <> 'AUTO_RESPONSE'
                             OR imp_replied.resolved_at IS NOT NULL)
                        AND imp_replied.sender_account_code IN (:accountCodes)
@@ -1135,7 +1308,7 @@ class MailboxConversationRepository(
                        AND imp_replied.id > COALESCE((
                            SELECT erd.last_inbound_id FROM expert_replied_dismissal erd
                             WHERE erd.username = :username
-                              AND erd.expert_contact_id = u.expert_contact_id
+                              AND erd.expert_contact_id = ec.id
                        ), 0))
             """.trimIndent()
         }
@@ -1152,7 +1325,7 @@ class MailboxConversationRepository(
                 EXISTS (
                     SELECT 1 FROM expert_mail_read_access emra
                      WHERE emra.username = :username
-                       AND emra.expert_contact_id = u.expert_contact_id)
+                       AND emra.expert_contact_id = ec.id)
             """.trimIndent()
         }
         return clauses.joinToString("\n   AND ")

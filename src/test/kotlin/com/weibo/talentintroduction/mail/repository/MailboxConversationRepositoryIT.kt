@@ -1353,6 +1353,41 @@ class MailboxConversationRepositoryIT {
             "撤销后同一请求周期之后的读取立即不可见（无缓存）")
     }
 
+    @Test
+    fun `chipCounts matches separate countConversations for pending awaitingReply and suspended`() {
+        // contact 1: pending (MANUAL_REVIEW, not held)
+        insertProcessing(1, "acc-a", 9101, "MANUAL_REVIEW", "Pending 1", "2026-10-01 10:00:00", "m-9101", "alice@example.org", owner = "admin")
+        // contact 2: held as AWAITING_REPLY even though it also has MANUAL_REVIEW (must count as awaitingReply, NOT pending)
+        insertProcessing(2, "acc-a", 9102, "MANUAL_REVIEW", "Awaiting 2", "2026-10-01 10:05:00", "m-9102", "bob@example.org", owner = "admin")
+        jdbcTemplate.update(
+            "INSERT INTO expert_mailbox_suspension (username, expert_contact_id, reason, hold_type) " +
+                "VALUES ('admin', 2, 'waiting', 'AWAITING_REPLY')"
+        )
+        // contact 3: held as SUSPENDED with outbound only
+        insertOutbound(3, "acc-a", "INTRODUCTION", "SENT", "Intro 3", "2026-10-01 10:10:00")
+        jdbcTemplate.update(
+            "INSERT INTO expert_mailbox_suspension (username, expert_contact_id, reason, hold_type) " +
+                "VALUES ('admin', 3, 'paused', 'SUSPENDED')"
+        )
+        // contact 4: processed only (not in any of the 3 chips)
+        insertProcessing(4, "acc-b", 9104, "PROCESSED", "Done 4", "2026-10-01 10:15:00", "m-9104", "dan@example.org", owner = "admin")
+
+        val base = emptyFilter()
+        val chips = repository.chipCounts("admin", base)
+        assertEquals(repository.countConversations("admin", base.copy(pendingOnly = true)), chips.pending)
+        assertEquals(repository.countConversations("admin", base.copy(awaitingReplyOnly = true)), chips.awaitingReply)
+        assertEquals(repository.countConversations("admin", base.copy(suspendedOnly = true)), chips.suspended)
+        assertEquals(1L, chips.pending)
+        assertEquals(1L, chips.awaitingReply)
+        assertEquals(1L, chips.suspended)
+
+        val scoped = base.copy(accountCode = "acc-b")
+        val scopedChips = repository.chipCounts("admin", scoped)
+        assertEquals(0L, scopedChips.pending)
+        assertEquals(0L, scopedChips.awaitingReply)
+        assertEquals(0L, scopedChips.suspended)
+    }
+
     // ------------------------------------------------------------------
     // 工具
     // ------------------------------------------------------------------

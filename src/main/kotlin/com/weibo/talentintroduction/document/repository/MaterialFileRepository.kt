@@ -33,6 +33,18 @@ class MaterialFileRepository(private val jdbc: JdbcTemplate, private val mapper:
     fun isDerived(id: Long): Boolean = jdbc.queryForObject(
         "SELECT COUNT(*) FROM expert_material_file WHERE attachment_id=? AND parent_attachment_id IS NOT NULL", Long::class.java, id)!! > 0
 
+    /** 批量查询已删除或派生（应排除于原消息附件列表）的 attachment_id 集合，避免 timeline 逐附件 N+1。 */
+    fun excludedAttachmentIds(attachmentIds: Collection<Long>): Set<Long> {
+        val ids = attachmentIds.distinct()
+        if (ids.isEmpty()) return emptySet()
+        val placeholders = ids.joinToString(",") { "?" }
+        return jdbc.query(
+            "SELECT attachment_id FROM expert_material_file WHERE attachment_id IN ($placeholders) AND (deleted_at IS NOT NULL OR parent_attachment_id IS NOT NULL)",
+            { rs, _ -> rs.getLong("attachment_id") },
+            *ids.toTypedArray()
+        ).toSet()
+    }
+
     fun ensure(id: Long) { jdbc.update("INSERT IGNORE INTO expert_material_file (attachment_id,tags_json) VALUES (?, '[]')", id) }
     fun lock(id: Long) { jdbc.queryForObject("SELECT attachment_id FROM expert_material_file WHERE attachment_id=? FOR UPDATE", Long::class.java, id) }
     fun edit(id: Long, name: String, note: String, tags: List<String>) {
