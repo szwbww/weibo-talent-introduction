@@ -34,13 +34,15 @@ data class MailReplyDraftAttachmentItem(
     val contentType: String = "", val byteLength: Long = 0, val sha256: String = "", val error: String? = null
 )
 data class MailReplyDraftAttachments(val revision: Long = 0, val items: List<MailReplyDraftAttachmentItem> = emptyList())
+data class MailReplyDraftRecommendedSendTime(val beijingTime: String = "", val localTime: String = "", val reason: String = "")
 data class MailReplyDraftContext(
     val schemaVersion: Int = 1, val qa: MailReplyDraftQa? = null, val requestId: String? = null,
     val meeting: MailReplyDraftMeeting? = null, val meetingAccountCode: String? = null,
     val followUpAnchorMailRecordId: Long? = null, val outboundAttachmentDraft: MailReplyDraftAttachments? = null,
     val recipientEmail: String? = null,
     val initialSenderAccountCode: String? = null,
-    val cc: List<String> = emptyList()
+    val cc: List<String> = emptyList(),
+    val recommendedSendTime: MailReplyDraftRecommendedSendTime? = null
 )
 data class MailReplyDraftContent(val subject: String = "", val html: String = "", val text: String = "", val context: MailReplyDraftContext = MailReplyDraftContext())
 data class MailReplyDraftSaveRequest(val expectedVersion: Long, val content: MailReplyDraftContent, val reopen: Boolean = false)
@@ -112,6 +114,15 @@ object MailReplyDraftContextCodec {
             }
         }
         if (context.schemaVersion != 1) invalid("不支持的草稿 schemaVersion")
+        context.recommendedSendTime?.let { rec ->
+            val bj = rec.beijingTime.trim()
+            val loc = rec.localTime.trim()
+            val reason = rec.reason.trim()
+            if (bj.isEmpty() || loc.isEmpty() || bj.length > 120 || loc.length > 120 || reason.length > 300 ||
+                bj.any(Char::isISOControl) || loc.any(Char::isISOControl) || reason.any(Char::isISOControl)) {
+                invalid("非法推荐发送时间")
+            }
+        }
         val attachments = context.outboundAttachmentDraft ?: return
         if (attachments.revision < 0 || attachments.items.size > MAX_FILES || attachments.items.map { it.key }.distinct().size != attachments.items.size) invalid("非法附件快照")
         if (attachments.items.any { it.key.isBlank() || it.state !in setOf("ready", "uploading", "failed") || it.byteLength < 0 || (it.state == "ready" && it.id.isNullOrBlank()) }) invalid("非法附件快照")

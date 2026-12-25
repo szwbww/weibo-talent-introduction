@@ -198,6 +198,18 @@ def sanitize_context(raw_ctx: Optional[Dict[str, Any]], fallback_recipient: Opti
             saved_meeting["preview"] = None
 
     anchor = ctx.get("followUpAnchorMailRecordId")
+    raw_rec = ctx.get("recommendedSendTime")
+    recommended_send_time = None
+    if isinstance(raw_rec, dict):
+        bj = str(raw_rec.get("beijingTime") or "").strip()
+        loc = str(raw_rec.get("localTime") or "").strip()
+        rsn = str(raw_rec.get("reason") or "").strip()
+        if bj and loc:
+            recommended_send_time = {
+                "beijingTime": bj,
+                "localTime": loc,
+                "reason": rsn,
+            }
     return {
         "schemaVersion": 1,
         "recipientEmail": None,
@@ -207,6 +219,7 @@ def sanitize_context(raw_ctx: Optional[Dict[str, Any]], fallback_recipient: Opti
         "meeting": saved_meeting,
         "meetingAccountCode": ctx.get("meetingAccountCode") or "",
         "followUpAnchorMailRecordId": int(anchor) if anchor is not None else None,
+        "recommendedSendTime": recommended_send_time,
         "outboundAttachmentDraft": {
             "revision": att_revision,
             "items": att_items,
@@ -255,6 +268,8 @@ def build_save_payload(
     plain_text: str,
     uploaded_attachments: Optional[List[Dict[str, Any]]] = None,
     clear_attachments: bool = False,
+    recommended_send_time: Optional[Dict[str, str]] = None,
+    clear_recommended_send_time: bool = False,
 ) -> Dict[str, Any]:
     detail = current_detail or {}
     version = int(detail.get("version") or 0)
@@ -275,6 +290,15 @@ def build_save_payload(
 
     latest_expert_email = str(detail.get("expertEmail") or "").strip() or None
     ctx = sanitize_context(raw_ctx, fallback_recipient=latest_expert_email)
+    if clear_recommended_send_time:
+        ctx["recommendedSendTime"] = None
+    elif recommended_send_time is not None:
+        bj = str(recommended_send_time.get("beijingTime") or "").strip()
+        loc = str(recommended_send_time.get("localTime") or "").strip()
+        rsn = str(recommended_send_time.get("reason") or "").strip()
+        if not bj or not loc:
+            raise ValueError("推荐发送时间需同时提供 beijingTime 与 localTime")
+        ctx["recommendedSendTime"] = {"beijingTime": bj, "localTime": loc, "reason": rsn}
     if clear_attachments:
         att_block = ctx["outboundAttachmentDraft"]
         if att_block.get("items"):
@@ -1064,12 +1088,24 @@ def cmd_save_draft(args: argparse.Namespace) -> None:
                 continue
             uploaded_attachments.append(client.upload_outbound_attachment(target["contactId"], fp))
 
+    rec_bj = str(getattr(args, "recommended_send_beijing", "") or "").strip()
+    rec_loc = str(getattr(args, "recommended_send_local", "") or "").strip()
+    rec_reason = str(getattr(args, "recommended_send_reason", "") or "").strip()
+    clear_rec = bool(getattr(args, "clear_recommended_send_time", False))
+    rec_obj: Optional[Dict[str, str]] = None
+    if not clear_rec and (rec_bj or rec_loc or rec_reason):
+        if not rec_bj or not rec_loc:
+            raise SystemExit("写入推荐发送时间需同时提供 --recommended-send-beijing 与 --recommended-send-local")
+        rec_obj = {"beijingTime": rec_bj, "localTime": rec_loc, "reason": rec_reason}
+
     payload = build_save_payload(
         current_detail=current_detail,
         subject=args.subject or "",
         plain_text=body_text,
         uploaded_attachments=uploaded_attachments,
         clear_attachments=bool(getattr(args, "clear_attachments", False)),
+        recommended_send_time=rec_obj,
+        clear_recommended_send_time=clear_rec,
     )
     saved = client.request_json("PUT", target_path, payload)
     saved_items = (
@@ -1171,6 +1207,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_save.add_argument("--body-file", default="", help="Path to plain-text draft file (optional if only attaching files)")
     p_save.add_argument("--attach", action="append", default=[], help="Local file path to upload & attach (repeatable)")
     p_save.add_argument("--clear-attachments", action="store_true", help="Clear existing outbound attachments from the draft")
+    p_save.add_argument("--recommended-send-beijing", default="", help="Optional recommended Beijing send time, e.g. 12-28（周一）16:00")
+    p_save.add_argument("--recommended-send-local", default="", help="Optional recommended expert local send time, e.g. 12-28（周一）09:00（贝尔格莱德）")
+    p_save.add_argument("--recommended-send-reason", default="", help="Optional short rationale for the recommended send time")
+    p_save.add_argument("--clear-recommended-send-time", action="store_true", help="Clear existing recommendedSendTime from the draft")
     p_save.add_argument("--env-file", default=argparse.SUPPRESS, help="Optional path to .env.mailbot")
     p_save.set_defaults(func=cmd_save_draft)
     return parser

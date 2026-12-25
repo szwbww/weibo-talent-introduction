@@ -192,6 +192,24 @@
         return true;
     }
 
+    function normalizeRecommendedSendTime(raw) {
+        if (!raw || typeof raw !== "object") return null;
+        const beijingTime = typeof raw.beijingTime === "string" ? raw.beijingTime.trim() : "";
+        const localTime = typeof raw.localTime === "string" ? raw.localTime.trim() : "";
+        const reason = typeof raw.reason === "string" ? raw.reason.trim() : "";
+        if (!beijingTime || !localTime) return null;
+        return { beijingTime, localTime, reason };
+    }
+
+    function formatRecommendedSendTime(draft) {
+        const rec = normalizeRecommendedSendTime(draft && draft.recommendedSendTime);
+        if (!rec) return { text: "", title: "" };
+        return {
+            text: `推荐发送时间：北京 ${rec.beijingTime} / 当地 ${rec.localTime}`,
+            title: rec.reason || ""
+        };
+    }
+
     function draftContent(draft) {
         const d = draft || {};
         const attachments = d.outboundAttachmentDraft || { revision: 0, items: [] };
@@ -209,6 +227,7 @@
             if (savedMeeting.preview) savedMeeting.preview.attachment = meeting.preview.attachment
                 ? pick(meeting.preview.attachment, ["filename", "contentType", "icsText", "byteLength", "sha256", "semanticSha256"]) : null;
         }
+        const recommendedSendTime = normalizeRecommendedSendTime(d.recommendedSendTime);
         return { subject: d.subject || "", html: d.html || "", text: d.text || "", context: {
             schemaVersion: 1, recipientEmail: d.recipientEmail || null,
             initialSenderAccountCode: d.initialSenderAccountCode || null,
@@ -217,6 +236,7 @@
                 ragCorpusFingerprint: d.qa.ragCorpusFingerprint || "", baselineText: d.qa.baselineText || "" } : null,
             requestId: d.requestId || null, meeting: savedMeeting, meetingAccountCode: d.meetingAccountCode || "",
             followUpAnchorMailRecordId: d.followUpAnchorMailRecordId == null ? null : Number(d.followUpAnchorMailRecordId),
+            recommendedSendTime,
             outboundAttachmentDraft: { revision: Number(attachments.revision) || 0, items: (attachments.items || []).map((item) => ({
                 key: String(item.key), state: item.state, id: item.id == null ? null : String(item.id),
                 filename: item.filename || "", contentType: item.contentType || "", byteLength: Number(item.byteLength) || 0,
@@ -7415,6 +7435,8 @@
             const templateFollowButton = isOutbound && !isExternal && !delegated
                 ? `<button class="button" type="button" data-action="mc-template-follow" data-contact-id="${escapeText(instance.selectedContactId)}">选择模板发送跟进邮件</button>`
                 : "";
+            const recTiming = formatRecommendedSendTime(draft);
+            const recTimingHtml = `<div class="mc-recommended-send-time" data-role="recommended-send-time"${recTiming.text ? "" : " hidden"}${recTiming.title ? ` title="${escapeText(recTiming.title)}"` : ""}>${escapeText(recTiming.text)}</div>`;
             // 会议确认只用于真实来信目标（inbound）：组件在场且非 outbound 才渲染会议 UI。
             const ui = meetingEnabled() && !isOutbound;
             let editorContent = "";
@@ -7514,7 +7536,10 @@
                         <button class="button danger" type="button" data-action="mc-discard-draft">放弃草稿</button>
                     </div>
                     <div class="mc-compose-footer">
-                        <span data-role="target-info">${isRestrictedAdmin() ? (canCurrentDraftSendForRestrictedAdmin(draft) ? "会议邀请已就绪，可直接发送" : "当前账号仅可更新草稿，或通过「会议确认」发送会议邀请") : (delegated ? (isInitial ? "当前专家首次发信" : "当前专家人工回复") : (isInitial ? targetInfo : `回复账号与目标来信信息：${targetInfo}`))}</span>
+                        <div class="mc-compose-footer-info">
+                            ${recTimingHtml}
+                            <span data-role="target-info">${isRestrictedAdmin() ? (canCurrentDraftSendForRestrictedAdmin(draft) ? "会议邀请已就绪，可直接发送" : "当前账号仅可更新草稿，或通过「会议确认」发送会议邀请") : (delegated ? (isInitial ? "当前专家首次发信" : "当前专家人工回复") : (isInitial ? targetInfo : `回复账号与目标来信信息：${targetInfo}`))}</span>
+                        </div>
                         ${isRestrictedAdmin() ? "" : templateFollowButton}
                         <button class="button primary" type="button" data-action="mc-send-manual"${isRestrictedAdmin() && !canCurrentDraftSendForRestrictedAdmin(draft) ? " hidden disabled" : ""}>${isRestrictedAdmin() ? "发送会议邀请" : (isInitial ? "发送首次邮件" : "发送人工回复")}</button>
                     </div>
@@ -9001,6 +9026,10 @@
             const meetingAccountCode = accountPatch
                 ? String(patch.meetingAccountCode || "")
                 : (existing && existing.meetingAccountCode != null ? String(existing.meetingAccountCode) : "");
+            const hasTimingPatch = Object.prototype.hasOwnProperty.call(patch, "recommendedSendTime");
+            const recommendedSendTime = hasTimingPatch
+                ? normalizeRecommendedSendTime(patch.recommendedSendTime)
+                : normalizeRecommendedSendTime(existing && existing.recommendedSendTime);
             setDraft(key, {
                 subject: values.subject,
                 html: values.html,
@@ -9013,6 +9042,7 @@
                 meeting,
                 meetingAccountCode,
                 followUpAnchorMailRecordId: anchor,
+                recommendedSendTime,
                 // fast-p 07（I-2）：通用附件是同一份草稿的字段，重建写点必须显式保留
                 // （会议填入/采用草稿/程序性重存都不得清附件）。
                 outboundAttachmentDraft: existing && existing.outboundAttachmentDraft

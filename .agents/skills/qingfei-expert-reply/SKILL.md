@@ -109,7 +109,7 @@ description: Use for Qingfei / Qiming weekly outreach selection, shortlist revie
 1. **硬性门禁**：拟好或修改好英文草稿后，**绝不能自动写回后台草稿**。在回复末尾简短询问用户是否确认将该版本写入收发件箱草稿（或继续微调）。
 2. 只有当用户明确回复确认指令（如“确认更新草稿”、“写入系统草稿”、“保存草稿”）时，才执行写入：
    - 写入前核对目标：`contactId`、草稿类型（有待处理来信时为 `INBOUND` + 对应 `processingId` + `accountScope`；无来信跟进时为 `OUTBOUND` + `accountScope`）、沿用主题 `subject`。
-   - 将确认好的纯文本正文写入临时文件并调用（如需一并挂载本地附件，可重复传 `--attach "<FILE_PATH>"`，自动通过 `POST /api/mail/conversations/{contactId}/outbound-attachments` 上传并写入草稿）：
+   - 将确认好的纯文本正文写入临时文件并调用（如需一并挂载本地附件，可重复传 `--attach "<FILE_PATH>"`，自动通过 `POST /api/mail/conversations/{contactId}/outbound-attachments` 上传并写入草稿；如已结合历史对话时间与专家所在地假期推算出适合发送的时间，可一并传 `--recommended-send-beijing`、`--recommended-send-local` 及可选 `--recommended-send-reason`，无法确定时不强行填写）：
      ```bash
      python3 /Users/lukai/IdeaProjects/weibo-talent-introduction/.agents/skills/qingfei-expert-reply/scripts/mailbox_bot.py save-draft \
        --contact-id <ID> \
@@ -118,7 +118,8 @@ description: Use for Qingfei / Qiming weekly outreach selection, shortlist revie
        --account-scope "<ACCOUNT_CODE>" \
        --subject "<SUBJECT>" \
        --body-file "<TEMP_BODY_TXT>" \
-       [--attach "<FILE_1>" --attach "<FILE_2>" | --clear-attachments]
+       [--attach "<FILE_1>" --attach "<FILE_2>" | --clear-attachments] \
+       [--recommended-send-beijing "<BEIJING_TIME>" --recommended-send-local "<LOCAL_TIME>" [--recommended-send-reason "<REASON>"] | --clear-recommended-send-time]
      ```
    - 脚本会自动先读取当前草稿版本（`expectedVersion`）并保留已有附件（`outboundAttachmentDraft`）与会议块（`meeting`），再通过 `PUT /api/mail/mailbox/drafts/target` 保存。
    - 若返回 `409`（版本冲突或已在发送队列中），如实告知用户原因及当前后台草稿状态，绝不强行覆盖。

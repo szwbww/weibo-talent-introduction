@@ -807,3 +807,44 @@ describe("delayed replies retain authoritative saved drafts", () => {
         ctx.api.unmount();
     });
 });
+
+describe("recommendedSendTime renders in footer above target-info only when present", () => {
+    it("hides the line when absent, displays Beijing and local time when present, and preserves it on edit", async () => {
+        const emptyServer = H.createDraftServer();
+        emptyServer.seed("admin", inbound(), content("plain draft"));
+        const emptyCtx = await boot(emptyServer);
+        const hiddenNode = emptyCtx.host.querySelector('[data-role="recommended-send-time"]');
+        assert.ok(hiddenNode);
+        assert.equal(hiddenNode.hidden, true);
+        assert.equal(hiddenNode.textContent, "");
+        emptyCtx.api.unmount();
+
+        const server = H.createDraftServer();
+        server.seed("admin", inbound(), content("timed draft", {
+            context: {
+                schemaVersion: 1,
+                recommendedSendTime: {
+                    beijingTime: "12-28（周一）16:00",
+                    localTime: "12-28（周一）09:00（贝尔格莱德）",
+                    reason: "避开圣诞假期"
+                }
+            }
+        }));
+        const ctx = await boot(server);
+        const node = ctx.host.querySelector('[data-role="recommended-send-time"]');
+        assert.ok(node);
+        assert.equal(node.hidden, false);
+        assert.equal(node.textContent, "推荐发送时间：北京 12-28（周一）16:00 / 当地 12-28（周一）09:00（贝尔格莱德）");
+        assert.equal(node.getAttribute("title"), "避开圣诞假期");
+
+        editor(ctx).innerText = "edited timed draft";
+        H.inputEvent(editor(ctx));
+        await save(ctx);
+        assert.deepEqual(JSON.parse(JSON.stringify(read(server).content.context.recommendedSendTime)), {
+            beijingTime: "12-28（周一）16:00",
+            localTime: "12-28（周一）09:00（贝尔格莱德）",
+            reason: "避开圣诞假期"
+        });
+        ctx.api.unmount();
+    });
+});

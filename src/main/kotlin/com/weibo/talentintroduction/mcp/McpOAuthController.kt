@@ -66,7 +66,7 @@ class McpOAuthController(private val grants: McpGrants, private val tools: McpTo
     }
 
     private fun page(title: String, body: String, status: Int = 200) = ResponseEntity.status(status)
-        .contentType(MediaType.TEXT_HTML).cacheControl(CacheControl.noStore())
+        .contentType(MediaType(MediaType.TEXT_HTML, Charsets.UTF_8)).cacheControl(CacheControl.noStore())
         .header("Referrer-Policy","same-origin")
         .header("Content-Security-Policy","default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'")
         .body("""<!doctype html><html lang="zh"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -177,9 +177,10 @@ class McpOAuthController(private val grants: McpGrants, private val tools: McpTo
                 <p><label>Zoom 链接<br><input type="url" name="meetingZoomUrl" value="${esc(m?.zoomUrl.orEmpty())}" placeholder="https://us02web.zoom.us/j/..." style="width:100%"></label></p>
                 $clearBox</fieldset>"""
         } else ""
+        val clearTimingBox = if (view.hasRecommendedSendTime) """<p><label><input type="checkbox" name="clearRecommendedSendTime" value="1"> 移除推荐发送时间</label></p>""" else ""
         return page("审核草稿","<pre>${esc(view.summary)}</pre><p>保存会替换原草稿正文并清除旧 QA 绑定，不发送邮件。取消请关闭本页。</p>" +
             form(req,"/mcp/review/$id","""<label>追加企业介绍、合作方案等附件（单个 10 MB，总计 20 MB，最多 10 个）
-                <input type="file" name="files" multiple></label>$calendarFields<p><button name="decision" value="save">确认保存草稿</button></p>""",id,multipart=true))
+                <input type="file" name="files" multiple></label>$calendarFields$clearTimingBox<p><button name="decision" value="save">确认保存草稿</button></p>""",id,multipart=true))
     }
 
     @PostMapping("/mcp/review/{id}")
@@ -188,7 +189,8 @@ class McpOAuthController(private val grants: McpGrants, private val tools: McpTo
         return try {
             val files = (req as? org.springframework.web.multipart.MultipartHttpServletRequest)?.getFiles("files").orEmpty()
             val meeting = parseMeetingUpdate(req)
-            tools.save(id,files,meeting)
+            val clearTiming = req.getParameter("clearRecommendedSendTime") == "1"
+            tools.save(id,files,meeting,clearTiming)
             page("草稿已保存","未发送邮件。")
         } catch (e: AttachmentProblem) {
             page("附件待核对","<p>${esc(e.reason)}</p><a href=\"${grants.basePath}/mcp/review/${esc(id)}\">返回审核并重新选择文件</a>",422)

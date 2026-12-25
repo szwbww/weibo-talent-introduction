@@ -53,3 +53,7 @@ curl -i -H 'Content-Type: application/json' -d '{}' https://qingfei.szwbww.com/t
 需要随来信回复附上 Zoom 会议日历邀请（`.ics`）时，调用 `preview_draft` 传 `meeting`（`zoneId`、`startLocal`、`endLocal`、`zoomUrl`，可选 `mode`: `replace` 默认替换正文为系统 `MEETING_INVITATION` 模板，或 `append` 保留自定义正文并将模板会议块追加在末尾），或在审核页填写/修改对应字段（也可勾选移除已有日历附件）。服务端复用 `MeetingConfirmationService` 只读校验时区、时段与 Zoom 链接并生成 `.ics` 快照及会议正文块，预览返回 `calendarAttachment` 与 `renderedBody`，确认保存后在收发件箱可直接核对并带日历附件发送。日历附件仅支持回复专家来信的 `INBOUND` 草稿。
 
 企业介绍 PPT、合作方案等由管理员在审核页选择，可多选。单个文件最多 10 MB，合计最多 20 MB、10 个。正文识别出的随附文件名缺失、声明附带日历邀请却未填写会议信息、或声明附带文件但附件为空时，保存会提示补齐。英文识别无法覆盖所有表述，保存前仍需逐项核对文件与正文。MCP 不接受本地路径或远程下载地址。
+
+### 推荐发送时间（可选）
+
+`preview_draft` 可选传入 `recommendedSendTime`（`beijingTime`、`localTime`、可选 `reason`），由模型结合历史对话时间、专家所在地时区与当地假期自行推算；系统不自动生成。保存后在收发信箱底部发送栏左侧以纯文字展示（无值时不显示），审核页也支持勾选移除。

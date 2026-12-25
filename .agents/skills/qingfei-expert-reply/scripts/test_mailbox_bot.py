@@ -717,6 +717,42 @@ class MailboxBotUnitTest(unittest.TestCase):
         )
         mock_client.list_inbound_attachments.assert_called_once_with(1421, source="INBOUND_PROCESSING")
 
+    def test_build_save_payload_sets_preserves_and_clears_recommended_send_time(self):
+        created = self.bot.build_save_payload(
+            current_detail={"version": 0, "state": None, "expertEmail": "a@example.org"},
+            subject="Re: Hello",
+            plain_text="Hello there.",
+            recommended_send_time={
+                "beijingTime": "12-28（周一）16:00",
+                "localTime": "12-28（周一）09:00（贝尔格莱德）",
+                "reason": "避开圣诞假期",
+            },
+        )
+        self.assertEqual(
+            created["content"]["context"]["recommendedSendTime"],
+            {
+                "beijingTime": "12-28（周一）16:00",
+                "localTime": "12-28（周一）09:00（贝尔格莱德）",
+                "reason": "避开圣诞假期",
+            },
+        )
+        preserved = self.bot.build_save_payload(
+            current_detail={"version": 1, "state": "ACTIVE", "content": created["content"]},
+            subject="Re: Hello",
+            plain_text="Updated body.",
+        )
+        self.assertEqual(
+            preserved["content"]["context"]["recommendedSendTime"],
+            created["content"]["context"]["recommendedSendTime"],
+        )
+        cleared = self.bot.build_save_payload(
+            current_detail={"version": 2, "state": "ACTIVE", "content": created["content"]},
+            subject="Re: Hello",
+            plain_text="Updated body.",
+            clear_recommended_send_time=True,
+        )
+        self.assertIsNone(cleared["content"]["context"]["recommendedSendTime"])
+
 
 if __name__ == "__main__":
     unittest.main()

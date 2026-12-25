@@ -435,4 +435,72 @@ class McpIntegrationTest {
             ))
         }
     }
+
+    @Test
+    fun recommendedSendTimePreviewReviewSaveAndClear() {
+        configure("/talent")
+        val code = grants.issue(Consent("state",challenge,permissions.joinToString(" "),now()+300))
+        val access = grants.exchange(secret,mapOf("code" to code,"code_verifier" to verifier,
+            "grant_type" to "authorization_code","redirect_uri" to callback))["access_token"].toString()
+        val g = grants.bearer(access)!!
+        val row = ConversationItemResponse(42,"Ada","a@example.org","",null,listOf("X"),false,
+            1,0,0,1,false,null,ConversationLatestInboundItem(11,"X",null,"today"),0)
+        Mockito.doReturn(ConversationListResponse(listOf(row),1,0,20)).`when`(conversations)
+            .listConversations(OWNER,"Ada",false,false,false,false,null,null,null,null,null,null,null,null,0,20)
+        val m = ConversationMessageItemResponse("INBOUND_PROCESSING",11,42,"INBOUND","X","Hello",
+            "Question",null,"today",null,null,0,emptyList(),null,null)
+        Mockito.doReturn(ConversationMessageListResponse(listOf(m),null,false)).`when`(conversations)
+            .listMessages(42,null,null,50,OWNER)
+        val target = MailReplyDraftTarget(42,MailReplyDraftKind.INBOUND,11,"X")
+        Mockito.doReturn(MailReplyDraftDetail(version=1)).`when`(drafts).getTarget(OWNER,target)
+
+        fun callMap(name: String, args: Map<String,Any>) =
+            mapper.valueToTree<com.fasterxml.jackson.databind.JsonNode>(tools.call(g,name,mapper.valueToTree(args)))
+
+        val handle = callMap("search_experts",mapOf("query" to "Ada"))["items"][0]["handle"].asText()
+        val replyCtx = callMap("get_reply_context",mapOf("handle" to handle))
+        assertTrue(replyCtx["nowBeijing"].asText().isNotBlank())
+        assertTrue(replyCtx["draftRecommendedSendTime"].isNull)
+
+        // 1. preview_draft with recommendedSendTime renders on review page and persists to draft
+        val res = callMap("preview_draft",mapOf(
+            "contextId" to replyCtx["contextId"].asText(),
+            "subject" to "Re: Hello",
+            "body" to "Thank you for your reply.",
+            "recommendedSendTime" to mapOf(
+                "beijingTime" to "12-28（周一）16:00",
+                "localTime" to "12-28（周一）09:00（贝尔格莱德）",
+                "reason" to "避开圣诞假期"
+            )
+        ))
+        assertEquals("12-28（周一）16:00",res["recommendedSendTime"]["beijingTime"].asText())
+        assertEquals("12-28（周一）09:00（贝尔格莱德）",res["recommendedSendTime"]["localTime"].asText())
+
+        val reviewPath = context + "/mcp/review/" + res["reviewUrl"].asText().substringAfterLast("/")
+        val html = mvc.perform(get(reviewPath).contextPath(context).session(session)).andReturn().response.getContentAsString(Charsets.UTF_8)
+        assertTrue(html.contains("推荐发送时间 北京 12-28（周一）16:00 / 当地 12-28（周一）09:00（贝尔格莱德）（避开圣诞假期）"))
+        assertTrue(html.contains("name=\"clearRecommendedSendTime\""))
+        val csrf = Regex("""name="csrf" value="([^"]+)"""").find(html)!!.groupValues[1]
+        assertEquals(200,mvc.perform(multipart(reviewPath).contextPath(context).session(session).header("Origin",origin)
+            .param("csrf",csrf).param("decision","save")).andReturn().response.status)
+        val saved = Mockito.mockingDetails(drafts).invocations.last { it.method.name == "save" }.arguments[2] as MailReplyDraftSaveRequest
+        assertEquals(MailReplyDraftRecommendedSendTime("12-28（周一）16:00","12-28（周一）09:00（贝尔格莱德）","避开圣诞假期"),
+            saved.content.context.recommendedSendTime)
+
+        // 2. clearing recommendedSendTime on review page sets it to null
+        val ctx2 = callMap("get_reply_context",mapOf("handle" to handle))["contextId"].asText()
+        val res2 = callMap("preview_draft",mapOf(
+            "contextId" to ctx2,
+            "subject" to "Re: Hello",
+            "body" to "Thank you again.",
+            "recommendedSendTime" to mapOf("beijingTime" to "12-28（周一）16:00","localTime" to "12-28（周一）09:00（贝尔格莱德）")
+        ))
+        val reviewPath2 = context + "/mcp/review/" + res2["reviewUrl"].asText().substringAfterLast("/")
+        val html2 = mvc.perform(get(reviewPath2).contextPath(context).session(session)).andReturn().response.contentAsString
+        val csrf2 = Regex("""name="csrf" value="([^"]+)"""").find(html2)!!.groupValues[1]
+        assertEquals(200,mvc.perform(multipart(reviewPath2).contextPath(context).session(session).header("Origin",origin)
+            .param("csrf",csrf2).param("decision","save").param("clearRecommendedSendTime","1")).andReturn().response.status)
+        val cleared = Mockito.mockingDetails(drafts).invocations.last { it.method.name == "save" }.arguments[2] as MailReplyDraftSaveRequest
+        assertNull(cleared.content.context.recommendedSendTime)
+    }
 }

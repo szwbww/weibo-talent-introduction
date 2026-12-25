@@ -63,6 +63,8 @@
 .mail-chat .mc-editor-tools{display:flex;flex-wrap:wrap;gap:6px}
 .mail-chat .mc-editor{min-height:160px;max-height:360px;overflow:auto;padding:12px;border:1px solid #dce4ef;border-radius:7px;background:#fff;color:#334155;font-size:12px;line-height:1.8;overflow-wrap:anywhere}
 .mail-chat .mc-compose-footer{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px}
+.mail-chat .mc-compose-footer-info{display:flex;flex-direction:column;gap:2px;min-width:0}
+.mail-chat .mc-recommended-send-time{font-size:12px;color:#475569;line-height:1.45}
 .mail-chat .button{white-space:nowrap}
 .mail-chat .button:disabled{opacity:.45;cursor:not-allowed;transform:none;box-shadow:none}
 .mail-chat :is(button,a,input,select,summary,[contenteditable=true]):focus-visible{outline:2px solid #3b82f6;outline-offset:2px}

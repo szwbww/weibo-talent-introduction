@@ -14043,3 +14043,4 @@ body[data-restricted-admin="true"] [data-action="send-manual-rich-reply"]{displa
 .calendar-root .calendar-rsvp-select[data-rsvp="TENTATIVE"]{background:#eff5ff;border-color:#cbdcf7;color:#1e40af}
 .calendar-root .calendar-rsvp-select[data-rsvp="DECLINED"]{background:#fff1f2;border-color:#fecdd3;color:#be123c}
 .mail-chat .mc-person .calendar-summary{display:flex;align-items:center;flex-wrap:nowrap;gap:6px;min-width:0;max-width:100%}
+@media (max-width: 760px){.mail-chat.mobile-core-mailbox .mc-compose-footer > .mc-compose-footer-info{width:100%;overflow-wrap:anywhere}}
