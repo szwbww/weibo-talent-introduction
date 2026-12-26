@@ -57,3 +57,10 @@ curl -i -H 'Content-Type: application/json' -d '{}' https://qingfei.szwbww.com/t
 ### 推荐发送时间（可选）
 
 `preview_draft` 可选传入 `recommendedSendTime`（`beijingTime`、`localTime`、可选 `reason`），由模型结合历史对话时间、专家所在地时区与当地假期自行推算；系统不自动生成。保存后在收发信箱底部发送栏左侧以纯文字展示（无值时不显示），审核页也支持勾选移除。
+
+### 批量待处理预审与 AI 改动说明（`triage.write`）
+
+授权包含 `triage.write` 后，可一句话指令批量处理待处理专家（默认单批 **10** 位）：
+- `get_knowledge(section="profile_rules")`：读取专家七项简介核验标准、产业白/黑名单与 `专业不合适` / `职称不合适` 判定规则。
+- `list_pending_experts(limit=10, unprocessedOnly=true)`：拉取收发件箱中待处理且当前最新来信尚未生成 AI 记录、也无人工草稿的专家列表。
+- `apply_ai_triage(...)`：对当前来信一次性写入标签（`[国家, 专业]` 或额外加 `专业不合适` / `职称不合适`）、跟进状态（合适者设为 `跟进中`）、所在地时区、英文回复草稿（含内置启明 PDF / 日历 / 推荐发送时间）及必填的 `aiReport`（申报要求核验依据、来信中文来意、回信完整中文对照翻译）。服务端强制校验：**绝不发送邮件、绝不把层级修改为 `有效 (APPLICATION)`、绝不覆盖人工已编辑的草稿**。

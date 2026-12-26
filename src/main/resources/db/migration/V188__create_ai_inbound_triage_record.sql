@@ -1,0 +1,21 @@
+CREATE TABLE ai_inbound_triage_record (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    expert_contact_id BIGINT NOT NULL,
+    inbound_processing_id BIGINT NOT NULL,
+    source VARCHAR(32) NOT NULL,
+    qualification_verdict VARCHAR(32) NOT NULL,
+    qualification_summary VARCHAR(1000) NOT NULL,
+    profile_evidence_text MEDIUMTEXT NULL,
+    inbound_intent_summary MEDIUMTEXT NOT NULL,
+    unconfirmed_gaps_json TEXT NULL,
+    reply_chinese_translation MEDIUMTEXT NULL,
+    reply_strategy_note VARCHAR(1000) NULL,
+    changes_json TEXT NOT NULL,
+    draft_id BIGINT NULL,
+    draft_version BIGINT NULL,
+    created_by VARCHAR(64) NOT NULL,
+    created_at DATETIME(3) NOT NULL,
+    updated_at DATETIME(3) NOT NULL,
+    UNIQUE KEY uk_ai_triage_contact_processing (expert_contact_id, inbound_processing_id),
+    KEY idx_ai_triage_contact_updated (expert_contact_id, updated_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

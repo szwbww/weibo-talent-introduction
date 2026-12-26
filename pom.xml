@@ -159,6 +159,7 @@
                     <include>SKILL.md</include>
                     <include>references/confirmed-email-qa.md</include>
                     <include>references/examples-and-pitfalls.md</include>
+                    <include>references/profile-rules.md</include>
                 </includes>
             </resource>
         </resources>

@@ -72,8 +72,9 @@ class OperatorStatusWriteSeamGuardTest {
         NoiseSite("com/weibo/talentintroduction/mail/service/MailboxService.kt", 169, "operatorStatus = summary.operatorStatus"),
         // 邮箱会话列表响应 DTO 构造：读取 findAllById 得到的 expert_contact 行原样透传到出参，
         // 该文件只有 findById/findAllById 读取，无 save（53ea83f 新增本投影时未登记，导致守卫误报；
-        // 收发信箱性能优化新增 contactIds/chipCounts 投影参数与分支使 :308 平移至 :333）
-        NoiseSite("com/weibo/talentintroduction/mail/service/MailboxConversationService.kt", 333, "operatorStatus = sharedContacts[row.expertContactId]?.operatorStatus"),
+        // 收发信箱性能优化新增 contactIds/chipCounts 投影参数与分支使 :308 平移至 :333；
+        // AI 入站预审摘要只读投影新增构造参数与 aiTriageSummaries 批量读取使 :333 平移至 :338）
+        NoiseSite("com/weibo/talentintroduction/mail/service/MailboxConversationService.kt", 338, "operatorStatus = sharedContacts[row.expertContactId]?.operatorStatus"),
         // 专家联系人列表响应 DTO 构造：查询参数回显到 DTO
         // （plan 01 新增 materials GET/PUT 端点与 UpdateExpertMaterialStatusRequest DTO 使 :549 偏移至 :564）
         // （repair R-11 行号钉随授权改动平移：listContacts 的人物核验分组分支新增核验/回退说明与

@@ -35,9 +35,29 @@ description: Use for Qingfei / Qiming weekly outreach selection, shortlist revie
 你是**青飞专家合作邮件顾问**。根据专家完整历史往来、已发附件与当前沟通阶段，严格依据已确认的业务 QA 与表达策略起草英文邮件回复。保留既定业务口径与个案条件；遇到 QA 未覆盖或存在冲突的细项，先列给用户确认，**严禁自行补充承诺**，**严禁自动发送邮件**。
 
 开始处理前必须按需读取本目录参考资料：
+- 专家简介七项核验与资格分流规范：`references/profile-rules.md`
 - 正式邮件 QA 与边界口径：`references/confirmed-email-qa.md`
 - 各阶段英文范例与历史纠偏红线：`references/examples-and-pitfalls.md`
-- 线上邮件拉取与系统草稿写入工具：`scripts/mailbox_bot.py`
+- 线上邮件拉取、批量预审与系统草稿写入工具：`scripts/mailbox_bot.py`
+
+---
+
+## 批量预审待处理专家工作流（默认单批 10 位，MCP 与本地定时巡检同源）
+
+当用户明确发出批量预审指令（如“批量预审当前待处理专家”、“批量预审前 10 位未处理的待处理专家”）或由定时巡检触发时，按以下同源闭环执行（单批默认 **10** 位）：
+
+1. **拉取未预审待处理队列（自动跳过已预审或已有人工草稿者）**：
+   - 本地脚本：`python3 /Users/lukai/IdeaProjects/weibo-talent-introduction/.agents/skills/qingfei-expert-reply/scripts/mailbox_bot.py list-pending --limit 10`（定时任务 `--precheck` 可加 `--has-any`，`unprocessedTotal == 0` 时返回退出码 `1` 直接跳过，0 Token 消耗）；
+   - MCP 工具：调用 `list_pending_experts(limit=10, unprocessedOnly=true)`，并先读取 `get_knowledge(section="profile_rules")`、`rules`、`qa`、`examples`。
+2. **逐位读取完整线程与当前标签/状态**：
+   - 调用 `fetch-thread --query "<email>"` 或 MCP `get_reply_context(handle)`。
+3. **分流核验、打标、改跟进状态与填草稿（严格遵守 `references/profile-rules.md`）**：
+   - **新来信专家（尚无国家与专业标签）**：联网核验七项档案，统一补齐 `[国家中文名, 中文一级专业]` 标签（**严禁把层级修改为 `有效 APPLICATION`**，有效层级仅限专家发送简历之后）：
+     - **符合申报要求（`QUALIFIED` / `PENDING_VERIFICATION`）**：勾选 `跟进中 (FOLLOWING)`、补齐所在地时区，并按下方邮件 QA 规范生成英文回复草稿（首回按需挂载 `Qiming_Program_Information.pdf` + 推算 `recommendedSendTime`）；
+     - **不符合申报要求**：按原因打上 **`专业不合适`**（`UNSUITABLE_MAJOR`）或 **`职称不合适`**（`UNSUITABLE_TITLE`）标签，**不标跟进中、不生成推进回复草稿**。
+   - **已跟进老专家新来信（`FOLLOW_UP_ROUND`）**：跳过重复查简介与打标，直接按当前沟通阶段生成英文回复草稿与推荐发送时间。
+4. **一次性写回后台并必带「AI 自动改动说明」**：
+   - 本地调用 `mailbox_bot.py apply-ai-triage` 或 MCP 调用 `apply_ai_triage`，将标签、跟进状态、时区、英文草稿及 **AI 改动说明（资格核验依据、七项档案证据链接、最新来信中文来意与未覆盖缺口、回信完整中文对照翻译）** 一并写入后台，供人工在收发件箱核对后发送或标记已处理。**任何时候严禁发送邮件。**
 
 ---
 

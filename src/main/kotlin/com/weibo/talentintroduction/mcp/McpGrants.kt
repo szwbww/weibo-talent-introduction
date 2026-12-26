@@ -19,7 +19,7 @@ import java.util.Base64
 
 const val CLIENT = "qingfei-gemini"
 const val OWNER = MailReadOnlyPolicy.ADMIN_USERNAME
-val permissions = listOf("expert.read", "mail.read", "knowledge.read", "draft.preview")
+val permissions = listOf("expert.read", "mail.read", "knowledge.read", "draft.preview", "triage.write")
 private val random = SecureRandom()
 fun nonce(): String = Base64.getUrlEncoder().withoutPadding().encodeToString(ByteArray(32).also(random::nextBytes))
 fun digest(value: String): String = MessageDigest.getInstance("SHA-256")

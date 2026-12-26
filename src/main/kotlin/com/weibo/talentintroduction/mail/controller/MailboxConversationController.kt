@@ -111,7 +111,8 @@ data class ConversationItemResponse(
     val holdType: MailboxHoldType? = if (suspended) MailboxHoldType.SUSPENDED else null,
     val awaitingReply: Boolean = holdType == MailboxHoldType.AWAITING_REPLY,
     val boundRoleCode: String? = null,
-    val boundRoleName: String? = null
+    val boundRoleName: String? = null,
+    val aiTriageSummary: com.weibo.talentintroduction.mail.service.ConversationAiTriageSummary? = null
 )
 
 /** Owner-scoped navigation only; bodies are loaded through the existing guarded draft endpoints. */

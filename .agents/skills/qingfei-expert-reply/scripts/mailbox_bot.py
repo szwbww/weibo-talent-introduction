@@ -1033,6 +1033,9 @@ def cmd_fetch_thread(args: argparse.Namespace) -> None:
             "email": chosen.get("email"),
             "emails": chosen.get("emails") or [],
             "orcid": chosen.get("orcid"),
+            "currentIndexLevel": chosen.get("currentIndexLevel"),
+            "progressStatus": chosen.get("progressStatus"),
+            "expertTags": chosen.get("expertTags") or [],
             "accountCodes": chosen.get("accountCodes") or [],
             "receivedCount": chosen.get("receivedCount"),
             "sentCount": chosen.get("sentCount"),
@@ -1041,11 +1044,205 @@ def cmd_fetch_thread(args: argparse.Namespace) -> None:
             "operatorStatus": chosen.get("operatorStatus"),
             "latestInbound": chosen.get("latestInbound"),
         },
+        "currentAiTriage": _fetch_current_ai_triage(client, contact_id, (chosen.get("latestInbound") or {}).get("processingId")),
         "recommendedDraftTarget": draft_target,
         "currentSystemDraft": existing_draft,
         "messages": formatted_messages,
     }
     print(json.dumps(result, ensure_ascii=False, indent=2))
+
+
+ALLOWED_QUALIFICATION_VERDICTS = (
+    "QUALIFIED",
+    "PENDING_VERIFICATION",
+    "UNSUITABLE_MAJOR",
+    "UNSUITABLE_TITLE",
+    "FOLLOW_UP_ROUND",
+)
+
+
+def _fetch_current_ai_triage(
+    client: Any,
+    contact_id: int,
+    processing_id: Optional[Any] = None,
+) -> Optional[Dict[str, Any]]:
+    try:
+        qs = f"?processingId={int(processing_id)}" if processing_id else ""
+        resp = client.request_json("GET", f"/api/mail/mailbox/ai-triage/conversations/{int(contact_id)}{qs}")
+        return resp.get("item") if isinstance(resp, dict) else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def fetch_pending_for_triage(
+    client: Any,
+    limit: int = 10,
+    unprocessed_only: bool = True,
+) -> Dict[str, Any]:
+    clamped = max(1, min(int(limit), 20))
+    flag = "true" if unprocessed_only else "false"
+    path = f"/api/mail/mailbox/ai-triage/pending?limit={clamped}&unprocessedOnly={flag}"
+    resp = client.request_json("GET", path)
+    return resp if isinstance(resp, dict) else {"batchLimit": clamped, "unprocessedTotal": 0, "returnedCount": 0, "items": []}
+
+
+def precheck_exit_code(pending_resp: Optional[Dict[str, Any]]) -> int:
+    if not isinstance(pending_resp, dict):
+        return 1
+    total = int(pending_resp.get("unprocessedTotal") or 0)
+    return 0 if total > 0 else 1
+
+
+def build_ai_triage_payload(
+    *,
+    processing_id: int,
+    verdict: str,
+    qualification_summary: str,
+    inbound_intent_summary: str,
+    add_tags: Optional[List[str]] = None,
+    mark_following: bool = False,
+    country_code: str = "",
+    zone_id: str = "",
+    subject: str = "",
+    body_text: str = "",
+    attach_qiming: Optional[bool] = None,
+    recommended_send_beijing: str = "",
+    recommended_send_local: str = "",
+    recommended_send_reason: str = "",
+    profile_evidence_text: str = "",
+    unconfirmed_gaps: Optional[List[str]] = None,
+    reply_chinese_translation: str = "",
+    reply_strategy_note: str = "",
+) -> Dict[str, Any]:
+    pid = int(processing_id)
+    if pid <= 0:
+        raise ValueError("--processing-id 必须为正整数")
+    norm_verdict = str(verdict or "").strip().upper()
+    if norm_verdict not in ALLOWED_QUALIFICATION_VERDICTS:
+        raise ValueError(f"不支持的 --verdict '{verdict}'，可选值: {', '.join(ALLOWED_QUALIFICATION_VERDICTS)}")
+    clean_qual = str(qualification_summary or "").strip()
+    if not clean_qual:
+        raise ValueError("--qualification-summary 不能为空")
+    clean_intent = str(inbound_intent_summary or "").strip()
+    if not clean_intent:
+        raise ValueError("--inbound-intent-summary 不能为空")
+
+    dedup_tags: List[str] = []
+    for raw_tag in (add_tags or []):
+        t = str(raw_tag or "").strip()
+        if t and t not in dedup_tags:
+            dedup_tags.append(t)
+
+    loc_obj: Optional[Dict[str, Any]] = None
+    cc = str(country_code or "").strip().upper()
+    zid = str(zone_id or "").strip()
+    if cc or zid:
+        if not cc:
+            raise ValueError("配置时区时必须提供 --country-code（ISO 二字国家码）")
+        loc_obj = {"countryCode": cc, "zoneId": zid or None}
+
+    unsuitable = norm_verdict in ("UNSUITABLE_MAJOR", "UNSUITABLE_TITLE")
+    effective_following = bool(mark_following) and not unsuitable
+
+    clean_body = normalize_manual_text(str(body_text or "")).strip()
+    clean_subject = str(subject or "").strip()
+    draft_obj: Optional[Dict[str, Any]] = None
+    if clean_body:
+        if unsuitable:
+            raise ValueError("判定为不合适（UNSUITABLE_MAJOR / UNSUITABLE_TITLE）时不得同时写入回复草稿")
+        if not clean_subject:
+            raise ValueError("写入回复草稿时必须提供 --subject")
+        rec_bj = str(recommended_send_beijing or "").strip()
+        rec_loc = str(recommended_send_local or "").strip()
+        rec_rsn = str(recommended_send_reason or "").strip()
+        rec_obj: Optional[Dict[str, str]] = None
+        if rec_bj or rec_loc or rec_rsn:
+            if not rec_bj or not rec_loc:
+                raise ValueError("写入推荐发送时间需同时提供 --recommended-send-beijing 与 --recommended-send-local")
+            rec_obj = {"beijingTime": rec_bj, "localTime": rec_loc, "reason": rec_rsn}
+        draft_obj = {
+            "subject": clean_subject,
+            "body": clean_body,
+            "attachQiming": attach_qiming,
+            "meeting": None,
+            "recommendedSendTime": rec_obj,
+        }
+
+    gaps = [str(g).strip() for g in (unconfirmed_gaps or []) if str(g).strip()]
+    return {
+        "processingId": pid,
+        "addTags": dedup_tags,
+        "markFollowing": effective_following,
+        "location": loc_obj,
+        "draft": draft_obj,
+        "aiReport": {
+            "qualificationVerdict": norm_verdict,
+            "qualificationSummary": clean_qual,
+            "profileEvidenceText": str(profile_evidence_text or "").strip() or None,
+            "inboundIntentSummary": clean_intent,
+            "unconfirmedGaps": gaps,
+            "replyChineseTranslation": str(reply_chinese_translation or "").strip() or None,
+            "replyStrategyNote": str(reply_strategy_note or "").strip() or None,
+        },
+    }
+
+
+def cmd_list_pending(args: argparse.Namespace) -> None:
+    client = _require_client(args.env_file)
+    unprocessed_only = not bool(getattr(args, "include_processed", False))
+    resp = fetch_pending_for_triage(client, limit=int(args.limit), unprocessed_only=unprocessed_only)
+    if getattr(args, "has_any", False):
+        code = precheck_exit_code(resp)
+        print(json.dumps({"unprocessedTotal": resp.get("unprocessedTotal", 0), "hasAny": code == 0}, ensure_ascii=False))
+        raise SystemExit(code)
+    print(json.dumps(resp, ensure_ascii=False, indent=2))
+
+
+def cmd_apply_ai_triage(args: argparse.Namespace) -> None:
+    body_text = pathlib.Path(args.body_file).read_text(encoding="utf-8") if args.body_file else ""
+    evidence_text = (
+        pathlib.Path(args.evidence_file).read_text(encoding="utf-8")
+        if getattr(args, "evidence_file", "")
+        else str(getattr(args, "evidence", "") or "")
+    )
+    translation_text = (
+        pathlib.Path(args.translation_file).read_text(encoding="utf-8")
+        if getattr(args, "translation_file", "")
+        else str(getattr(args, "translation", "") or "")
+    )
+    attach_qiming: Optional[bool] = None
+    if getattr(args, "attach_qiming", False):
+        attach_qiming = True
+    elif getattr(args, "no_attach_qiming", False):
+        attach_qiming = False
+
+    try:
+        payload = build_ai_triage_payload(
+            processing_id=int(args.processing_id),
+            verdict=args.verdict,
+            qualification_summary=args.qualification_summary,
+            inbound_intent_summary=args.inbound_intent_summary,
+            add_tags=args.add_tag,
+            mark_following=bool(args.mark_following),
+            country_code=args.country_code,
+            zone_id=args.zone_id,
+            subject=args.subject,
+            body_text=body_text,
+            attach_qiming=attach_qiming,
+            recommended_send_beijing=args.recommended_send_beijing,
+            recommended_send_local=args.recommended_send_local,
+            recommended_send_reason=args.recommended_send_reason,
+            profile_evidence_text=evidence_text,
+            unconfirmed_gaps=args.gap,
+            reply_chinese_translation=translation_text,
+            reply_strategy_note=args.strategy_note,
+        )
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from exc
+
+    client = _require_client(args.env_file)
+    saved = client.request_json("POST", f"/api/mail/mailbox/conversations/{int(args.contact_id)}/ai-triage", payload)
+    print(json.dumps({"status": "APPLIED", "triage": saved}, ensure_ascii=False, indent=2))
 
 
 def cmd_download_attachments(args: argparse.Namespace) -> None:
@@ -1240,6 +1437,53 @@ def build_parser() -> argparse.ArgumentParser:
     p_save.add_argument("--clear-recommended-send-time", action="store_true", help="Clear existing recommendedSendTime from the draft")
     p_save.add_argument("--env-file", default=argparse.SUPPRESS, help="Optional path to .env.mailbot")
     p_save.set_defaults(func=cmd_save_draft)
+
+    p_pending = sub.add_parser(
+        "list-pending",
+        help="List pending (MANUAL_REVIEW) experts for batch AI triage (default batch limit: 10)",
+    )
+    p_pending.add_argument("--limit", type=int, default=10, help="Batch limit (default: 10, max: 20)")
+    p_pending.add_argument(
+        "--include-processed",
+        action="store_true",
+        help="Include pending experts that already have an AI triage record or human draft",
+    )
+    p_pending.add_argument(
+        "--has-any",
+        action="store_true",
+        help="Zero-token precheck mode: exit 0 when unprocessedTotal > 0, exit 1 when 0",
+    )
+    p_pending.add_argument("--env-file", default=argparse.SUPPRESS, help="Optional path to .env.mailbot")
+    p_pending.set_defaults(func=cmd_list_pending)
+
+    p_triage = sub.add_parser(
+        "apply-ai-triage",
+        help="Apply AI triage tags, FOLLOWING status, timezone, optional English reply draft, and AI change explanation",
+    )
+    p_triage.add_argument("--contact-id", type=int, required=True, help="Target contactId")
+    p_triage.add_argument("--processing-id", type=int, required=True, help="Target inbound_mail_processing.id")
+    p_triage.add_argument("--verdict", choices=list(ALLOWED_QUALIFICATION_VERDICTS), required=True, help="Qualification verdict")
+    p_triage.add_argument("--qualification-summary", required=True, help="Concise Chinese qualification summary")
+    p_triage.add_argument("--inbound-intent-summary", required=True, help="Chinese distillation of latest unread inbound mail")
+    p_triage.add_argument("--add-tag", action="append", default=[], help="Chinese tag to add on current ES level (repeatable)")
+    p_triage.add_argument("--mark-following", action="store_true", help="Mark mailbox progressStatus as FOLLOWING (跟进中)")
+    p_triage.add_argument("--country-code", default="", help="Optional ISO-2 country code for timezone config (e.g. FR)")
+    p_triage.add_argument("--zone-id", default="", help="Optional IANA timezone ID (e.g. Europe/Paris)")
+    p_triage.add_argument("--subject", default="", help="Optional reply draft subject")
+    p_triage.add_argument("--body-file", default="", help="Optional plain-text English reply draft file")
+    p_triage.add_argument("--attach-qiming", action="store_true", help="Attach built-in Qiming_Program_Information.pdf")
+    p_triage.add_argument("--no-attach-qiming", action="store_true", help="Explicitly disable auto-attaching Qiming PDF")
+    p_triage.add_argument("--recommended-send-beijing", default="", help="Optional recommended Beijing send time")
+    p_triage.add_argument("--recommended-send-local", default="", help="Optional recommended expert local send time")
+    p_triage.add_argument("--recommended-send-reason", default="", help="Optional recommended send rationale")
+    p_triage.add_argument("--evidence", default="", help="Optional 7-item profile evidence markdown/text")
+    p_triage.add_argument("--evidence-file", default="", help="Optional path to 7-item profile evidence file")
+    p_triage.add_argument("--gap", action="append", default=[], help="Optional unconfirmed QA gap item (repeatable)")
+    p_triage.add_argument("--translation", default="", help="Optional Chinese translation of the English reply draft")
+    p_triage.add_argument("--translation-file", default="", help="Optional path to Chinese translation file")
+    p_triage.add_argument("--strategy-note", default="", help="Optional Chinese reply strategy note")
+    p_triage.add_argument("--env-file", default=argparse.SUPPRESS, help="Optional path to .env.mailbot")
+    p_triage.set_defaults(func=cmd_apply_ai_triage)
     return parser
 
 

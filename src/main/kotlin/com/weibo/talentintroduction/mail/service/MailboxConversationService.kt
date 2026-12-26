@@ -67,7 +67,8 @@ class MailboxConversationService(
     private val manualReplyAttempts: ManualReplySendAttemptService? = null,
     private val emailAliases: com.weibo.talentintroduction.campaign.repository.ExpertEmailAliasRepository? = null,
     private val expertRoleBindingService: ExpertRoleBindingService? = null,
-    private val coverageService: com.weibo.talentintroduction.campaign.service.MaterialCoverageService? = null
+    private val coverageService: com.weibo.talentintroduction.campaign.service.MaterialCoverageService? = null,
+    private val aiInboundTriageRepository: com.weibo.talentintroduction.mail.repository.AiInboundTriageRepository? = null
 ) {
     fun currentAccess(contactId: Long, username: String?): ExpertMailAccessLevel {
         require(contactId > 0)
@@ -278,6 +279,10 @@ class MailboxConversationService(
             repository.reviewPendingCountsByContacts(contactIds, activeCodes, accountCode)
         val boundRolesByKey = if (reader) emptyMap() else
             expertRoleBindingService?.findByExpertKeys(rows.map { it.orcidId }).orEmpty()
+        val aiTriageSummaries = if (reader) emptyMap() else
+            aiInboundTriageRepository?.summariesByProcessingIds(
+                latestInbounds.mapValues { it.value.processingId }
+            ).orEmpty()
 
         val sharedContacts = if (reader) expertContactRepository.findAllById(contactIds).associateBy { it.id } else emptyMap()
         val adminStates = if (reader) repository.suspensionStatesByContacts("admin", contactIds) else emptyMap()
@@ -342,7 +347,8 @@ class MailboxConversationService(
                 holdType = suspensionStates[row.expertContactId]?.holdType,
                 awaitingReply = suspensionStates[row.expertContactId]?.awaitingReply ?: false,
                 boundRoleCode = boundRolesByKey[ExpertIdNormalizer.normalize(row.orcidId)]?.roleCode,
-                boundRoleName = boundRolesByKey[ExpertIdNormalizer.normalize(row.orcidId)]?.roleDisplayName
+                boundRoleName = boundRolesByKey[ExpertIdNormalizer.normalize(row.orcidId)]?.roleDisplayName,
+                aiTriageSummary = aiTriageSummaries[row.expertContactId]
             )
         }
         return ConversationListResponse(items, total, pageIndex, pageSize, reviewPendingTotal, filterCounts,

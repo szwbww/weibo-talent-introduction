@@ -757,6 +757,67 @@ class MailboxBotUnitTest(unittest.TestCase):
         )
         self.assertIsNone(cleared["content"]["context"]["recommendedSendTime"])
 
+    def test_list_pending_parser_defaults_to_limit_10_and_precheck_exit_codes(self) -> None:
+        parser = self.bot.build_parser()
+        args = parser.parse_args(["list-pending"])
+        self.assertEqual(args.limit, 10)
+        self.assertFalse(args.include_processed)
+        self.assertFalse(args.has_any)
+
+        calls = []
+
+        class FakeClient:
+            def request_json(self, method, path, body=None):
+                calls.append((method, path, body))
+                return {"batchLimit": 10, "unprocessedTotal": 3, "returnedCount": 3, "items": [{"contactId": 42}]}
+
+        resp = self.bot.fetch_pending_for_triage(FakeClient(), limit=10, unprocessed_only=True)
+        self.assertEqual(calls[0], ("GET", "/api/mail/mailbox/ai-triage/pending?limit=10&unprocessedOnly=true", None))
+        self.assertEqual(self.bot.precheck_exit_code(resp), 0)
+        self.assertEqual(self.bot.precheck_exit_code({"unprocessedTotal": 0, "items": []}), 1)
+
+    def test_build_ai_triage_payload_supports_qualified_draft_and_unsuitable_no_draft(self) -> None:
+        qualified = self.bot.build_ai_triage_payload(
+            processing_id=1501,
+            add_tags=["法国", "纳米材料", "法国"],
+            mark_following=True,
+            country_code="fr",
+            zone_id="Europe/Paris",
+            subject="Re: Collaboration",
+            body_text="Dear Prof. Test,\n\nPlease see Qiming_Program_Information.pdf.",
+            attach_qiming=True,
+            recommended_send_beijing="12-28（周一）16:00",
+            recommended_send_local="12-28（周一）09:00（巴黎）",
+            recommended_send_reason="工作日早晨",
+            verdict="QUALIFIED",
+            qualification_summary="法国里尔大学正教授，满足申报要求",
+            profile_evidence_text="https://univ-lille.fr/profile",
+            inbound_intent_summary="态度积极，询问项目详情",
+            unconfirmed_gaps=["经费拨付方式"],
+            reply_chinese_translation="尊敬的 Test 教授……",
+            reply_strategy_note="首回附启明 PDF",
+        )
+        self.assertEqual(qualified["processingId"], 1501)
+        self.assertEqual(qualified["addTags"], ["法国", "纳米材料"])
+        self.assertTrue(qualified["markFollowing"])
+        self.assertEqual(qualified["location"], {"countryCode": "FR", "zoneId": "Europe/Paris"})
+        self.assertEqual(qualified["draft"]["attachQiming"], True)
+        self.assertEqual(qualified["draft"]["recommendedSendTime"]["beijingTime"], "12-28（周一）16:00")
+        self.assertEqual(qualified["aiReport"]["qualificationVerdict"], "QUALIFIED")
+        self.assertEqual(qualified["aiReport"]["unconfirmedGaps"], ["经费拨付方式"])
+
+        unsuitable = self.bot.build_ai_triage_payload(
+            processing_id=1602,
+            add_tags=["智利", "应用数学", "专业不合适"],
+            mark_following=False,
+            verdict="UNSUITABLE_MAJOR",
+            qualification_summary="纯数学方向，无工业产线应用",
+            inbound_intent_summary="询问具体合作高校",
+        )
+        self.assertIsNone(unsuitable["draft"])
+        self.assertFalse(unsuitable["markFollowing"])
+        self.assertEqual(unsuitable["aiReport"]["qualificationVerdict"], "UNSUITABLE_MAJOR")
+
 
 if __name__ == "__main__":
     unittest.main()

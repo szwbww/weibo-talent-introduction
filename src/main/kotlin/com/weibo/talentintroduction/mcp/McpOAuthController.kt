@@ -120,7 +120,8 @@ class McpOAuthController(private val grants: McpGrants, private val tools: McpTo
         if (!admin(req)) return login()
         val consent = Consent(state,challenge,scopes.joinToString(" "),now()+300)
         val labels = mapOf("expert.read" to "搜索专家姓名和邮箱", "mail.read" to "读取历史邮件、附件名称和草稿",
-            "knowledge.read" to "读取内部 QA、案例和回复规范", "draft.preview" to "创建待审核的英文草稿预览")
+            "knowledge.read" to "读取内部 QA、案例和回复规范", "draft.preview" to "创建待审核的英文草稿预览",
+            "triage.write" to "批量预审待处理专家：添加标签、设置跟进中与时区、保存回复草稿及 AI 改动说明（不能发送邮件，不能晋升有效层级）")
         return page("允许 Gemini 访问青飞？", "<p>授权账号 admin，所选内容将提供给 Gemini。</p><ul>" +
             scopes.joinToString("") { "<li>${labels[it]}</li>" } + "</ul><p>保存需另行审核，不能发送邮件。</p>" +
             form(req,"/oauth/authorize","""<button name="decision" value="yes">允许</button><button name="decision" value="no">拒绝</button>""",consent))

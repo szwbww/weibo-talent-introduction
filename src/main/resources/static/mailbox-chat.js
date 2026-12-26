@@ -1063,6 +1063,7 @@
             draftsRef: null,
             workbench: { instance: null, processingId: null },
             logs: { loaded: false },
+            aiTriage: { contactId: null, seq: 0, item: null },
             translations: new Map(),
             tagAdapter: null,
             manage: { open: false, trigger: null },
@@ -2928,6 +2929,208 @@
             return days >= 14 ? days : 14;
         }
 
+        function aiTriageBadgeHtml(item) {
+            const summary = item && item.aiTriageSummary;
+            if (!summary || typeof summary !== "object") return "";
+            const verdict = String(summary.qualificationVerdict || "");
+            let label;
+            let tone;
+            if (verdict === "UNSUITABLE_MAJOR") {
+                label = "AI判不符：专业不合适";
+                tone = "danger";
+            } else if (verdict === "UNSUITABLE_TITLE") {
+                label = "AI判不符：职称不合适";
+                tone = "danger";
+            } else if (summary.hasDraft) {
+                label = summary.hasUnconfirmedGaps ? "AI已填草稿 · 含待确认" : "AI已填草稿";
+                tone = summary.hasUnconfirmedGaps ? "pending" : "success";
+            } else {
+                label = summary.hasUnconfirmedGaps ? "AI已预审 · 含待确认" : "AI已预审";
+                tone = summary.hasUnconfirmedGaps ? "pending" : "neutral";
+            }
+            const title = summary.qualificationSummary ? `${label}：${summary.qualificationSummary}` : label;
+            return `<span class="mc-badge mc-ai-triage-badge" data-role="ai-triage-badge" data-verdict="${escapeText(verdict)}" data-tone="${escapeText(tone)}" title="${escapeText(title)}">${escapeText(label)}</span>`;
+        }
+
+        function escapeAndLinkifyText(raw) {
+            const source = String(raw || "");
+            if (!source) return "";
+            const urlRegex = /https?:\/\/[^\s<>"')\]}]+/g;
+            let out = "";
+            let lastIndex = 0;
+            let match;
+            while ((match = urlRegex.exec(source)) !== null) {
+                out += escapeText(source.slice(lastIndex, match.index)).replace(/\r\n|\r|\n/g, "<br>");
+                let url = match[0];
+                let trailing = "";
+                while (url.length > 0 && /[.,;:!?]$/.test(url)) {
+                    trailing = url.slice(-1) + trailing;
+                    url = url.slice(0, -1);
+                }
+                const escapedUrl = escapeText(url);
+                out += `<a href="${escapedUrl}" target="_blank" rel="noopener noreferrer">${escapedUrl}</a>${escapeText(trailing)}`;
+                lastIndex = match.index + match[0].length;
+            }
+            out += escapeText(source.slice(lastIndex)).replace(/\r\n|\r|\n/g, "<br>");
+            return out;
+        }
+
+        function progressLabelZh(code) {
+            const map = { NONE: "未标记", FOLLOWING: "跟进中", PROVIDED: "已提供" };
+            return map[String(code || "")] || String(code || "未标记");
+        }
+
+        function aiVerdictMeta(verdict) {
+            switch (String(verdict || "")) {
+                case "QUALIFIED":
+                    return { label: "符合申报要求", tone: "qualified" };
+                case "PENDING_VERIFICATION":
+                    return { label: "主体达标 · 单项待收简历核实", tone: "pending" };
+                case "UNSUITABLE_MAJOR":
+                    return { label: "不符合：专业不合适", tone: "unsuitable" };
+                case "UNSUITABLE_TITLE":
+                    return { label: "不符合：职称不合适", tone: "unsuitable" };
+                case "FOLLOW_UP_ROUND":
+                    return { label: "老专家后续轮次答疑", tone: "followup" };
+                default:
+                    return { label: String(verdict || "已预审"), tone: "followup" };
+            }
+        }
+
+        function isAiDraftModifiedLocally(triage) {
+            if (!triage) return false;
+            if (triage.draftModifiedByHuman === true) return true;
+            if (triage.draftId == null || triage.draftVersion == null) return false;
+            const rec = currentDraftRecord();
+            if (!rec || !rec.loaded) return false;
+            if (rec.id != null && Number(rec.id) !== Number(triage.draftId)) return true;
+            return Number(rec.version) > Number(triage.draftVersion);
+        }
+
+        function aiTriageSlotInnerHtml() {
+            const state = instance.aiTriage || {};
+            if (delegated || instance.user !== "admin") return "";
+            if (!state.item || Number(state.contactId) !== Number(instance.selectedContactId)) return "";
+            const triage = state.item;
+            const verdictMeta = aiVerdictMeta(triage.qualificationVerdict);
+            const changes = triage.changes || {};
+            const chips = [];
+            const addedTags = Array.isArray(changes.addedTags) ? changes.addedTags : [];
+            addedTags.forEach((tag) => {
+                if (tag) chips.push(`<span class="mc-ai-chip" data-kind="tag">+${escapeText(tag)}</span>`);
+            });
+            if (changes.skippedTagReason) {
+                chips.push(`<span class="mc-ai-chip" data-kind="muted">${escapeText(changes.skippedTagReason)}</span>`);
+            }
+            const beforeProg = progressLabelZh(changes.progressStatusBefore || "NONE");
+            const afterProg = progressLabelZh(changes.progressStatusAfter || "NONE");
+            if (beforeProg !== afterProg) {
+                chips.push(`<span class="mc-ai-chip" data-kind="status">状态：${escapeText(beforeProg)} → ${escapeText(afterProg)}</span>`);
+            } else if (verdictMeta.tone === "unsuitable") {
+                chips.push(`<span class="mc-ai-chip" data-kind="muted">状态：保持${escapeText(afterProg)}</span>`);
+            }
+            if (changes.locationAfter && changes.locationAfter !== changes.locationBefore) {
+                const locPrefix = changes.locationBefore ? `${changes.locationBefore} → ` : "";
+                chips.push(`<span class="mc-ai-chip" data-kind="location">时区：${escapeText(locPrefix + changes.locationAfter)}</span>`);
+            }
+            if (changes.draftAction === "CREATED" || changes.draftAction === "UPDATED") {
+                chips.push(`<span class="mc-ai-chip" data-kind="draft">${changes.draftAction === "UPDATED" ? "已更新英文回复草稿" : "已自动填入英文草稿"}</span>`);
+            } else {
+                chips.push('<span class="mc-ai-chip" data-kind="muted">未生成回复草稿</span>');
+            }
+            const attachedFiles = Array.isArray(changes.attachedFiles) ? changes.attachedFiles.filter(Boolean) : [];
+            if (attachedFiles.length > 0) {
+                chips.push(`<span class="mc-ai-chip" data-kind="attachment">附件：${escapeText(attachedFiles.join("、"))}</span>`);
+            }
+            if (changes.calendarFilename) {
+                chips.push(`<span class="mc-ai-chip" data-kind="attachment">日历：${escapeText(changes.calendarFilename)}</span>`);
+            }
+            if (isAiDraftModifiedLocally(triage)) {
+                chips.push('<span class="mc-ai-chip" data-kind="human">人工已微调</span>');
+            }
+
+            const gaps = Array.isArray(triage.unconfirmedGaps) ? triage.unconfirmedGaps.filter(Boolean) : [];
+            const gapsHtml = gaps.length > 0 ? `
+                <div class="mc-ai-gaps" data-role="ai-triage-gaps" role="note">
+                    <strong>待确认口径缺口（请发送前核对）：</strong>
+                    <ul>${gaps.map((g) => `<li>${escapeText(g)}</li>`).join("")}</ul>
+                </div>` : "";
+
+            const evidenceHtml = triage.profileEvidenceText ? `
+                <details class="mc-ai-evidence">
+                    <summary>展开七项核验档案与公开证据链接</summary>
+                    <div class="mc-ai-pre">${escapeAndLinkifyText(triage.profileEvidenceText)}</div>
+                </details>` : "";
+
+            const hasTranslation = Boolean(
+                (triage.replyChineseTranslation && String(triage.replyChineseTranslation).trim())
+                || (triage.replyStrategyNote && String(triage.replyStrategyNote).trim())
+            );
+            const translationHtml = hasTranslation ? `
+                <div class="mc-ai-block" data-role="ai-triage-translation">
+                    <div class="mc-ai-block-head"><strong>回信中文对照与拟稿策略</strong>${triage.replyStrategyNote ? `<span class="mc-ai-strategy">${escapeText(triage.replyStrategyNote)}</span>` : ""}</div>
+                    ${triage.replyChineseTranslation ? `<div class="mc-ai-pre mc-ai-cn-body">${escapeAndLinkifyText(triage.replyChineseTranslation)}</div>` : ""}
+                </div>` : "";
+
+            const sourceLabel = triage.source === "MCP" ? "MCP Agent" : "自动巡检 Agent";
+            return `
+                <details class="mc-section mc-ai-card" data-role="ai-triage-card" data-verdict="${escapeText(triage.qualificationVerdict || "")}" open>
+                    <summary>
+                        <span class="mc-ai-card-title">AI 自动预审与改动说明</span>
+                        <span class="mc-ai-verdict-pill" data-tone="${escapeText(verdictMeta.tone)}">${escapeText(verdictMeta.label)}</span>
+                        <small class="mc-ai-card-meta">来信 #${escapeText(triage.processingId)} · ${escapeText(sourceLabel)}</small>
+                    </summary>
+                    <div class="mc-ai-card-body">
+                        <div class="mc-ai-block" data-role="ai-triage-changes">
+                            <div class="mc-ai-block-head"><strong>本次 AI 自动改动项</strong></div>
+                            <div class="mc-ai-chips">${chips.join("")}</div>
+                        </div>
+                        <div class="mc-ai-block" data-role="ai-triage-qualification">
+                            <div class="mc-ai-block-head"><strong>申报要求核验依据</strong><span class="mc-ai-verdict-pill" data-tone="${escapeText(verdictMeta.tone)}">${escapeText(verdictMeta.label)}</span></div>
+                            <p class="mc-ai-summary-text">${escapeAndLinkifyText(triage.qualificationSummary || "")}</p>
+                            ${evidenceHtml}
+                        </div>
+                        <div class="mc-ai-block" data-role="ai-triage-intent">
+                            <div class="mc-ai-block-head"><strong>专家最新来信来意提炼</strong></div>
+                            <div class="mc-ai-pre">${escapeAndLinkifyText(triage.inboundIntentSummary || "")}</div>
+                            ${gapsHtml}
+                        </div>
+                        ${translationHtml}
+                    </div>
+                </details>`;
+        }
+
+        function renderAiTriageSlot() {
+            const scroll = scrollEl();
+            const slot = scroll && scroll.querySelector ? scroll.querySelector('[data-role="ai-triage-slot"]') : null;
+            if (!slot) return;
+            slot.innerHTML = aiTriageSlotInnerHtml();
+        }
+
+        function loadAiTriage(contactId, processingId) {
+            if (delegated || instance.user !== "admin") return;
+            const id = Number(contactId);
+            if (!Number.isFinite(id) || id <= 0) return;
+            instance.aiTriage.contactId = id;
+            instance.aiTriage.seq += 1;
+            instance.aiTriage.item = null;
+            const mySeq = instance.aiTriage.seq;
+            const myEpoch = instance.convEpoch;
+            renderAiTriageSlot();
+            const pid = Number(processingId);
+            const qs = Number.isFinite(pid) && pid > 0 ? `?processingId=${pid}` : "";
+            hostApi()(`/api/mail/mailbox/ai-triage/conversations/${id}${qs}`).then((data) => {
+                if (instance.disposed || myEpoch !== instance.convEpoch || mySeq !== instance.aiTriage.seq) return;
+                if (Number(instance.selectedContactId) !== id) return;
+                instance.aiTriage.item = data && data.item && typeof data.item === "object" ? data.item : null;
+                renderAiTriageSlot();
+            }).catch(() => {
+                if (instance.disposed || myEpoch !== instance.convEpoch || mySeq !== instance.aiTriage.seq) return;
+                instance.aiTriage.item = null;
+                renderAiTriageSlot();
+            });
+        }
+
         function renderPerson(item) {
             const pendingCount = Number(item.pendingCount) || 0;
             const latest = item.latestMessage || null;
@@ -2958,7 +3161,7 @@
             return `
                 <div class="mc-person mailbox-progress-card" data-replied="${instance.chip === CHIP_REPLIED ? "true" : "false"}" data-active="${active ? "true" : "false"}" data-has-pending="${hasPending ? "true" : "false"}" data-contact-id="${escapeText(item.contactId)}">
                     <button class="mc-person-main" type="button" data-action="mc-select-expert" data-contact-id="${escapeText(item.contactId)}" aria-label="${escapeText(ariaLabel)}"${errorIcon ? ` aria-describedby="${errorId}"` : ""}${active ? ' aria-current="true"' : ""}>
-                        <span class="mc-person-heading"><strong title="${escapeText(cardName)}">${escapeText(cardName)}</strong>${errorIcon}${Number(item.reviewPendingCount) > 0 ? `<span class="mc-badge" data-tone="pending" data-role="review-pending-count">待审核 ${Number(item.reviewPendingCount)}</span>` : ""}</span>
+                        <span class="mc-person-heading"><strong title="${escapeText(cardName)}">${escapeText(cardName)}</strong>${errorIcon}${aiTriageBadgeHtml(item)}${Number(item.reviewPendingCount) > 0 ? `<span class="mc-badge" data-tone="pending" data-role="review-pending-count">待审核 ${Number(item.reviewPendingCount)}</span>` : ""}</span>
                         ${typeof window !== "undefined" && window.ExpertMailSettings ? window.ExpertMailSettings.emailMarkup(item) : ""}
                         ${item.accessLevel === "FULL" ? '<span class="mc-badge mc-grant-badge">user1: 写</span>' : ""}
                         ${!delegated && item.boundRoleCode ? `<span class="mc-badge mc-role-badge" data-role="mc-role-badge">角色: ${escapeText(item.boundRoleName || item.boundRoleCode)}</span>` : ""}
@@ -4594,6 +4797,7 @@
             loadSuspensionState(contactId);
             // c3（I-3）：换专家即作废旧 timing 代次，再按新 contact 取推荐。
             loadContactTiming(contactId);
+            loadAiTriage(contactId, item && item.latestInbound && item.latestInbound.processingId);
             const accountFilter = accountFilterFromOptions();
             const msgParams = new URLSearchParams();
             msgParams.set("limit", String(MESSAGE_LIMIT));
@@ -6923,6 +7127,7 @@
                 manualContent = manualFollowUpHtml();
             }
             scroll.insertAdjacentHTML("beforeend", `
+                <div class="mc-ai-triage-slot" data-role="ai-triage-slot">${aiTriageSlotInnerHtml()}</div>
                 <details class="mc-section" data-section="manual" open>
                     <summary>${mode === "initial" ? "首次发送邮件" : "人工回复"}</summary>
                     <div class="mc-section-content">${manualContent}</div>
@@ -11487,6 +11692,7 @@
                 saveConversationState();
                 // c3（T-1）：现有刷新成功后按同一 contact 重读推荐（渲染只重绘状态行）。
                 loadContactTiming(contactId);
+                loadAiTriage(contactId, instance.selectedSummary && instance.selectedSummary.latestInbound && instance.selectedSummary.latestInbound.processingId);
                 // 02（T3.4）：已有会话刷新成功也是挂起状态 GET 的统一入口。
                 loadSuspensionState(contactId);
             }).catch(() => {

@@ -41,6 +41,7 @@ class McpIntegrationTest {
     private val contacts = Mockito.mock(ExpertContactRepository::class.java)
     private val repository = Mockito.mock(OutboundMailAttachmentRepository::class.java)
     private val meetings = Mockito.mock(MeetingConfirmationService::class.java)
+    private val triageService = Mockito.mock(AiInboundTriageService::class.java)
     private lateinit var grants: McpGrants
     private lateinit var tools: McpTools
     private lateinit var mvc: MockMvc
@@ -54,7 +55,7 @@ class McpIntegrationTest {
         Mockito.doReturn(true).`when`(contacts).existsById(42L)
         val outbound = OutboundAttachmentService(MailAttachmentStorageProperties(root.toString()), repository, contacts)
         val builtins = BuiltinAttachmentService(outbound,contacts)
-        tools = McpTools(conversations,drafts,grants,McpAttachments(builtins,outbound),meetings)
+        tools = McpTools(conversations,drafts,grants,McpAttachments(builtins,outbound),meetings,null,triageService)
         mvc = MockMvcBuilders.standaloneSetup(McpOAuthController(grants,tools),McpController(grants,tools,mapper)).build()
         ResourceDatabasePopulator(ClassPathResource("db/migration/V186__mcp_oauth.sql")).execute(db)
         val time = LocalDateTime.now()
@@ -502,5 +503,166 @@ class McpIntegrationTest {
             .param("csrf",csrf2).param("decision","save").param("clearRecommendedSendTime","1")).andReturn().response.status)
         val cleared = Mockito.mockingDetails(drafts).invocations.last { it.method.name == "save" }.arguments[2] as MailReplyDraftSaveRequest
         assertNull(cleared.content.context.recommendedSendTime)
+    }
+
+    @Test
+    fun batchPendingListProfileKnowledgeAndApplyAiTriage() {
+        configure("/talent")
+        assertTrue("triage.write" in permissions)
+        val readOnlyGrant = Grant("ro", setOf("expert.read", "mail.read", "knowledge.read"))
+        val profileKnowledge = tools.call(readOnlyGrant, "get_knowledge", mapper.valueToTree(mapOf("section" to "profile_rules"))).toString()
+        assertTrue(profileKnowledge.contains("专业不合适"))
+        assertTrue(profileKnowledge.contains("职称不合适"))
+
+        val pendingItem = PendingAiTriageExpertItem(
+            contactId = 42L,
+            name = "Dr. Kara",
+            email = "kara@example.org",
+            orcid = "0000-0002-1111-2222",
+            currentIndexLevel = "CANDIDATE",
+            operatorStatus = "REPLIED",
+            progressStatus = "NONE",
+            expertTags = listOf("discovered"),
+            processingId = 1454L,
+            accountCode = "LiLei_QF",
+            receivedAt = "2026-12-26T10:00:00",
+            hasAiTriage = false
+        )
+        Mockito.doReturn(
+            PendingAiTriageListResponse(batchLimit = 10, unprocessedTotal = 1, returnedCount = 1, items = listOf(pendingItem))
+        ).`when`(triageService).listPendingForTriage(OWNER, 10, true)
+
+        val row = ConversationItemResponse(
+            42, "Dr. Kara", "kara@example.org", "0000-0002-1111-2222", null, listOf("LiLei_QF"), false,
+            1, 1, 0, 1, false, null, ConversationLatestInboundItem(1454, "LiLei_QF", "<m1>", "2026-12-26T10:00:00"), 0,
+            expertTags = listOf("discovered")
+        )
+        Mockito.doReturn(ConversationListResponse(listOf(row), 1, 0, 1)).`when`(conversations).listConversations(
+            username = OWNER, q = null, followed = false, repliedOnly = false, pendingOnly = false, waitingReply = false,
+            accountCode = null, direction = null, startDate = null, endDate = null, subject = null, label = null,
+            recipientEmail = null, keyword = null, page = 0, size = 1, contactIds = listOf(42L)
+        )
+        val m = ConversationMessageItemResponse(
+            "INBOUND_PROCESSING", 1454, 42, "INBOUND", "LiLei_QF", "Re: Collaboration",
+            "Interested in post-quantum cryptography collaboration.", null, "2026-12-26T10:00:00", null, "MANUAL_REVIEW", 0, emptyList(), null, null
+        )
+        Mockito.doReturn(ConversationMessageListResponse(listOf(m), null, false)).`when`(conversations)
+            .listMessages(42, null, null, 50, OWNER)
+        val target = MailReplyDraftTarget(42, MailReplyDraftKind.INBOUND, 1454, "LiLei_QF")
+        Mockito.doReturn(MailReplyDraftDetail(version = 0, target = target)).`when`(drafts).getTarget(OWNER, target)
+
+        // 1. Default list_pending_experts uses batch limit 10 and returns handle
+        val listNode = mapper.valueToTree<com.fasterxml.jackson.databind.JsonNode>(
+            tools.call(readOnlyGrant, "list_pending_experts", mapper.createObjectNode())
+        )
+        assertEquals(10, listNode["batchLimit"].asInt())
+        assertEquals(1, listNode["unprocessedTotal"].asInt())
+        val handle = listNode["items"][0]["handle"].asText()
+        assertTrue(handle.isNotBlank())
+
+        // 2. get_reply_context works directly from list_pending_experts handle and exposes tags/progressStatus
+        val ctxNode = mapper.valueToTree<com.fasterxml.jackson.databind.JsonNode>(
+            tools.call(readOnlyGrant, "get_reply_context", mapper.valueToTree(mapOf("handle" to handle)))
+        )
+        assertEquals("0000-0002-1111-2222", ctxNode["orcid"].asText())
+        assertEquals("NONE", ctxNode["progressStatus"].asText())
+        assertEquals("discovered", ctxNode["expertTags"][0].asText())
+        val contextId = ctxNode["contextId"].asText()
+
+        // 3. apply_ai_triage requires triage.write scope
+        val triageArgs = mapper.valueToTree<com.fasterxml.jackson.databind.JsonNode>(
+            mapOf(
+                "contextId" to contextId,
+                "addTags" to listOf("阿尔及利亚", "网络安全"),
+                "markFollowing" to true,
+                "location" to mapOf("countryCode" to "DZ", "zoneId" to "Africa/Algiers"),
+                "draft" to mapOf(
+                    "subject" to "Re: Collaboration",
+                    "body" to "Dear Dr. Kara,\n\nPlease refer to the attached Qiming_Program_Information.pdf.\n\nBest regards,\nLiLei",
+                    "attachQiming" to true,
+                    "recommendedSendTime" to mapOf("beijingTime" to "12-28 16:00", "localTime" to "12-28 09:00（阿尔及尔）", "reason" to "工作日早晨")
+                ),
+                "aiReport" to mapOf(
+                    "qualificationVerdict" to "QUALIFIED",
+                    "qualificationSummary" to "后量子密码副教授，符合申报要求",
+                    "profileEvidenceText" to "高校主页核实",
+                    "inboundIntentSummary" to "愿意开展远程研发合作，询问项目与职责",
+                    "unconfirmedGaps" to emptyList<String>(),
+                    "replyChineseTranslation" to "尊敬的 Kara 博士……",
+                    "replyStrategyNote" to "首回附启明 PDF"
+                )
+            )
+        )
+        assertThrows(IllegalArgumentException::class.java) {
+            tools.call(readOnlyGrant, "apply_ai_triage", triageArgs)
+        }
+
+        val writeGrant = Grant("rw", setOf("expert.read", "mail.read", "knowledge.read", "triage.write"))
+        val listNodeRw = mapper.valueToTree<com.fasterxml.jackson.databind.JsonNode>(
+            tools.call(writeGrant, "list_pending_experts", mapper.createObjectNode())
+        )
+        val ctxRw = mapper.valueToTree<com.fasterxml.jackson.databind.JsonNode>(
+            tools.call(writeGrant, "get_reply_context", mapper.valueToTree(mapOf("handle" to listNodeRw["items"][0]["handle"].asText())))
+        )
+        val expectedView = AiInboundTriageView(
+            id = 1L,
+            contactId = 42L,
+            processingId = 1454L,
+            source = "MCP",
+            qualificationVerdict = AiQualificationVerdict.QUALIFIED,
+            qualificationSummary = "后量子密码副教授，符合申报要求",
+            profileEvidenceText = "高校主页核实",
+            inboundIntentSummary = "愿意开展远程研发合作，询问项目与职责",
+            unconfirmedGaps = emptyList(),
+            replyChineseTranslation = "尊敬的 Kara 博士……",
+            replyStrategyNote = "首回附启明 PDF",
+            changes = AiTriageChangesSnapshot(
+                addedTags = listOf("阿尔及利亚", "网络安全"),
+                progressStatusBefore = "NONE",
+                progressStatusAfter = "FOLLOWING",
+                locationAfter = "阿尔及利亚 (Africa/Algiers)",
+                draftAction = "CREATED",
+                attachedFiles = listOf("Qiming_Program_Information.pdf")
+            ),
+            draftId = 518L,
+            draftVersion = 1L,
+            draftModifiedByHuman = false,
+            createdBy = OWNER,
+            createdAt = "2026-12-26T10:05:00",
+            updatedAt = "2026-12-26T10:05:00"
+        )
+        val expectedReq = ApplyAiInboundTriageRequest(
+            processingId = 1454L,
+            addTags = listOf("阿尔及利亚", "网络安全"),
+            markFollowing = true,
+            location = AiTriageLocationInput("DZ", "Africa/Algiers"),
+            draft = AiTriageDraftInput(
+                subject = "Re: Collaboration",
+                body = "Dear Dr. Kara,\n\nPlease refer to the attached Qiming_Program_Information.pdf.\n\nBest regards,\nLiLei",
+                attachQiming = true,
+                meeting = null,
+                recommendedSendTime = MailReplyDraftRecommendedSendTime("12-28 16:00", "12-28 09:00（阿尔及尔）", "工作日早晨")
+            ),
+            aiReport = AiInboundTriageReportInput(
+                qualificationVerdict = AiQualificationVerdict.QUALIFIED,
+                qualificationSummary = "后量子密码副教授，符合申报要求",
+                profileEvidenceText = "高校主页核实",
+                inboundIntentSummary = "愿意开展远程研发合作，询问项目与职责",
+                unconfirmedGaps = emptyList(),
+                replyChineseTranslation = "尊敬的 Kara 博士……",
+                replyStrategyNote = "首回附启明 PDF"
+            )
+        )
+        Mockito.doReturn(expectedView).`when`(triageService).applyTriage(OWNER, "MCP", 42L, expectedReq)
+
+        val rwArgs = (triageArgs.deepCopy() as com.fasterxml.jackson.databind.node.ObjectNode).apply {
+            put("contextId", ctxRw["contextId"].asText())
+        }
+        val applied = mapper.valueToTree<com.fasterxml.jackson.databind.JsonNode>(
+            tools.call(writeGrant, "apply_ai_triage", rwArgs)
+        )
+        assertEquals("APPLIED", applied["status"].asText())
+        assertEquals("QUALIFIED", applied["triage"]["qualificationVerdict"].asText())
+        assertEquals("CREATED", applied["triage"]["changes"]["draftAction"].asText())
     }
 }
