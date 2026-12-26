@@ -12,7 +12,7 @@ const harness = { require, __dirname, console, URL, URLSearchParams, setImmediat
 vm.createContext(harness);
 vm.runInContext(
     harnessSource.slice(0, harnessSource.indexOf('describe("mailbox chat mount')) +
-    "\nglobalThis.helpers = { createDraftServer, bootChat, flush, click, expertA, expertB, messagesA, contactA };",
+    "\nglobalThis.helpers = { createDraftServer, bootChat, flush, click, MiniEvent, expertA, expertB, messagesA, contactA };",
     harness
 );
 const H = harness.helpers;
@@ -23,8 +23,15 @@ function deferred() {
     return { promise, resolve, reject };
 }
 
-describe("mailbox AI inbound triage badge & explanation card", () => {
-    it("renders list badges for qualified draft and unsuitable verdicts, and omits badge when untriaged", async () => {
+function dispatchMouse(el, type, relatedTarget) {
+    if (!el || typeof el.dispatchEvent !== "function") return;
+    const ev = new H.MiniEvent(type, { bubbles: true });
+    ev.relatedTarget = relatedTarget || null;
+    el.dispatchEvent(ev);
+}
+
+describe("mailbox AI inbound triage restrained badge & hover popover", () => {
+    it("renders restrained list badges for qualified draft and unsuitable verdicts, and omits badge when untriaged", async () => {
         const expQualified = Object.assign(H.expertA(), {
             contactId: 1,
             name: "Sabine Szunerits",
@@ -66,6 +73,7 @@ describe("mailbox AI inbound triage badge & explanation card", () => {
         const badge1 = card1.querySelector('[data-role="ai-triage-badge"]');
         assert.ok(badge1, "qualified triaged expert shows AI badge");
         assert.equal(badge1.dataset.verdict, "QUALIFIED");
+        assert.equal(badge1.dataset.contactId, "1");
         assert.match(badge1.textContent, /AI已填草稿/);
         assert.match(badge1.textContent, /待确认/);
 
@@ -79,7 +87,7 @@ describe("mailbox AI inbound triage badge & explanation card", () => {
         assert.equal(card3.querySelector('[data-role="ai-triage-badge"]'), null);
     });
 
-    it("renders collapsible AI triage card above manual reply with changes, safe links, gaps, and bilingual translation", async () => {
+    it("keeps manual reply clean without inline card and opens floating popover on hover/click with changes, safe links, gaps, and translation", async () => {
         const triageRecord = {
             id: 9,
             contactId: 1,
@@ -126,17 +134,25 @@ describe("mailbox AI inbound triage badge & explanation card", () => {
         H.click(ctx.host.querySelector('[data-action="mc-select-expert"][data-contact-id="1"]'));
         await H.flush();
 
-        const card = ctx.host.querySelector('[data-role="ai-triage-card"]');
-        assert.ok(card, "AI triage card renders in conversation detail");
+        // No bulky inline card above manual compose
+        assert.equal(ctx.host.querySelector('[data-role="ai-triage-card"]'), null, "must not render inline card above manual reply");
 
-        // Ensure card is placed above manual reply section inside .mc-scroll
-        const scrollHtml = ctx.host.querySelector(".mc-scroll").innerHTML;
-        assert.ok(
-            scrollHtml.indexOf('data-role="ai-triage-slot"') < scrollHtml.indexOf('data-section="manual"'),
-            "AI triage slot sits directly above manual compose section"
-        );
+        // Compact trigger sits inside manual reply summary bar
+        const manualSection = ctx.host.querySelector('details[data-section="manual"]');
+        const rightTrigger = manualSection.querySelector('[data-role="ai-triage-trigger"]');
+        assert.ok(rightTrigger, "compact AI trigger sits in manual reply summary");
+        assert.match(rightTrigger.textContent, /AI已填草稿/);
 
-        const changesEl = card.querySelector('[data-role="ai-triage-changes"]');
+        const popover = ctx.host.querySelector('[data-role="ai-triage-popover"]');
+        assert.ok(popover, "floating popover container exists");
+        assert.equal(popover.hidden, true, "popover is hidden by default");
+
+        // Hover opens the popover
+        dispatchMouse(rightTrigger, "mouseover");
+        await H.flush();
+        assert.equal(popover.hidden, false, "popover opens on hover");
+
+        const changesEl = popover.querySelector('[data-role="ai-triage-changes"]');
         assert.match(changesEl.textContent, /\+法国/);
         assert.match(changesEl.textContent, /\+纳米材料/);
         assert.match(changesEl.textContent, /未标记 → 跟进中/);
@@ -144,21 +160,26 @@ describe("mailbox AI inbound triage badge & explanation card", () => {
         assert.match(changesEl.textContent, /Qiming_Program_Information\.pdf/);
         assert.match(changesEl.textContent, /人工已微调/);
 
-        const qualEl = card.querySelector('[data-role="ai-triage-qualification"]');
+        const qualEl = popover.querySelector('[data-role="ai-triage-qualification"]');
         assert.match(qualEl.textContent, /符合申报要求/);
         assert.match(qualEl.textContent, /OpenAlex h=68/);
         assert.equal(qualEl.querySelectorAll("script").length, 0, "must escape script tags");
         const link = qualEl.querySelector('a[href="https://univ-lille.fr/sabine"]');
         assert.ok(link, "safe https URL is linkified");
 
-        const gapsEl = card.querySelector('[data-role="ai-triage-gaps"]');
+        const gapsEl = popover.querySelector('[data-role="ai-triage-gaps"]');
         assert.ok(gapsEl, "renders unconfirmed QA gaps warning");
         assert.match(gapsEl.textContent, /项目经费能否直接拨付至法国高校采购设备/);
 
-        const transEl = card.querySelector('[data-role="ai-triage-translation"]');
+        const transEl = popover.querySelector('[data-role="ai-triage-translation"]');
         assert.ok(transEl, "renders Chinese translation block");
         assert.match(transEl.textContent, /尊敬的 Szunerits 教授/);
         assert.match(transEl.textContent, /敏感经费引导查阅附件 PDF/);
+
+        // Click close hides the popover
+        H.click(popover.querySelector('[data-action="mc-ai-popover-close"]'));
+        await H.flush();
+        assert.equal(popover.hidden, true, "close button hides popover");
     });
 
     it("isolates stale AI triage responses when switching experts quickly", async () => {
@@ -198,6 +219,7 @@ describe("mailbox AI inbound triage badge & explanation card", () => {
         });
         await H.flush();
 
-        assert.equal(ctx.host.querySelector('[data-role="ai-triage-card"]'), null, "stale response for expert 1 must not leak into expert 2");
+        assert.equal(ctx.host.querySelector('[data-role="ai-triage-trigger"]'), null, "stale response for expert 1 must not leak into expert 2");
+        assert.equal(ctx.host.querySelector('[data-role="ai-triage-popover"]').hidden, true, "popover stays hidden");
     });
 });

@@ -1063,7 +1063,21 @@
             draftsRef: null,
             workbench: { instance: null, processingId: null },
             logs: { loaded: false },
-            aiTriage: { contactId: null, seq: 0, item: null },
+            aiTriage: {
+                contactId: null,
+                seq: 0,
+                item: null,
+                cache: new Map(),
+                popover: {
+                    open: false,
+                    pinned: false,
+                    trigger: null,
+                    contactId: null,
+                    processingId: null,
+                    seq: 0,
+                    hideTimer: null
+                }
+            },
             translations: new Map(),
             tagAdapter: null,
             manage: { open: false, trigger: null },
@@ -2238,6 +2252,23 @@
                     </aside>
                     <button type="button" class="button mobile-mailbox-back" data-action="mobile-mailbox-back">返回会话列表</button>
                     <section class="mc-conversation" aria-label="专家往来信件"></section>
+                    <div class="mc-ai-popover" id="mcAiTriagePopover" data-role="ai-triage-popover" role="dialog" aria-label="AI 预审与改动说明" hidden>
+                        <div class="mc-ai-pop-head">
+                            <div class="mc-ai-pop-title">
+                                <span>AI 预审与改动说明</span>
+                                <span class="mc-ai-pop-status" data-role="ai-popover-status"></span>
+                            </div>
+                            <div class="mc-ai-pop-actions">
+                                <button class="mc-ai-pop-pin" type="button" data-action="mc-ai-popover-pin" aria-pressed="false">固定</button>
+                                <button class="mc-ai-pop-close" type="button" data-action="mc-ai-popover-close" aria-label="关闭">×</button>
+                            </div>
+                        </div>
+                        <div class="mc-ai-pop-body" data-role="ai-popover-body"></div>
+                        <div class="mc-ai-pop-foot">
+                            <span data-role="ai-popover-meta">仅生成草稿与标签，未发送邮件、未晋升有效层级</span>
+                            <span>悬停预览 · 点击固定</span>
+                        </div>
+                    </div>
                 </div>
             `;
         }
@@ -2342,6 +2373,8 @@
 
         function bindFilterEvents() {
             listen("click", onClick);
+            listen("mouseover", onAiTriageMouseOver);
+            listen("mouseout", onAiTriageMouseOut);
             listen("input", onInput);
             listen("change", onChange);
             listen("keydown", onKeyDown);
@@ -2929,10 +2962,14 @@
             return days >= 14 ? days : 14;
         }
 
-        function aiTriageBadgeHtml(item) {
-            const summary = item && item.aiTriageSummary;
-            if (!summary || typeof summary !== "object") return "";
+        function aiTriageBadgeMeta(summary) {
+            if (!summary || typeof summary !== "object") return null;
             const verdict = String(summary.qualificationVerdict || "");
+            const hasDraft = Boolean(summary.hasDraft || summary.draftAction === "CREATED" || summary.draftAction === "UPDATED");
+            const hasGaps = Boolean(
+                summary.hasUnconfirmedGaps
+                || (Array.isArray(summary.unconfirmedGaps) && summary.unconfirmedGaps.filter(Boolean).length > 0)
+            );
             let label;
             let tone;
             if (verdict === "UNSUITABLE_MAJOR") {
@@ -2941,15 +2978,23 @@
             } else if (verdict === "UNSUITABLE_TITLE") {
                 label = "AI判不符：职称不合适";
                 tone = "danger";
-            } else if (summary.hasDraft) {
-                label = summary.hasUnconfirmedGaps ? "AI已填草稿 · 含待确认" : "AI已填草稿";
-                tone = summary.hasUnconfirmedGaps ? "pending" : "success";
+            } else if (hasDraft) {
+                label = hasGaps ? "AI已填草稿 · 待确认" : "AI已填草稿";
+                tone = hasGaps ? "pending" : "success";
             } else {
-                label = summary.hasUnconfirmedGaps ? "AI已预审 · 含待确认" : "AI已预审";
-                tone = summary.hasUnconfirmedGaps ? "pending" : "neutral";
+                label = hasGaps ? "AI已预审 · 待确认" : "AI已预审";
+                tone = hasGaps ? "pending" : "neutral";
             }
             const title = summary.qualificationSummary ? `${label}：${summary.qualificationSummary}` : label;
-            return `<span class="mc-badge mc-ai-triage-badge" data-role="ai-triage-badge" data-verdict="${escapeText(verdict)}" data-tone="${escapeText(tone)}" title="${escapeText(title)}">${escapeText(label)}</span>`;
+            return { verdict, label, tone, title };
+        }
+
+        function aiTriageBadgeHtml(item) {
+            const summary = item && item.aiTriageSummary;
+            const meta = aiTriageBadgeMeta(summary);
+            if (!meta) return "";
+            const pid = summary.processingId != null ? String(summary.processingId) : "";
+            return `<span class="mc-badge mc-ai-triage-badge" data-role="ai-triage-badge" data-action="mc-ai-popover-toggle" data-side="left" data-contact-id="${escapeText(item.contactId)}" data-processing-id="${escapeText(pid)}" data-verdict="${escapeText(meta.verdict)}" data-tone="${escapeText(meta.tone)}" title="${escapeText(meta.title)}"><span class="mc-ai-dot" aria-hidden="true"></span>${escapeText(meta.label)}</span>`;
         }
 
         function escapeAndLinkifyText(raw) {
@@ -3007,52 +3052,89 @@
             return Number(rec.version) > Number(triage.draftVersion);
         }
 
+        function aiTriagePopoverEl() {
+            return host.querySelector ? host.querySelector('[data-role="ai-triage-popover"]') : null;
+        }
+
+        function aiTriageCacheKey(contactId, processingId) {
+            const id = Number(contactId);
+            const pid = Number(processingId);
+            return `${id}:${Number.isFinite(pid) && pid > 0 ? pid : "latest"}`;
+        }
+
         function aiTriageSlotInnerHtml() {
             const state = instance.aiTriage || {};
             if (delegated || instance.user !== "admin") return "";
             if (!state.item || Number(state.contactId) !== Number(instance.selectedContactId)) return "";
             const triage = state.item;
+            const meta = aiTriageBadgeMeta({
+                qualificationVerdict: triage.qualificationVerdict,
+                qualificationSummary: triage.qualificationSummary,
+                draftAction: triage.changes && triage.changes.draftAction,
+                unconfirmedGaps: triage.unconfirmedGaps
+            });
+            if (!meta) return "";
+            const pid = triage.processingId != null ? String(triage.processingId) : "";
+            return `<button type="button" class="mc-ai-trigger" data-role="ai-triage-trigger" data-action="mc-ai-popover-toggle" data-side="right" data-contact-id="${escapeText(triage.contactId)}" data-processing-id="${escapeText(pid)}" data-verdict="${escapeText(meta.verdict)}" data-tone="${escapeText(meta.tone)}"><span class="mc-ai-dot" aria-hidden="true"></span><span>${escapeText(meta.label)}</span><span class="mc-ai-hint">悬停看说明</span></button>`;
+        }
+
+        function renderAiTriagePopoverContent(triage) {
+            const pop = aiTriagePopoverEl();
+            if (!pop) return;
+            const statusEl = pop.querySelector('[data-role="ai-popover-status"]');
+            const bodyEl = pop.querySelector('[data-role="ai-popover-body"]');
+            const metaEl = pop.querySelector('[data-role="ai-popover-meta"]');
+            if (!bodyEl) return;
+            if (!triage) {
+                if (statusEl) { statusEl.textContent = "加载中"; statusEl.dataset.tone = "followup"; }
+                bodyEl.innerHTML = '<div class="mc-ai-pop-loading">正在加载 AI 预审与改动说明…</div>';
+                return;
+            }
             const verdictMeta = aiVerdictMeta(triage.qualificationVerdict);
+            if (statusEl) {
+                statusEl.textContent = verdictMeta.label;
+                statusEl.dataset.tone = verdictMeta.tone;
+            }
             const changes = triage.changes || {};
             const chips = [];
             const addedTags = Array.isArray(changes.addedTags) ? changes.addedTags : [];
             addedTags.forEach((tag) => {
-                if (tag) chips.push(`<span class="mc-ai-chip" data-kind="tag">+${escapeText(tag)}</span>`);
+                if (tag) chips.push(`<span class="mc-ai-chip">+${escapeText(tag)}</span>`);
             });
             if (changes.skippedTagReason) {
-                chips.push(`<span class="mc-ai-chip" data-kind="muted">${escapeText(changes.skippedTagReason)}</span>`);
+                chips.push(`<span class="mc-ai-chip">${escapeText(changes.skippedTagReason)}</span>`);
             }
             const beforeProg = progressLabelZh(changes.progressStatusBefore || "NONE");
             const afterProg = progressLabelZh(changes.progressStatusAfter || "NONE");
             if (beforeProg !== afterProg) {
-                chips.push(`<span class="mc-ai-chip" data-kind="status">状态：${escapeText(beforeProg)} → ${escapeText(afterProg)}</span>`);
+                chips.push(`<span class="mc-ai-chip">状态：${escapeText(beforeProg)} → ${escapeText(afterProg)}</span>`);
             } else if (verdictMeta.tone === "unsuitable") {
-                chips.push(`<span class="mc-ai-chip" data-kind="muted">状态：保持${escapeText(afterProg)}</span>`);
+                chips.push(`<span class="mc-ai-chip">状态：保持${escapeText(afterProg)}</span>`);
             }
             if (changes.locationAfter && changes.locationAfter !== changes.locationBefore) {
                 const locPrefix = changes.locationBefore ? `${changes.locationBefore} → ` : "";
-                chips.push(`<span class="mc-ai-chip" data-kind="location">时区：${escapeText(locPrefix + changes.locationAfter)}</span>`);
+                chips.push(`<span class="mc-ai-chip">时区：${escapeText(locPrefix + changes.locationAfter)}</span>`);
             }
             if (changes.draftAction === "CREATED" || changes.draftAction === "UPDATED") {
-                chips.push(`<span class="mc-ai-chip" data-kind="draft">${changes.draftAction === "UPDATED" ? "已更新英文回复草稿" : "已自动填入英文草稿"}</span>`);
+                chips.push(`<span class="mc-ai-chip">${changes.draftAction === "UPDATED" ? "已更新英文回复草稿" : "已自动填入英文草稿"}</span>`);
             } else {
-                chips.push('<span class="mc-ai-chip" data-kind="muted">未生成回复草稿</span>');
+                chips.push('<span class="mc-ai-chip">未生成回复草稿</span>');
             }
             const attachedFiles = Array.isArray(changes.attachedFiles) ? changes.attachedFiles.filter(Boolean) : [];
             if (attachedFiles.length > 0) {
-                chips.push(`<span class="mc-ai-chip" data-kind="attachment">附件：${escapeText(attachedFiles.join("、"))}</span>`);
+                chips.push(`<span class="mc-ai-chip">附件：${escapeText(attachedFiles.join("、"))}</span>`);
             }
             if (changes.calendarFilename) {
-                chips.push(`<span class="mc-ai-chip" data-kind="attachment">日历：${escapeText(changes.calendarFilename)}</span>`);
+                chips.push(`<span class="mc-ai-chip">日历：${escapeText(changes.calendarFilename)}</span>`);
             }
-            if (isAiDraftModifiedLocally(triage)) {
+            if (Number(triage.contactId) === Number(instance.selectedContactId) ? isAiDraftModifiedLocally(triage) : triage.draftModifiedByHuman === true) {
                 chips.push('<span class="mc-ai-chip" data-kind="human">人工已微调</span>');
             }
 
             const gaps = Array.isArray(triage.unconfirmedGaps) ? triage.unconfirmedGaps.filter(Boolean) : [];
             const gapsHtml = gaps.length > 0 ? `
                 <div class="mc-ai-gaps" data-role="ai-triage-gaps" role="note">
-                    <strong>待确认口径缺口（请发送前核对）：</strong>
+                    <strong>待确认口径缺口（发送前请核对）：</strong>
                     <ul>${gaps.map((g) => `<li>${escapeText(g)}</li>`).join("")}</ul>
                 </div>` : "";
 
@@ -3068,36 +3150,187 @@
             );
             const translationHtml = hasTranslation ? `
                 <div class="mc-ai-block" data-role="ai-triage-translation">
-                    <div class="mc-ai-block-head"><strong>回信中文对照与拟稿策略</strong>${triage.replyStrategyNote ? `<span class="mc-ai-strategy">${escapeText(triage.replyStrategyNote)}</span>` : ""}</div>
+                    <div class="mc-ai-block-head"><strong>回信中文对照与拟稿策略</strong></div>
+                    ${triage.replyStrategyNote ? `<div class="mc-ai-strategy">${escapeText(triage.replyStrategyNote)}</div>` : ""}
                     ${triage.replyChineseTranslation ? `<div class="mc-ai-pre mc-ai-cn-body">${escapeAndLinkifyText(triage.replyChineseTranslation)}</div>` : ""}
                 </div>` : "";
 
             const sourceLabel = triage.source === "MCP" ? "MCP Agent" : "自动巡检 Agent";
-            return `
-                <details class="mc-section mc-ai-card" data-role="ai-triage-card" data-verdict="${escapeText(triage.qualificationVerdict || "")}" open>
-                    <summary>
-                        <span class="mc-ai-card-title">AI 自动预审与改动说明</span>
-                        <span class="mc-ai-verdict-pill" data-tone="${escapeText(verdictMeta.tone)}">${escapeText(verdictMeta.label)}</span>
-                        <small class="mc-ai-card-meta">来信 #${escapeText(triage.processingId)} · ${escapeText(sourceLabel)}</small>
-                    </summary>
-                    <div class="mc-ai-card-body">
-                        <div class="mc-ai-block" data-role="ai-triage-changes">
-                            <div class="mc-ai-block-head"><strong>本次 AI 自动改动项</strong></div>
-                            <div class="mc-ai-chips">${chips.join("")}</div>
-                        </div>
-                        <div class="mc-ai-block" data-role="ai-triage-qualification">
-                            <div class="mc-ai-block-head"><strong>申报要求核验依据</strong><span class="mc-ai-verdict-pill" data-tone="${escapeText(verdictMeta.tone)}">${escapeText(verdictMeta.label)}</span></div>
-                            <p class="mc-ai-summary-text">${escapeAndLinkifyText(triage.qualificationSummary || "")}</p>
-                            ${evidenceHtml}
-                        </div>
-                        <div class="mc-ai-block" data-role="ai-triage-intent">
-                            <div class="mc-ai-block-head"><strong>专家最新来信来意提炼</strong></div>
-                            <div class="mc-ai-pre">${escapeAndLinkifyText(triage.inboundIntentSummary || "")}</div>
-                            ${gapsHtml}
-                        </div>
-                        ${translationHtml}
-                    </div>
-                </details>`;
+            if (metaEl) {
+                metaEl.textContent = `来信 #${triage.processingId || ""} · ${sourceLabel} · 未发信/未晋升有效`;
+            }
+            bodyEl.innerHTML = `
+                <div class="mc-ai-block" data-role="ai-triage-changes">
+                    <div class="mc-ai-block-head"><strong>本次 AI 自动改动项</strong><span>${chips.length} 项</span></div>
+                    <div class="mc-ai-chips">${chips.join("")}</div>
+                </div>
+                <div class="mc-ai-block" data-role="ai-triage-qualification">
+                    <div class="mc-ai-block-head"><strong>申报要求核验依据</strong><span>${escapeText(verdictMeta.label)}</span></div>
+                    <p class="mc-ai-summary-text">${escapeAndLinkifyText(triage.qualificationSummary || "")}</p>
+                    ${evidenceHtml}
+                </div>
+                <div class="mc-ai-block" data-role="ai-triage-intent">
+                    <div class="mc-ai-block-head"><strong>专家最新来信来意</strong></div>
+                    <div class="mc-ai-pre">${escapeAndLinkifyText(triage.inboundIntentSummary || "")}</div>
+                    ${gapsHtml}
+                </div>
+                ${translationHtml}
+            `;
+        }
+
+        function positionAiTriagePopover(trigger) {
+            const pop = aiTriagePopoverEl();
+            if (!pop || !trigger || typeof trigger.getBoundingClientRect !== "function") return;
+            const winW = typeof global.innerWidth === "number" ? global.innerWidth : 1280;
+            const winH = typeof global.innerHeight === "number" ? global.innerHeight : 800;
+            const tr = trigger.getBoundingClientRect();
+            const popW = Math.min(470, winW - 28);
+            const popH = Math.min(500, winH - 48);
+            const side = trigger.dataset ? trigger.dataset.side : "left";
+            let left;
+            let top;
+            if (side === "left") {
+                left = Math.min(tr.right + 10, winW - popW - 14);
+                top = Math.max(16, Math.min(tr.top - 12, winH - popH - 16));
+            } else {
+                left = Math.max(14, Math.min(tr.left - 24, winW - popW - 14));
+                top = tr.top - popH - 10;
+                if (top < 16) top = Math.min(tr.bottom + 8, Math.max(16, winH - popH - 16));
+            }
+            if (pop.style) {
+                pop.style.left = `${Math.round(left)}px`;
+                pop.style.top = `${Math.round(top)}px`;
+            }
+        }
+
+        function syncAiPopoverPinUi() {
+            const pop = aiTriagePopoverEl();
+            if (!pop) return;
+            const pinBtn = pop.querySelector('[data-action="mc-ai-popover-pin"]');
+            const pinned = Boolean(instance.aiTriage && instance.aiTriage.popover && instance.aiTriage.popover.pinned);
+            if (pinBtn) {
+                pinBtn.setAttribute("aria-pressed", pinned ? "true" : "false");
+                pinBtn.textContent = pinned ? "已固定" : "固定";
+            }
+        }
+
+        function closeAiTriagePopover() {
+            const popState = instance.aiTriage && instance.aiTriage.popover;
+            if (!popState) return;
+            clearTimeout(popState.hideTimer);
+            popState.hideTimer = null;
+            if (popState.trigger && popState.trigger.removeAttribute) {
+                popState.trigger.removeAttribute("data-open");
+            }
+            popState.open = false;
+            popState.pinned = false;
+            popState.trigger = null;
+            popState.contactId = null;
+            popState.processingId = null;
+            syncAiPopoverPinUi();
+            const pop = aiTriagePopoverEl();
+            if (pop) pop.hidden = true;
+        }
+
+        function scheduleHideAiTriagePopover() {
+            const popState = instance.aiTriage && instance.aiTriage.popover;
+            if (!popState || !popState.open || popState.pinned) return;
+            clearTimeout(popState.hideTimer);
+            popState.hideTimer = setTimeout(() => {
+                if (!instance.disposed && popState.open && !popState.pinned) closeAiTriagePopover();
+            }, 140);
+        }
+
+        function openAiTriagePopover(trigger, options) {
+            if (delegated || instance.user !== "admin" || !trigger) return;
+            const pop = aiTriagePopoverEl();
+            const popState = instance.aiTriage && instance.aiTriage.popover;
+            if (!pop || !popState) return;
+            clearTimeout(popState.hideTimer);
+            popState.hideTimer = null;
+
+            const contactId = Number(trigger.dataset && trigger.dataset.contactId);
+            const processingId = Number(trigger.dataset && trigger.dataset.processingId);
+            if (!Number.isFinite(contactId) || contactId <= 0) return;
+
+            if (popState.trigger && popState.trigger !== trigger && popState.trigger.removeAttribute) {
+                popState.trigger.removeAttribute("data-open");
+            }
+            popState.open = true;
+            popState.trigger = trigger;
+            popState.contactId = contactId;
+            popState.processingId = Number.isFinite(processingId) && processingId > 0 ? processingId : null;
+            if (options && typeof options.pin === "boolean") popState.pinned = options.pin;
+            if (trigger.setAttribute) trigger.setAttribute("data-open", "true");
+            syncAiPopoverPinUi();
+            pop.hidden = false;
+            positionAiTriagePopover(trigger);
+
+            const cacheKey = aiTriageCacheKey(contactId, processingId);
+            const selectedMatch = instance.aiTriage.item
+                && Number(instance.aiTriage.contactId) === contactId
+                && (!popState.processingId || Number(instance.aiTriage.item.processingId) === popState.processingId)
+                ? instance.aiTriage.item
+                : null;
+            const cached = selectedMatch || instance.aiTriage.cache.get(cacheKey) || null;
+            if (cached) {
+                renderAiTriagePopoverContent(cached);
+                return;
+            }
+            renderAiTriagePopoverContent(null);
+            popState.seq += 1;
+            const mySeq = popState.seq;
+            const qs = popState.processingId ? `?processingId=${popState.processingId}` : "";
+            hostApi()(`/api/mail/mailbox/ai-triage/conversations/${contactId}${qs}`).then((data) => {
+                if (instance.disposed) return;
+                const item = data && data.item && typeof data.item === "object" ? data.item : null;
+                if (item) instance.aiTriage.cache.set(cacheKey, item);
+                if (!popState.open || mySeq !== popState.seq || Number(popState.contactId) !== contactId) return;
+                if (item) {
+                    renderAiTriagePopoverContent(item);
+                } else {
+                    const bodyEl = pop.querySelector('[data-role="ai-popover-body"]');
+                    if (bodyEl) bodyEl.innerHTML = '<div class="mc-ai-pop-loading">暂无 AI 预审记录</div>';
+                }
+            }).catch(() => {
+                if (instance.disposed || !popState.open || mySeq !== popState.seq) return;
+                const bodyEl = pop.querySelector('[data-role="ai-popover-body"]');
+                if (bodyEl) bodyEl.innerHTML = '<div class="mc-ai-pop-loading">加载失败，请稍后重试</div>';
+            });
+        }
+
+        function onAiTriageMouseOver(event) {
+            if (instance.disposed || delegated || instance.user !== "admin") return;
+            const target = event && event.target;
+            if (!target || typeof target.closest !== "function") return;
+            const popState = instance.aiTriage && instance.aiTriage.popover;
+            if (!popState) return;
+            const inPop = target.closest('[data-role="ai-triage-popover"]');
+            if (inPop) {
+                clearTimeout(popState.hideTimer);
+                popState.hideTimer = null;
+                return;
+            }
+            const trigger = target.closest('[data-action="mc-ai-popover-toggle"]');
+            if (trigger && !popState.pinned) {
+                openAiTriagePopover(trigger);
+            }
+        }
+
+        function onAiTriageMouseOut(event) {
+            if (instance.disposed || delegated || instance.user !== "admin") return;
+            const target = event && event.target;
+            const related = event && event.relatedTarget;
+            if (!target || typeof target.closest !== "function") return;
+            const popState = instance.aiTriage && instance.aiTriage.popover;
+            if (!popState || !popState.open || popState.pinned) return;
+            const fromZone = target.closest('[data-action="mc-ai-popover-toggle"]') || target.closest('[data-role="ai-triage-popover"]');
+            if (!fromZone) return;
+            if (related && typeof related.closest === "function"
+                && (related.closest('[data-action="mc-ai-popover-toggle"]') || related.closest('[data-role="ai-triage-popover"]'))) {
+                return;
+            }
+            scheduleHideAiTriagePopover();
         }
 
         function renderAiTriageSlot() {
@@ -3105,6 +3338,10 @@
             const slot = scroll && scroll.querySelector ? scroll.querySelector('[data-role="ai-triage-slot"]') : null;
             if (!slot) return;
             slot.innerHTML = aiTriageSlotInnerHtml();
+            const popState = instance.aiTriage && instance.aiTriage.popover;
+            if (popState && popState.open && Number(popState.contactId) === Number(instance.selectedContactId) && instance.aiTriage.item) {
+                renderAiTriagePopoverContent(instance.aiTriage.item);
+            }
         }
 
         function loadAiTriage(contactId, processingId) {
@@ -3116,13 +3353,19 @@
             instance.aiTriage.item = null;
             const mySeq = instance.aiTriage.seq;
             const myEpoch = instance.convEpoch;
+            closeAiTriagePopover();
             renderAiTriageSlot();
             const pid = Number(processingId);
             const qs = Number.isFinite(pid) && pid > 0 ? `?processingId=${pid}` : "";
             hostApi()(`/api/mail/mailbox/ai-triage/conversations/${id}${qs}`).then((data) => {
                 if (instance.disposed || myEpoch !== instance.convEpoch || mySeq !== instance.aiTriage.seq) return;
                 if (Number(instance.selectedContactId) !== id) return;
-                instance.aiTriage.item = data && data.item && typeof data.item === "object" ? data.item : null;
+                const item = data && data.item && typeof data.item === "object" ? data.item : null;
+                instance.aiTriage.item = item;
+                if (item) {
+                    instance.aiTriage.cache.set(aiTriageCacheKey(id, pid), item);
+                    if (item.processingId != null) instance.aiTriage.cache.set(aiTriageCacheKey(id, item.processingId), item);
+                }
                 renderAiTriageSlot();
             }).catch(() => {
                 if (instance.disposed || myEpoch !== instance.convEpoch || mySeq !== instance.aiTriage.seq) return;
@@ -7127,9 +7370,8 @@
                 manualContent = manualFollowUpHtml();
             }
             scroll.insertAdjacentHTML("beforeend", `
-                <div class="mc-ai-triage-slot" data-role="ai-triage-slot">${aiTriageSlotInnerHtml()}</div>
                 <details class="mc-section" data-section="manual" open>
-                    <summary>${mode === "initial" ? "首次发送邮件" : "人工回复"}</summary>
+                    <summary>${mode === "initial" ? "首次发送邮件" : "人工回复"}<span class="mc-ai-triage-slot" data-role="ai-triage-slot">${aiTriageSlotInnerHtml()}</span></summary>
                     <div class="mc-section-content">${manualContent}</div>
                 </details>
             `);
@@ -11821,6 +12063,33 @@
                 : null;
             const data = button ? (button.dataset || {}) : {};
             const action = button ? data.action : "";
+            if (action === "mc-ai-popover-toggle") {
+                if (event.preventDefault) event.preventDefault();
+                if (event.stopPropagation) event.stopPropagation();
+                const popState = instance.aiTriage && instance.aiTriage.popover;
+                if (popState && popState.open && popState.pinned && popState.trigger === button) {
+                    closeAiTriagePopover();
+                } else {
+                    openAiTriagePopover(button, { pin: true });
+                }
+                return;
+            }
+            if (action === "mc-ai-popover-pin") {
+                if (event.preventDefault) event.preventDefault();
+                if (event.stopPropagation) event.stopPropagation();
+                const popState = instance.aiTriage && instance.aiTriage.popover;
+                if (popState && popState.open) {
+                    popState.pinned = !popState.pinned;
+                    syncAiPopoverPinUi();
+                }
+                return;
+            }
+            if (action === "mc-ai-popover-close") {
+                if (event.preventDefault) event.preventDefault();
+                if (event.stopPropagation) event.stopPropagation();
+                closeAiTriagePopover();
+                return;
+            }
             if (action.startsWith("mc-delay-")) { delayAction(action, button).catch((error) => hostShowStatus(error.message, "error")); return; }
             if (action === "mc-open-draft") { openServerDraft(data.draftId); return; }
             if (action === "mc-retry-draft") { retryDraft(); return; }
@@ -12414,6 +12683,11 @@
         function onDocumentKeyDown(event) {
             if (instance.disposed || !event || event.isComposing) return;
             if (event.key === "Escape") {
+                if (instance.aiTriage && instance.aiTriage.popover && instance.aiTriage.popover.open) {
+                    if (event.preventDefault) event.preventDefault();
+                    closeAiTriagePopover();
+                    return;
+                }
                 if (reasonFormSection(null)) {
                     if (event.preventDefault) event.preventDefault();
                     cancelReasonForm();
@@ -12462,6 +12736,13 @@
             const target = event.target;
             if (!target) return;
             // 02（S-2/I-5）：状态菜单外部点击关闭；触发按钮自身的点击由 onClick 处理。
+            if (instance.aiTriage && instance.aiTriage.popover && instance.aiTriage.popover.open) {
+                const aiPop = aiTriagePopoverEl();
+                const aiTrig = instance.aiTriage.popover.trigger;
+                const inAiPop = aiPop && aiPop.contains && aiPop.contains(target);
+                const inAiTrig = aiTrig && aiTrig.contains && aiTrig.contains(target);
+                if (!inAiPop && !inAiTrig) closeAiTriagePopover();
+            }
             if (instance.progressMenu.contactId != null) {
                 const menu = instance.progressMenu.el;
                 const trigger = instance.progressMenu.trigger;
@@ -12491,6 +12772,13 @@
             if (!target) return;
             // 02（S-2/I-5）：状态菜单键盘行为——打开焦点首项；方向键/Home/End 移动；
             // Enter/Space 使用按钮点击；Escape 关闭回触发按钮；Tab 关闭且焦点不留隐藏项。
+            if (instance.aiTriage && instance.aiTriage.popover && instance.aiTriage.popover.open) {
+                const aiPop = aiTriagePopoverEl();
+                const aiTrig = instance.aiTriage.popover.trigger;
+                const inAiPop = aiPop && aiPop.contains && aiPop.contains(target);
+                const inAiTrig = aiTrig && aiTrig.contains && aiTrig.contains(target);
+                if (!inAiPop && !inAiTrig) closeAiTriagePopover();
+            }
             if (instance.progressMenu.contactId != null) {
                 const menu = instance.progressMenu;
                 const inMenu = menu.el && menu.el.contains && menu.el.contains(target);
@@ -12910,6 +13198,10 @@
             }
             clearTimeout(instance.searchTimer);
             clearTimeout(instance.saveTimer);
+            if (instance.aiTriage && instance.aiTriage.popover) {
+                clearTimeout(instance.aiTriage.popover.hideTimer);
+                instance.aiTriage.popover.hideTimer = null;
+            }
             if (typeof instance.cleanupResizer === "function") {
                 instance.cleanupResizer();
                 instance.cleanupResizer = null;

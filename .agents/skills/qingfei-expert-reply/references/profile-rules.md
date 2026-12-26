@@ -39,6 +39,7 @@
 - **学历、年龄与职称门槛（不满足时判定为 `UNSUITABLE_TITLE` → 打标 `职称不合适`）**：
   - 必须已获博士学位（或 ORCID 缺博士年份但现任明确为**副教授 Associate Professor 及以上**可豁免学历缺证）；明确为在读博士生（PhD Candidate）、当年未毕业、或仅本硕学位且现任低于副教授者，一律判定 `UNSUITABLE_TITLE`（`职称不合适`）。
   - 高校/科研院所任职人员若**年满 40 周岁**，必须达到**副教授（Associate Professor）及以上**职称；若已证实年满 40 周岁且职称明确低于副教授（如 Assistant Professor / Lecturer / Postdoc），判定 `UNSUITABLE_TITLE`（`职称不合适`）。（企业界研发专家按企业技术资历评估，不套用高校副教授头衔）。
+  - **地区职称体系差异例外（特殊情况说明）**：不同国家/地区的高校职称评级规范存在差异。若专家所在地区体系中，**正教授（Full Professor）以下直接一级即为助理教授（Assistant Professor）**（例如伊拉克等部分中东/欧陆体制，体系内无独立 Associate Professor 层级或 Assistant Professor 即对应副教授级别），**不得直接判定为 `UNSUITABLE_TITLE`（`职称不合适`）**，应正常推进并在后续正式提交申报时，作为特殊情况附上当地职称体系说明进行补充解释。
   - 明确为中国国籍者不符合海外专家引进口径。
 
 ### 2. 分流执行表（严禁修改 `有效 APPLICATION` 层级！）
