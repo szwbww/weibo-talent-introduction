@@ -66,7 +66,7 @@ class OperatorStatusWriteSeamGuardTest {
         // 01b (A3, 行号钉随授权改动平移 +11): 94378f6 在同一文件 markResolved 段（:171-192）净增 5 行、
         // MarkResolvedRequest 默认值 + 新增 MarkResolvedResponse（:897-911）净增 6 行，合计使本噪声行
         // :1137 平移至 :1148，path/context 不变。
-        NoiseSite("com/weibo/talentintroduction/mail/controller/UnmatchedInboundMailController.kt", 1205, "operatorStatus = operatorStatus"),
+        NoiseSite("com/weibo/talentintroduction/mail/controller/UnmatchedInboundMailController.kt", 1207, "operatorStatus = operatorStatus"),
         // 邮箱汇总响应 DTO 构造：把汇总行字段映射到响应 DTO
         // 2026-11-05 材料签名过滤 03：新增共享规则 import，:168 → :169；path/context 不变。
         NoiseSite("com/weibo/talentintroduction/mail/service/MailboxService.kt", 169, "operatorStatus = summary.operatorStatus"),
@@ -74,7 +74,7 @@ class OperatorStatusWriteSeamGuardTest {
         // 该文件只有 findById/findAllById 读取，无 save（53ea83f 新增本投影时未登记，导致守卫误报；
         // 收发信箱性能优化新增 contactIds/chipCounts 投影参数与分支使 :308 平移至 :333；
         // AI 入站预审摘要只读投影新增构造参数与 aiTriageSummaries 批量读取使 :333 平移至 :338）
-        NoiseSite("com/weibo/talentintroduction/mail/service/MailboxConversationService.kt", 338, "operatorStatus = sharedContacts[row.expertContactId]?.operatorStatus"),
+        NoiseSite("com/weibo/talentintroduction/mail/service/MailboxConversationService.kt", 341, "operatorStatus = sharedContacts[row.expertContactId]?.operatorStatus"),
         // 专家联系人列表响应 DTO 构造：查询参数回显到 DTO
         // （plan 01 新增 materials GET/PUT 端点与 UpdateExpertMaterialStatusRequest DTO 使 :549 偏移至 :564）
         // （repair R-11 行号钉随授权改动平移：listContacts 的人物核验分组分支新增核验/回退说明与

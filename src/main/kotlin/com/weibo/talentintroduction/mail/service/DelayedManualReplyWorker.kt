@@ -70,6 +70,13 @@ class DelayedManualReplyWorker(
     internal fun dispatchDue() {
         for (id in repository.scanDueIds(repository.currentTimeMs())) {
             val row = repository.findById(id) ?: continue
+            // 定时发送兜底拦截：若排队后至到期前收到专家新来信，自动取消定时并解锁草稿，绝不投递。
+            if ((row.dueAtMs - row.createdAtMs) > DELAYED_MANUAL_REPLY_DELAY_MS &&
+                repository.hasNewerInboundSince(row.expertContactId, row.createdAtMs)) {
+                runCatching { lifecycle.interceptWaitingForNewInbound(row.expertContactId) }
+                    .onFailure { log.warn("Scheduled reply pre-dispatch intercept failed job={}", id, it) }
+                continue
+            }
             var claimed = false
             try {
                 val (prepared, attempt) = preflight(row)

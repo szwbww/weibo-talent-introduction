@@ -22941,7 +22941,9 @@ async function submitManualRichReply(url, requestBody, onResult) {
             if (result === null) return false;
             if (typeof onResult === "function") onResult(result);
             if (result.sendStatus === "WAITING") {
-                showStatus("已加入发送队列，60 秒内可撤回", "ok");
+                showStatus(result.delayedReply && result.delayedReply.scheduled
+                    ? "已确认定时发送，到达前可随时取消"
+                    : "已加入发送队列，60 秒内可撤回", "ok");
                 return true;
             }
             if (result.sendStatus !== "SENT") {

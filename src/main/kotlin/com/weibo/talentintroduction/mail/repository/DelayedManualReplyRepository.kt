@@ -1,6 +1,7 @@
 package com.weibo.talentintroduction.mail.repository
 
 import com.weibo.talentintroduction.mail.service.DELAYED_MANUAL_REPLY_DELAY_MS
+import com.weibo.talentintroduction.mail.service.DELAYED_MANUAL_REPLY_MAX_SCHEDULE_MS
 import com.weibo.talentintroduction.mail.service.DelayedDraftRestore
 import com.weibo.talentintroduction.mail.service.DelayedLegacyRestore
 import com.weibo.talentintroduction.mail.service.DelayedManualReplyInsert
@@ -190,6 +191,68 @@ class DelayedManualReplyRepository(private val jdbc: NamedParameterJdbcTemplate)
         mapper
     )
 
+    /** 查询指定联系人当前处于 WAITING 的定时发送任务（due_at_ms > created_at_ms + 60s）。 */
+    fun findWaitingScheduledByContact(contactId: Long): List<DelayedManualReplyRow> = jdbc.query(
+        "SELECT $COLUMNS FROM delayed_manual_reply WHERE expert_contact_id=:contact " +
+            "AND status='WAITING' AND (due_at_ms - created_at_ms) > :delayMs ORDER BY id",
+        mapOf("contact" to contactId, "delayMs" to DELAYED_MANUAL_REPLY_DELAY_MS),
+        mapper
+    )
+
+    /** 检查在定时任务创建之后，该联系人是否收到了新的真实来信（用于自动拦截兜底）。 */
+    fun hasNewerInboundSince(contactId: Long, sinceMs: Long): Boolean = (jdbc.queryForObject(
+        """SELECT COUNT(*) FROM inbound_mail_processing
+            WHERE expert_contact_id=:contact
+              AND process_status NOT IN ('DUPLICATE_IMAP_UID','DUPLICATE_MESSAGE_ID','IGNORED_SELF_PROBE','IGNORED_DMARC')
+              AND UNIX_TIMESTAMP(created_at) * 1000 > :sinceMs""",
+        mapOf("contact" to contactId, "sinceMs" to sinceMs),
+        Long::class.java
+    ) ?: 0L) > 0L
+
+    data class ScheduledContactSummary(
+        val nextScheduledSendAtMs: Long?,
+        val scheduledInterceptedAtMs: Long?
+    )
+
+    /** 批量查询本页联系人的定时发送摘要：最近一条 WAITING 定时时间，以及最近一条被新来信拦截的定时记录时间。 */
+    fun findScheduledSummariesByContacts(
+        contactIds: Collection<Long>,
+        accountCodes: Collection<String>,
+        accountCode: String?
+    ): Map<Long, ScheduledContactSummary> {
+        if (contactIds.isEmpty() || accountCodes.isEmpty()) return emptyMap()
+        val params = mapOf(
+            "contacts" to contactIds,
+            "accounts" to accountCodes,
+            "accountCode" to accountCode,
+            "delayMs" to DELAYED_MANUAL_REPLY_DELAY_MS
+        )
+        val rows = jdbc.query(
+            """SELECT j.expert_contact_id,
+                      MIN(CASE WHEN j.status='WAITING' AND (j.due_at_ms - j.created_at_ms) > :delayMs THEN j.due_at_ms END) AS next_due_ms,
+                      MAX(CASE WHEN j.status='CANCELLED' AND j.public_error_code='NEW_INBOUND_INTERCEPTED' THEN j.updated_at_ms END) AS intercepted_at_ms,
+                      MAX(CASE WHEN j.status='SENT' THEN j.updated_at_ms END) AS latest_sent_ms
+                 FROM delayed_manual_reply j
+                WHERE j.expert_contact_id IN (:contacts)
+                  AND j.account_code IN (:accounts)
+                  AND (:accountCode IS NULL OR j.account_code = :accountCode)
+                GROUP BY j.expert_contact_id""",
+            params
+        ) { rs, _ ->
+            val contactId = rs.getLong("expert_contact_id")
+            val nextDue = (rs.getObject("next_due_ms") as? Number)?.toLong()
+            val interceptedAt = (rs.getObject("intercepted_at_ms") as? Number)?.toLong()
+            val latestSent = (rs.getObject("latest_sent_ms") as? Number)?.toLong()
+            val activeIntercepted = if (nextDue == null && interceptedAt != null && (latestSent == null || interceptedAt > latestSent)) {
+                interceptedAt
+            } else {
+                null
+            }
+            contactId to ScheduledContactSummary(nextDue, activeIntercepted)
+        }
+        return rows.toMap()
+    }
+
     @Transactional(propagation = Propagation.MANDATORY)
     fun lockLegacySource(contactId: Long, processingId: Long?, accountCode: String): Boolean {
         mandatory()
@@ -275,8 +338,11 @@ class DelayedManualReplyRepository(private val jdbc: NamedParameterJdbcTemplate)
         require(insert.originKind.matches(snapshot.restore)) {
             "insert.originKind must match snapshot.restore"
         }
-        require(insert.dueAtMs == insert.createdAtMs + DELAYED_MANUAL_REPLY_DELAY_MS) {
-            "insert.dueAtMs must equal createdAtMs + $DELAYED_MANUAL_REPLY_DELAY_MS"
+        require(
+            insert.dueAtMs >= insert.createdAtMs + DELAYED_MANUAL_REPLY_DELAY_MS &&
+                insert.dueAtMs <= insert.createdAtMs + DELAYED_MANUAL_REPLY_MAX_SCHEDULE_MS
+        ) {
+            "insert.dueAtMs must be between createdAtMs + $DELAYED_MANUAL_REPLY_DELAY_MS and createdAtMs + $DELAYED_MANUAL_REPLY_MAX_SCHEDULE_MS"
         }
         val snapshotJson = DelayedManualReplySnapshotCodec.encode(snapshot)
         val params = MapSqlParameterSource()
@@ -325,6 +391,21 @@ class DelayedManualReplyRepository(private val jdbc: NamedParameterJdbcTemplate)
                   SET status='CANCELLED',revision=revision+1,updated_at_ms=:now
                 WHERE id=:id AND status='WAITING' AND revision=:revision AND :now<due_at_ms""",
             mapOf("id" to id, "revision" to expectedRevision, "now" to nowMs)
+        ) == 1
+    }
+
+    /**
+     * 新来信自动拦截取消：将 WAITING 定时任务转为 CANCELLED 并记录 NEW_INBOUND_INTERCEPTED。
+     * 不要求 :now < due_at_ms，以便 Worker 在到期领取前也能拦截。
+     */
+    @Transactional(propagation = Propagation.MANDATORY)
+    fun interceptWaiting(id: Long, expectedRevision: Long, publicErrorCode: String, nowMs: Long): Boolean {
+        mandatory()
+        return jdbc.update(
+            """UPDATE delayed_manual_reply
+                  SET status='CANCELLED',public_error_code=:error,revision=revision+1,updated_at_ms=:now
+                WHERE id=:id AND status='WAITING' AND revision=:revision""",
+            mapOf("id" to id, "revision" to expectedRevision, "error" to publicErrorCode, "now" to nowMs)
         ) == 1
     }
 

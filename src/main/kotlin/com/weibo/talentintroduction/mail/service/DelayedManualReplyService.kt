@@ -34,7 +34,8 @@ enum class DelayedReplyPublicError(val code: String, val message: String, val re
     ATTACHMENT_UNAVAILABLE("ATTACHMENT_UNAVAILABLE", "附件不可用，邮件未发送", true),
     ACCOUNT_UNAVAILABLE("ACCOUNT_UNAVAILABLE", "发件账号不可用，邮件未发送", true),
     RECIPIENT_SUPPRESSED("RECIPIENT_SUPPRESSED", "当前收件人不可发送", false),
-    SNAPSHOT_INVALID("SNAPSHOT_INVALID", "发送内容无法恢复，请联系管理员", false);
+    SNAPSHOT_INVALID("SNAPSHOT_INVALID", "发送内容无法恢复，请联系管理员", false),
+    NEW_INBOUND_INTERCEPTED("NEW_INBOUND_INTERCEPTED", "定时到达前收到专家新来信，已自动取消定时发送，请核对新来信后重新发送", false);
 
     companion object {
         /** 白名单外的历史/脏值一律按不可恢复处理，绝不回显原文。 */
@@ -118,7 +119,8 @@ class DelayedManualReplyService(
     fun enqueue(
         snapshot: DelayedManualReplySnapshot,
         actor: String,
-        expectedCancelledRevision: Long? = null
+        expectedCancelledRevision: Long? = null,
+        scheduledSendAtMs: Long? = null
     ): DelayedEnqueueOutcome {
         requireActor(actor)
         DelayedManualReplySnapshotCodec.validate(snapshot)
@@ -139,7 +141,9 @@ class DelayedManualReplyService(
                 DelayedManualReplyStatus.FAILED ->
                     throw conflict("DELAYED_REPLY_REQUIRES_RETRY", "该回复已失败，请使用重新发送")
                 DelayedManualReplyStatus.CANCELLED ->
-                    return DelayedEnqueueOutcome.Queued(requeueCancelled(existing, snapshot, source, reservation, actor, expectedCancelledRevision))
+                    return DelayedEnqueueOutcome.Queued(
+                        requeueCancelled(existing, snapshot, source, reservation, actor, expectedCancelledRevision, scheduledSendAtMs)
+                    )
             }
         }
 
@@ -173,6 +177,7 @@ class DelayedManualReplyService(
         }
 
         val now = repository.currentTimeMs()
+        val dueAtMs = resolveDueAtMs(now, scheduledSendAtMs)
         val jobId = repository.insert(
             DelayedManualReplyInsert(
                 sendAttemptId = reservation.attemptId,
@@ -182,7 +187,7 @@ class DelayedManualReplyService(
                 originKind = snapshot.restore.originKind(),
                 originId = snapshot.restore.originId(),
                 originVersion = snapshot.restore.originVersion(),
-                dueAtMs = now + DELAYED_MANUAL_REPLY_DELAY_MS,
+                dueAtMs = dueAtMs,
                 snapshot = snapshot,
                 createdAtMs = now,
                 updatedAtMs = now
@@ -193,6 +198,17 @@ class DelayedManualReplyService(
         return DelayedEnqueueOutcome.Queued(view(requireNotNull(repository.findById(jobId))))
     }
 
+    private fun resolveDueAtMs(nowMs: Long, scheduledSendAtMs: Long?): Long {
+        if (scheduledSendAtMs == null) return nowMs + DELAYED_MANUAL_REPLY_DELAY_MS
+        if (scheduledSendAtMs <= nowMs + DELAYED_MANUAL_REPLY_DELAY_MS) {
+            throw DelayedManualReplyException(422, "INVALID_SCHEDULED_TIME", "定时发送时间须至少晚于当前时间 1 分钟")
+        }
+        if (scheduledSendAtMs > nowMs + DELAYED_MANUAL_REPLY_MAX_SCHEDULE_MS) {
+            throw DelayedManualReplyException(422, "INVALID_SCHEDULED_TIME", "定时发送时间不能超过 90 天")
+        }
+        return scheduledSendAtMs
+    }
+
     /** CANCELLED→WAITING：当前 revision、同 actor/origin、冻结正文逐字不变（T1/I-1/I-6）。 */
     private fun requeueCancelled(
         job: DelayedManualReplyRow,
@@ -200,7 +216,8 @@ class DelayedManualReplyService(
         source: SlottedSource,
         reservation: ManualReplySendAttemptService.DelayedReservation,
         actor: String,
-        expectedRevision: Long?
+        expectedRevision: Long?,
+        scheduledSendAtMs: Long? = null
     ): DelayedManualReplyView {
         if (expectedRevision == null || expectedRevision != job.revision) {
             throw conflict("DELAYED_REPLY_REVISION_CONFLICT", "任务代次已变化，请重新读取最新状态")
@@ -211,6 +228,7 @@ class DelayedManualReplyService(
         }
         val draftSource = source as? SlottedSource.Draft
         val now = repository.currentTimeMs()
+        val dueAtMs = resolveDueAtMs(now, scheduledSendAtMs)
         val updated = draftSource?.let {
             snapshot.copy(
                 restore = (snapshot.restore as DelayedDraftRestore).copy(
@@ -224,7 +242,7 @@ class DelayedManualReplyService(
             id = job.id,
             expectedRevision = expectedRevision,
             nowMs = now,
-            dueAtMs = now + DELAYED_MANUAL_REPLY_DELAY_MS,
+            dueAtMs = dueAtMs,
             originVersion = draftSource?.ref?.version ?: snapshot.restore.originVersion(),
             snapshotJson = DelayedManualReplySnapshotCodec.encode(updated)
         )
@@ -278,6 +296,48 @@ class DelayedManualReplyService(
             is DelayedLegacyRestore -> Unit
         }
         return view(requireNotNull(repository.findById(jobId)))
+    }
+
+    /**
+     * 定时到达前收到该专家新来信：自动拦截并取消所有 WAITING 定时发送任务，
+     * 标记 `NEW_INBOUND_INTERCEPTED` 并解锁草稿供人工核对后重新发送。
+     */
+    fun interceptWaitingForNewInbound(contactId: Long): Int {
+        if (contactId <= 0) return 0
+        val waiting = repository.findWaitingScheduledByContact(contactId)
+        var intercepted = 0
+        for (job in waiting) {
+            val ok = runCatching {
+                transactions.execute { interceptOne(job.id) } == true
+            }.onFailure { ex ->
+                log.warn("Intercept scheduled reply failed job={} contact={}: {}", job.id, contactId, ex.message)
+            }.getOrDefault(false)
+            if (ok) intercepted++
+        }
+        return intercepted
+    }
+
+    internal fun interceptOne(jobId: Long): Boolean {
+        val observed = repository.findById(jobId) ?: return false
+        if (observed.status != DelayedManualReplyStatus.WAITING) return false
+        if ((observed.dueAtMs - observed.createdAtMs) <= DELAYED_MANUAL_REPLY_DELAY_MS) return false
+        val snapshot = runCatching { decodeSnapshot(observed) }.getOrNull()
+        lockStateSource(observed, snapshot)
+        val now = repository.currentTimeMs()
+        if (!repository.interceptWaiting(jobId, observed.revision, DelayedReplyPublicError.NEW_INBOUND_INTERCEPTED.code, now)) {
+            return false
+        }
+        when (val restore = snapshot?.restore) {
+            is DelayedDraftRestore -> drafts.lockDelayedTransition(restore.owner, restore.draftId)?.let {
+                if (it.sendVersion == restore.draftVersion) drafts.releaseDelayedBinding(it, observed.sendAttemptId)
+            }
+            is DelayedReviewRestore -> reviews.lockDelayedResult(restore.reviewId)?.let {
+                reviews.recordQueueEvent(it, "SEND_CANCELLED", jobId, observed.revision + 1)
+            }
+            else -> Unit
+        }
+        log.info("Auto-intercepted scheduled reply job={} contact={} dueAtMs={}", jobId, observed.expertContactId, observed.dueAtMs)
+        return true
     }
 
     // ---------------------------------------------------------------- 重试

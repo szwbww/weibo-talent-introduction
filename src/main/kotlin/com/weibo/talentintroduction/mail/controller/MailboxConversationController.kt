@@ -112,7 +112,9 @@ data class ConversationItemResponse(
     val awaitingReply: Boolean = holdType == MailboxHoldType.AWAITING_REPLY,
     val boundRoleCode: String? = null,
     val boundRoleName: String? = null,
-    val aiTriageSummary: com.weibo.talentintroduction.mail.service.ConversationAiTriageSummary? = null
+    val aiTriageSummary: com.weibo.talentintroduction.mail.service.ConversationAiTriageSummary? = null,
+    val nextScheduledSendAtMs: Long? = null,
+    val scheduledInterceptedAtMs: Long? = null
 )
 
 /** Owner-scoped navigation only; bodies are loaded through the existing guarded draft endpoints. */
@@ -156,7 +158,9 @@ data class ConversationManualRichReplyRequest(
     val draftRef: MailReplyDraftRef? = null,
     val delayExpectedRevision: Long? = null,
     @get:JsonInclude(JsonInclude.Include.NON_EMPTY)
-    val cc: List<String> = emptyList()
+    val cc: List<String> = emptyList(),
+    @get:JsonInclude(JsonInclude.Include.NON_NULL)
+    val scheduledSendAtMs: Long? = null
 )
 
 /**
@@ -176,7 +180,9 @@ data class ConversationInitialRichMailRequest(
     val draftRef: MailReplyDraftRef? = null,
     val delayExpectedRevision: Long? = null,
     @get:JsonInclude(JsonInclude.Include.NON_EMPTY)
-    val cc: List<String> = emptyList()
+    val cc: List<String> = emptyList(),
+    @get:JsonInclude(JsonInclude.Include.NON_NULL)
+    val scheduledSendAtMs: Long? = null
 )
 
 data class ExternalContactCreateRequest(
@@ -563,7 +569,8 @@ class MailboxConversationController(
         authenticatedUsername = servletRequest?.let { sessionUsername(it) },
         draftRef = body.draftRef,
         delayExpectedRevision = body.delayExpectedRevision,
-        cc = body.cc
+        cc = body.cc,
+        scheduledSendAtMs = body.scheduledSendAtMs
     )
 
     @GetMapping("/initial-options")
@@ -605,7 +612,8 @@ class MailboxConversationController(
         authenticatedUsername = servletRequest?.let { sessionUsername(it) },
         draftRef = body.draftRef,
         delayExpectedRevision = body.delayExpectedRevision,
-        cc = body.cc
+        cc = body.cc,
+        scheduledSendAtMs = body.scheduledSendAtMs
     )
 
     @ExceptionHandler(MailReplyDraftException::class)

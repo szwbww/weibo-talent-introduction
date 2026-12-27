@@ -320,7 +320,9 @@ class UnmatchedInboundMailController(
             attachmentIds = request.attachmentIds,
             authenticatedUsername = actor,
             draftRef = request.draftRef,
-            delayExpectedRevision = request.delayExpectedRevision, cc = request.cc
+            delayExpectedRevision = request.delayExpectedRevision,
+            cc = request.cc,
+            scheduledSendAtMs = request.scheduledSendAtMs
         )
     }
 

@@ -27,6 +27,9 @@ import java.util.UUID
 /** 固定业务常量：首次受理到可投递的等待时间。不可通过配置修改。 */
 const val DELAYED_MANUAL_REPLY_DELAY_MS = 60_000L
 
+/** 定时发送允许的最大提前时长（90 天）。 */
+const val DELAYED_MANUAL_REPLY_MAX_SCHEDULE_MS = 90L * 24 * 60 * 60 * 1000
+
 /** 快照协议版本；未知版本必须 fail closed。 */
 const val DELAYED_MANUAL_REPLY_SCHEMA_VERSION = 1
 
@@ -101,7 +104,8 @@ data class DelayedManualReplyView(
     val canRetry: Boolean,
     val publicErrorCode: String?,
     val publicErrorMessage: String?,
-    val sentMailRecordId: Long?
+    val sentMailRecordId: Long?,
+    val scheduled: Boolean = (dueAtMs - createdAtMs) > DELAYED_MANUAL_REPLY_DELAY_MS
 )
 
 /** 撤回/重发请求：必须携带客户端看到的代次（I-3）。 */

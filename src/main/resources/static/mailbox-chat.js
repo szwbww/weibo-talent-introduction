@@ -210,6 +210,90 @@
         };
     }
 
+    const SCHEDULED_SEND_MIN_DELAY_MS = 60000;
+    const BEIJING_OFFSET_MS = 8 * 60 * 60 * 1000;
+
+    function isScheduledDelayJob(job) {
+        if (!job) return false;
+        if (job.scheduled === true) return true;
+        const due = Number(job.dueAtMs);
+        const created = Number(job.createdAtMs);
+        return Number.isFinite(due) && Number.isFinite(created) && (due - created) > SCHEDULED_SEND_MIN_DELAY_MS;
+    }
+
+    function padTwo(n) {
+        return String(n).padStart(2, "0");
+    }
+
+    function formatBeijingDateTime(epochMs) {
+        const ms = Number(epochMs);
+        if (!Number.isFinite(ms) || ms <= 0) return "";
+        const d = new Date(ms + BEIJING_OFFSET_MS);
+        return `${d.getUTCFullYear()}-${padTwo(d.getUTCMonth() + 1)}-${padTwo(d.getUTCDate())} ${padTwo(d.getUTCHours())}:${padTwo(d.getUTCMinutes())}`;
+    }
+
+    function formatBeijingShort(epochMs) {
+        const full = formatBeijingDateTime(epochMs);
+        return full ? full.slice(5) : "";
+    }
+
+    function formatBeijingTimeOnly(epochMs) {
+        const full = formatBeijingDateTime(epochMs);
+        return full ? full.slice(11, 16) : "";
+    }
+
+    function toBeijingInputValue(epochMs) {
+        const full = formatBeijingDateTime(epochMs);
+        return full ? full.replace(" ", "T") : "";
+    }
+
+    function parseBeijingToEpochMs(raw) {
+        if (typeof raw !== "string") return null;
+        const s = raw.trim();
+        const m = s.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})[ T](\d{1,2}):(\d{2})(?::(\d{2}))?/);
+        if (!m) return null;
+        const year = Number(m[1]), month = Number(m[2]), day = Number(m[3]);
+        const hour = Number(m[4]), minute = Number(m[5]), second = Number(m[6] || 0);
+        if (month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 59) return null;
+        const utcMs = Date.UTC(year, month - 1, day, hour - 8, minute, second);
+        if (!Number.isFinite(utcMs)) return null;
+        const check = new Date(utcMs + BEIJING_OFFSET_MS);
+        if (check.getUTCFullYear() !== year || (check.getUTCMonth() + 1) !== month || check.getUTCDate() !== day) return null;
+        return utcMs;
+    }
+
+    function formatLocalTimeForZone(epochMs, zoneId) {
+        const ms = Number(epochMs);
+        if (!Number.isFinite(ms) || ms <= 0 || !zoneId) return "";
+        try {
+            const parts = new Intl.DateTimeFormat("en-CA", {
+                timeZone: String(zoneId),
+                year: "numeric",
+                month: "2-digit",
+                day: "2-digit",
+                hour: "2-digit",
+                minute: "2-digit",
+                hour12: false
+            }).formatToParts(new Date(ms));
+            const get = (type) => (parts.find((p) => p.type === type) || {}).value || "";
+            const hour = get("hour") === "24" ? "00" : get("hour");
+            return `${get("year")}-${get("month")}-${get("day")} ${hour}:${get("minute")}`;
+        } catch (_) {
+            return "";
+        }
+    }
+
+    function defaultScheduleInputMs(draft, nowMs) {
+        const now = Number.isFinite(nowMs) ? nowMs : Date.now();
+        const rec = normalizeRecommendedSendTime(draft && draft.recommendedSendTime);
+        if (rec) {
+            const parsed = parseBeijingToEpochMs(rec.beijingTime);
+            if (parsed != null && parsed > now + SCHEDULED_SEND_MIN_DELAY_MS) return parsed;
+        }
+        const oneHourLater = now + 60 * 60 * 1000;
+        return Math.ceil(oneHourLater / (5 * 60 * 1000)) * (5 * 60 * 1000);
+    }
+
     function draftContent(draft) {
         const d = draft || {};
         const attachments = d.outboundAttachmentDraft || { revision: 0, items: [] };
@@ -1147,6 +1231,16 @@
         }
         function delayStatus(job) {
             const remaining = delayRemaining(job);
+            if (isScheduledDelayJob(job)) {
+                if (job.status === "WAITING") {
+                    const bj = formatBeijingShort(job.dueAtMs);
+                    return bj ? `计划于 北京 ${bj} 自动发送` : (remaining ? `将在 ${remaining} 秒后发送` : "等待发送");
+                }
+                if (job.status === "CANCELLED" && job.publicErrorCode === "NEW_INBOUND_INTERCEPTED") {
+                    return "定时到达前收到新来信，已自动取消";
+                }
+                if (job.status === "CANCELLED") return "已取消定时";
+            }
             return job.status === "WAITING" ? (remaining ? `将在 ${remaining} 秒后发送` : "等待发送")
                 : ({ SENDING: "正在发送", CANCELLED: "已撤回", SENT: "已发送", FAILED: "发送失败", UNKNOWN: "发送结果待确认，请勿重复发送" }[job.status] || "状态待确认");
         }
@@ -1178,9 +1272,10 @@
             let actions = "";
             if (delayWritable() && valid) {
                 const cancel = c.action === "cancel";
-                actions = `<span class="mc-delay-confirm" role="group" aria-label="${cancel ? "撤回发送二次确认" : "重新发送二次确认"}"><span>${cancel ? "确认撤回这封邮件？" : "确认重新发送？确认后将等待 60 秒。"}</span><button class="mailbox-suspend-inline-secondary" type="button" data-action="mc-delay-confirm-dismiss"${c.busy ? " disabled" : ""}>取消</button><button class="mailbox-suspend-inline-primary" type="button" data-action="mc-delay-confirm-submit"${c.busy ? " disabled" : ""}>${c.busy ? "处理中…" : cancel ? "确认撤回" : "确认重发"}</button></span>`;
+                const scheduledCancel = cancel && isScheduledDelayJob(job);
+                actions = `<span class="mc-delay-confirm" role="group" aria-label="${cancel ? (scheduledCancel ? "取消定时发送二次确认" : "撤回发送二次确认") : "重新发送二次确认"}"><span>${cancel ? (scheduledCancel ? "确认取消定时发送？取消后恢复草稿可编辑。" : "确认撤回这封邮件？") : "确认重新发送？确认后将等待 60 秒。"}</span><button class="mailbox-suspend-inline-secondary" type="button" data-action="mc-delay-confirm-dismiss"${c.busy ? " disabled" : ""}>${scheduledCancel ? "保留" : "取消"}</button><button class="mailbox-suspend-inline-primary" type="button" data-action="mc-delay-confirm-submit"${c.busy ? " disabled" : ""}>${c.busy ? "处理中…" : cancel ? (scheduledCancel ? "确认取消" : "确认撤回") : "确认重发"}</button></span>`;
             } else if (delayWritable()) {
-                if (job.canCancel && job.status === "WAITING" && delayRemaining(job) > 0) actions += `<button class="mc-text-button" type="button" data-action="mc-delay-cancel-open" data-message-key="${escapeText(key)}">撤回</button>`;
+                if (job.canCancel && job.status === "WAITING" && delayRemaining(job) > 0) actions += `<button class="mc-text-button" type="button" data-action="mc-delay-cancel-open" data-message-key="${escapeText(key)}">${isScheduledDelayJob(job) ? "取消定时" : "撤回"}</button>`;
                 if (job.canRetry && job.status === "FAILED") actions += `<button class="mc-text-button" type="button" data-action="mc-delay-retry-open" data-message-key="${escapeText(key)}">重新发送</button>`;
                 if (job.originKind === "LEGACY" && job.status === "CANCELLED") actions += `<button class="mc-text-button" type="button" data-action="mc-delay-restore" data-message-key="${escapeText(key)}">恢复草稿</button>`;
             }
@@ -1762,8 +1857,13 @@
             let text = { conflict: "草稿已在其他窗口更新，请先处理冲突", error: "保存失败，内容尚未同步到服务器",
                 saving: "正在保存…", dirty: "尚未保存", saved: `已保存到服务器${savedAuthor}` }[state];
             if (rec.closed) text = rec.state === "SENT" ? "邮件已发送，新修改尚未保存" : "草稿已关闭，新修改尚未保存";
-            if (delayLocked(rec)) text = "邮件已加入发送队列，可在邮件底部撤回。";
+            if (delayLocked(rec)) {
+                text = isScheduledDelayJob(rec.delayedReply)
+                    ? `已定时发送（北京 ${formatBeijingDateTime(rec.delayedReply.dueAtMs)}），到达前可随时取消。`
+                    : "邮件已加入发送队列，可在邮件底部撤回。";
+            }
             if (status) { status.dataset.state = state; if (status.textContent !== text) status.textContent = text; }
+            syncScheduledComposeControls(compose, rec);
             syncRestrictedAdminSendControls(compose);
             const action = (name) => compose.querySelector(`.mailbox-draft-status-row [data-action="mc-${name}-draft"]`);
             if (action("retry")) action("retry").hidden = rec.error !== "save";
@@ -3374,6 +3474,21 @@
             });
         }
 
+        function scheduledBadgeHtml(item) {
+            if (!item) return "";
+            const nextMs = Number(item.nextScheduledSendAtMs);
+            if (Number.isFinite(nextMs) && nextMs > 0) {
+                const timeOnly = formatBeijingTimeOnly(nextMs);
+                const full = formatBeijingDateTime(nextMs);
+                return `<span class="mc-badge mc-scheduled-badge" data-role="scheduled-send-badge" title="已定时发送：北京 ${escapeText(full)}">已定时 ${escapeText(timeOnly)}</span>`;
+            }
+            const interceptedMs = Number(item.scheduledInterceptedAtMs);
+            if (Number.isFinite(interceptedMs) && interceptedMs > 0) {
+                return `<span class="mc-badge mc-intercepted-badge" data-role="scheduled-intercepted-badge" title="定时到达前收到专家新来信，已自动取消定时发送">定时已拦截</span>`;
+            }
+            return "";
+        }
+
         function renderPerson(item) {
             const pendingCount = Number(item.pendingCount) || 0;
             const latest = item.latestMessage || null;
@@ -3404,7 +3519,7 @@
             return `
                 <div class="mc-person mailbox-progress-card" data-replied="${instance.chip === CHIP_REPLIED ? "true" : "false"}" data-active="${active ? "true" : "false"}" data-has-pending="${hasPending ? "true" : "false"}" data-contact-id="${escapeText(item.contactId)}">
                     <button class="mc-person-main" type="button" data-action="mc-select-expert" data-contact-id="${escapeText(item.contactId)}" aria-label="${escapeText(ariaLabel)}"${errorIcon ? ` aria-describedby="${errorId}"` : ""}${active ? ' aria-current="true"' : ""}>
-                        <span class="mc-person-heading"><strong title="${escapeText(cardName)}">${escapeText(cardName)}</strong>${errorIcon}${aiTriageBadgeHtml(item)}${Number(item.reviewPendingCount) > 0 ? `<span class="mc-badge" data-tone="pending" data-role="review-pending-count">待审核 ${Number(item.reviewPendingCount)}</span>` : ""}</span>
+                        <span class="mc-person-heading"><strong title="${escapeText(cardName)}">${escapeText(cardName)}</strong>${errorIcon}${scheduledBadgeHtml(item)}${aiTriageBadgeHtml(item)}${Number(item.reviewPendingCount) > 0 ? `<span class="mc-badge" data-tone="pending" data-role="review-pending-count">待审核 ${Number(item.reviewPendingCount)}</span>` : ""}</span>
                         ${typeof window !== "undefined" && window.ExpertMailSettings ? window.ExpertMailSettings.emailMarkup(item) : ""}
                         ${item.accessLevel === "FULL" ? '<span class="mc-badge mc-grant-badge">user1: 写</span>' : ""}
                         ${!delegated && item.boundRoleCode ? `<span class="mc-badge mc-role-badge" data-role="mc-role-badge">角色: ${escapeText(item.boundRoleName || item.boundRoleCode)}</span>` : ""}
@@ -6714,6 +6829,17 @@
         function renderStatusBadge(message, direction) {
             const job = message.delayedReply;
             if (job && ["WAITING", "SENDING", "CANCELLED"].includes(job.status)) {
+                if (isScheduledDelayJob(job)) {
+                    const label = job.status === "WAITING"
+                        ? "定时等待发送"
+                        : (job.status === "SENDING"
+                            ? "正在发送"
+                            : (job.publicErrorCode === "NEW_INBOUND_INTERCEPTED" ? "定时已拦截" : "已取消定时"));
+                    const tone = job.status === "CANCELLED" && job.publicErrorCode !== "NEW_INBOUND_INTERCEPTED"
+                        ? ""
+                        : ' data-tone="pending"';
+                    return `<span class="mc-badge"${tone}>${escapeText(label)}</span>`;
+                }
                 return `<span class="mc-badge"${job.status === "CANCELLED" ? "" : ' data-tone="pending"'}>${escapeText({ WAITING: "等待发送", SENDING: "正在发送", CANCELLED: "已撤回" }[job.status])}</span>`;
             }
             if (message.sendStatus === "FAILED" || message.sendStatus === "UNKNOWN") {
@@ -8003,6 +8129,10 @@
                         <button class="button" type="button" data-action="mc-complete-reply-identity">补全称呼与签名</button>
                     </div>
                     ${delegated ? "" : '<div class="reply-identity-defaults"><span>全局默认</span><strong data-role="reply-identity-default-summary">全局默认：加载中…</strong><button class="reply-identity-settings-link" type="button" data-action="mc-reply-identity-settings">默认设置</button></div>'}
+                    <div class="mc-intercept-banner" data-role="schedule-intercepted-banner" role="status" hidden>
+                        <span data-role="schedule-intercepted-text"></span>
+                        <button class="mc-text-button" type="button" data-action="mc-schedule-dismiss-intercept">知道了</button>
+                    </div>
                     <div class="mc-editor" contenteditable="true" role="textbox" aria-multiline="true" aria-label="人工回复正文" data-role="mc-editor">${editorContent}</div>
                     <div class="mail-review-footer" data-role="review-footer" hidden>
                         ${delegated ? "" : '<button class="mc-text-button" type="button" data-review-action="translate">翻译</button>'}
@@ -8038,13 +8168,41 @@
                         <button class="button" type="button" data-action="mc-clear-format">清除格式</button>
                         <button class="button danger" type="button" data-action="mc-discard-draft">放弃草稿</button>
                     </div>
+                    <div class="mc-schedule-panel" data-role="schedule-panel" hidden>
+                        <div class="mc-schedule-panel-row">
+                            <label class="mc-schedule-label">
+                                <span>发送时间（北京时间）</span>
+                                <input class="mc-schedule-input" type="datetime-local" data-role="schedule-input" aria-label="定时发送时间（北京时间）">
+                            </label>
+                            <span class="mc-schedule-local" data-role="schedule-local-preview"></span>
+                        </div>
+                        <div class="mc-schedule-panel-actions">
+                            <span class="mc-schedule-guard">到达前若专家发来新邮件，系统将自动拦截取消并解锁草稿提示</span>
+                            <span class="mc-schedule-panel-btns">
+                                <button class="button" type="button" data-action="mc-schedule-close">取消</button>
+                                <button class="button primary" type="button" data-action="mc-schedule-confirm">确认定时发送</button>
+                            </span>
+                        </div>
+                    </div>
                     <div class="mc-compose-footer">
                         <div class="mc-compose-footer-info">
                             ${recTimingHtml}
+                            <div class="mc-scheduled-active-bar" data-role="scheduled-active-bar" hidden>
+                                <span data-role="scheduled-active-text"></span>
+                                <button class="button" type="button" data-action="mc-schedule-cancel-open">取消定时</button>
+                                <span class="mc-schedule-cancel-confirm" data-role="scheduled-cancel-confirm" hidden>
+                                    <span>确认取消定时？取消后恢复可编辑</span>
+                                    <button class="mailbox-suspend-inline-secondary" type="button" data-action="mc-schedule-cancel-dismiss">保留</button>
+                                    <button class="mailbox-suspend-inline-primary" type="button" data-action="mc-schedule-cancel-submit">确认取消</button>
+                                </span>
+                            </div>
                             <span data-role="target-info">${isRestrictedAdmin() ? (canCurrentDraftSendForRestrictedAdmin(draft) ? "会议邀请已就绪，可直接发送" : "当前账号仅可更新草稿，或通过「会议确认」发送会议邀请") : (delegated ? (isInitial ? "当前专家首次发信" : "当前专家人工回复") : (isInitial ? targetInfo : `回复账号与目标来信信息：${targetInfo}`))}</span>
                         </div>
-                        ${isRestrictedAdmin() ? "" : templateFollowButton}
-                        <button class="button primary" type="button" data-action="mc-send-manual"${isRestrictedAdmin() && !canCurrentDraftSendForRestrictedAdmin(draft) ? " hidden disabled" : ""}>${isRestrictedAdmin() ? "发送会议邀请" : (isInitial ? "发送首次邮件" : "发送人工回复")}</button>
+                        <div class="mc-compose-footer-actions">
+                            ${isRestrictedAdmin() ? "" : templateFollowButton}
+                            ${isRestrictedAdmin() ? "" : `<button class="button" type="button" data-action="mc-schedule-open">${recTiming.text ? "按推荐时间发送" : "定时发送"}</button>`}
+                            <button class="button primary" type="button" data-action="mc-send-manual"${isRestrictedAdmin() && !canCurrentDraftSendForRestrictedAdmin(draft) ? " hidden disabled" : ""}>${isRestrictedAdmin() ? "发送会议邀请" : (isInitial ? "发送首次邮件" : "发送人工回复")}</button>
+                        </div>
                     </div>
                 </div>
             `;
@@ -11549,7 +11707,172 @@
             }
         }
 
-        function sendManualReply() {
+        const dismissedScheduleIntercepts = new Set();
+
+        function currentExpertZoneId() {
+            const c = instance.conversation && instance.conversation.contact;
+            if (c && c.timeZone) return String(c.timeZone).trim();
+            if (c && c.timezone) return String(c.timezone).trim();
+            return "";
+        }
+
+        function latestInterceptedScheduledJob() {
+            const items = (instance.conversation && instance.conversation.items) || [];
+            let latestSentMs = 0;
+            let latestIntercepted = null;
+            items.forEach((m) => {
+                if (!m || !m.delayedReply) return;
+                const j = m.delayedReply;
+                if (j.status === "SENT") {
+                    const t = Number(j.dueAtMs || j.createdAtMs || 0);
+                    if (t > latestSentMs) latestSentMs = t;
+                } else if (j.status === "CANCELLED" && j.publicErrorCode === "NEW_INBOUND_INTERCEPTED") {
+                    if (!latestIntercepted || Number(j.id) > Number(latestIntercepted.id)) {
+                        latestIntercepted = j;
+                    }
+                }
+            });
+            if (!latestIntercepted) return null;
+            if (latestSentMs > 0 && Number(latestIntercepted.createdAtMs || 0) < latestSentMs) return null;
+            const dismissKey = `${Number(instance.selectedContactId)}:${Number(latestIntercepted.id)}:${Number(latestIntercepted.revision)}`;
+            if (dismissedScheduleIntercepts.has(dismissKey)) return null;
+            return { job: latestIntercepted, dismissKey };
+        }
+
+        function updateScheduleLocalPreview(compose) {
+            if (!compose || !compose.querySelector) return;
+            const input = compose.querySelector('[data-role="schedule-input"]');
+            const preview = compose.querySelector('[data-role="schedule-local-preview"]');
+            if (!input || !preview) return;
+            const ms = parseBeijingToEpochMs(input.value);
+            if (ms == null) {
+                preview.textContent = "请选择有效的北京时间";
+                return;
+            }
+            const zoneId = currentExpertZoneId();
+            const localStr = zoneId ? formatLocalTimeForZone(ms, zoneId) : "";
+            preview.textContent = localStr ? `对应专家当地（${zoneId}）：${localStr}` : `北京时间：${formatBeijingDateTime(ms)}`;
+        }
+
+        function syncScheduledComposeControls(compose, rec) {
+            if (!compose || !compose.querySelector) return;
+            const job = rec && rec.delayedReply;
+            const waitingScheduled = !!(job && job.status === "WAITING" && isScheduledDelayJob(job));
+            const activeBar = compose.querySelector('[data-role="scheduled-active-bar"]');
+            const activeText = compose.querySelector('[data-role="scheduled-active-text"]');
+            const cancelBtn = compose.querySelector('[data-action="mc-schedule-cancel-open"]');
+            const cancelConfirm = compose.querySelector('[data-role="scheduled-cancel-confirm"]');
+            const recEl = compose.querySelector('[data-role="recommended-send-time"]');
+            const openBtn = compose.querySelector('[data-action="mc-schedule-open"]');
+            const panel = compose.querySelector('[data-role="schedule-panel"]');
+            if (activeBar) activeBar.hidden = !waitingScheduled;
+            if (waitingScheduled) {
+                const bj = formatBeijingDateTime(job.dueAtMs);
+                const zoneId = currentExpertZoneId();
+                const localStr = zoneId ? formatLocalTimeForZone(job.dueAtMs, zoneId) : "";
+                if (activeText) {
+                    activeText.textContent = localStr
+                        ? `已定时发送：北京 ${bj} / 当地 ${localStr.slice(5)}`
+                        : `已定时发送：北京 ${bj}`;
+                }
+                if (recEl) recEl.hidden = true;
+                if (openBtn) openBtn.hidden = true;
+                if (panel) panel.hidden = true;
+                const confirming = !!(cancelConfirm && !cancelConfirm.hidden);
+                if (cancelBtn) cancelBtn.hidden = confirming || !job.canCancel;
+            } else {
+                const draft = getDraft(currentTargetKey());
+                const recTiming = formatRecommendedSendTime(draft);
+                if (recEl) {
+                    recEl.textContent = recTiming.text;
+                    recEl.title = recTiming.title;
+                    recEl.hidden = !recTiming.text;
+                }
+                if (cancelConfirm) cancelConfirm.hidden = true;
+                if (openBtn) {
+                    openBtn.hidden = isRestrictedAdmin() || delayLocked(rec);
+                    openBtn.textContent = recTiming.text ? "按推荐时间发送" : "定时发送";
+                }
+            }
+            const banner = compose.querySelector('[data-role="schedule-intercepted-banner"]');
+            const bannerText = compose.querySelector('[data-role="schedule-intercepted-text"]');
+            const intercepted = waitingScheduled ? null : latestInterceptedScheduledJob();
+            if (banner) {
+                banner.hidden = !intercepted;
+                if (intercepted && bannerText) {
+                    const bjShort = formatBeijingShort(intercepted.job.dueAtMs);
+                    bannerText.textContent = `定时发送已自动拦截取消：定时到达前收到专家新来信，系统已自动取消原定于 北京 ${bjShort} 的自动发送并解锁草稿，请核对新来信后重新发送。`;
+                    banner.dataset.dismissKey = intercepted.dismissKey;
+                }
+            }
+        }
+
+        function openSchedulePanel() {
+            const compose = manualComposeEl();
+            const rec = currentDraftRecord();
+            if (!compose || !rec || delayLocked(rec) || isRestrictedAdmin()) return;
+            const panel = compose.querySelector('[data-role="schedule-panel"]');
+            const input = compose.querySelector('[data-role="schedule-input"]');
+            if (!panel || !input) return;
+            const willOpen = panel.hidden;
+            panel.hidden = !willOpen;
+            if (willOpen) {
+                const draft = getDraft(currentTargetKey());
+                input.value = toBeijingInputValue(defaultScheduleInputMs(draft));
+                updateScheduleLocalPreview(compose);
+                if (typeof input.focus === "function") input.focus();
+            }
+        }
+
+        function closeSchedulePanel() {
+            const compose = manualComposeEl();
+            const panel = compose && compose.querySelector ? compose.querySelector('[data-role="schedule-panel"]') : null;
+            if (panel) panel.hidden = true;
+        }
+
+        function confirmScheduleSend() {
+            const compose = manualComposeEl();
+            const input = compose && compose.querySelector ? compose.querySelector('[data-role="schedule-input"]') : null;
+            if (!input) return;
+            const scheduledSendAtMs = parseBeijingToEpochMs(input.value);
+            if (scheduledSendAtMs == null) {
+                hostShowStatus("请选择有效的定时发送时间（北京时间）", "error");
+                return;
+            }
+            if (scheduledSendAtMs <= Date.now() + SCHEDULED_SEND_MIN_DELAY_MS) {
+                hostShowStatus("定时发送时间须至少晚于当前时间 1 分钟", "error");
+                return;
+            }
+            closeSchedulePanel();
+            sendManualReply({ scheduledSendAtMs });
+        }
+
+        async function cancelScheduledFromFooter() {
+            const rec = currentDraftRecord();
+            const job = rec && rec.delayedReply;
+            if (!job || job.status !== "WAITING" || !delayWritable()) return;
+            const owner = delayOwner();
+            try {
+                await hostApi()(delayPath(job.id) + "/cancel", {
+                    method: "POST",
+                    body: JSON.stringify({ expectedRevision: job.revision })
+                });
+                if (instance.disposed || owner !== delayOwner()) return;
+                await delayRefreshJob(job.id, owner);
+                await refreshConversationQuiet();
+                if (!delegated) await fetchList({ page: instance.list.page });
+                else if (instance.options.onChanged) instance.options.onChanged();
+                hostShowStatus("已取消定时发送，草稿已恢复可编辑", "ok");
+            } catch (error) {
+                if (instance.disposed || owner !== delayOwner()) return;
+                hostShowStatus(error.message || "取消定时发送失败，请刷新后重试", "error");
+            }
+        }
+
+        function sendManualReply(sendOptions) {
+            const scheduledSendAtMs = sendOptions && Number.isFinite(Number(sendOptions.scheduledSendAtMs))
+                ? Number(sendOptions.scheduledSendAtMs)
+                : null;
             if (instance.review.mode !== "manual") return;
             if (isRestrictedAdmin() && !canCurrentDraftSendForRestrictedAdmin()) {
                 hostShowStatus("当前账号仅允许更新草稿或发送会议邀请，不允许普通人工发送", "warn");
@@ -11573,7 +11896,7 @@
             if (rec.legacySource) {
                 saveDraftFromInputs({ force: true });
                 ensureOutboundRequestId();
-                return sendSavedManualReply(rec, rec.seq);
+                return sendSavedManualReply(rec, rec.seq, { scheduledSendAtMs });
             }
             rec.preparing = true;
             const key = rec.key;
@@ -11589,7 +11912,7 @@
                     } while (seq !== rec.seq);
                     const detail = await hostApi()(`/api/mail/mailbox/drafts/${rec.id}`);
                     if (currentTargetKey() !== key || !draftOwnerLive(rec)) return;
-                    if (seq !== rec.seq) { rec.preparing = false; return sendManualReply(); }
+                    if (seq !== rec.seq) { rec.preparing = false; return sendManualReply(sendOptions); }
                     if (detail.state !== "ACTIVE" || Number(detail.version) !== rec.version
                         || !draftContentEqual(draftFromDetail(detail), rec.map.get(key))) {
                         rec.conflict = true;
@@ -11601,14 +11924,17 @@
                         refreshDraftStatus();
                         return;
                     }
-                    return sendSavedManualReply(rec, seq);
+                    return sendSavedManualReply(rec, seq, { scheduledSendAtMs });
                 } catch (err) {
                     hostShowStatus(err.message || "保存失败，内容尚未同步到服务器", "error");
                 } finally { rec.preparing = false; }
             })();
         }
 
-        function sendSavedManualReply(rec, sentSeq) {
+        function sendSavedManualReply(rec, sentSeq, sendOptions) {
+            const scheduledSendAtMs = sendOptions && Number.isFinite(Number(sendOptions.scheduledSendAtMs))
+                ? Number(sendOptions.scheduledSendAtMs)
+                : null;
             const key = currentTargetKey();
             if (!key || instance.manual.busy) return;
             const composeEl = manualComposeEl();
@@ -11758,6 +12084,7 @@
             const ownerKey = conversationCacheKey(instance.user, instance.conversation.accountScope || "", contactId);
             if (!rec.legacySource) requestBody.draftRef = { id: rec.id, version: rec.version };
             if (rec.delayedReply && rec.delayedReply.status === "CANCELLED") requestBody.delayExpectedRevision = rec.delayedReply.revision;
+            if (scheduledSendAtMs != null) requestBody.scheduledSendAtMs = scheduledSendAtMs;
             const inFlightKey = meeting ? `${ownerKey}|${key}` : null;
             if (inFlightKey && meetingInFlight.has(inFlightKey)) {
                 hostShowStatus("该回复目标已有发送中的会议回复，请稍候", "error");
@@ -11803,7 +12130,11 @@
                         return;
                     }
                     if (delayLocked(rec)) {
-                        if (!instance.disposed && currentTargetKey() === key) await refreshConversationQuiet();
+                        if (!instance.disposed && currentTargetKey() === key) {
+                            await refreshConversationQuiet();
+                            if (!delegated) await fetchList({ page: instance.list.page });
+                            else if (instance.options.onChanged) instance.options.onChanged();
+                        }
                         return;
                     }
                     const detail = await hostApi()(`/api/mail/mailbox/drafts/${rec.id}`);
@@ -11862,6 +12193,8 @@
             if (!composeEl || !composeEl.querySelector) return;
             const button = composeEl.querySelector('[data-action="mc-send-manual"]');
             if (button) button.disabled = disabled;
+            const scheduleBtn = composeEl.querySelector('[data-action="mc-schedule-open"]');
+            if (scheduleBtn) scheduleBtn.disabled = disabled;
         }
 
         function afterSuccessfulSend(clearedKey) {
@@ -12391,6 +12724,47 @@
                 sendManualReply();
                 return;
             }
+            if (action === "mc-schedule-open") {
+                openSchedulePanel();
+                return;
+            }
+            if (action === "mc-schedule-close") {
+                closeSchedulePanel();
+                return;
+            }
+            if (action === "mc-schedule-confirm") {
+                confirmScheduleSend();
+                return;
+            }
+            if (action === "mc-schedule-cancel-open") {
+                const compose = manualComposeEl();
+                const btn = compose && compose.querySelector ? compose.querySelector('[data-action="mc-schedule-cancel-open"]') : null;
+                const confirmBox = compose && compose.querySelector ? compose.querySelector('[data-role="scheduled-cancel-confirm"]') : null;
+                if (btn) btn.hidden = true;
+                if (confirmBox) confirmBox.hidden = false;
+                return;
+            }
+            if (action === "mc-schedule-cancel-dismiss") {
+                const compose = manualComposeEl();
+                const btn = compose && compose.querySelector ? compose.querySelector('[data-action="mc-schedule-cancel-open"]') : null;
+                const confirmBox = compose && compose.querySelector ? compose.querySelector('[data-role="scheduled-cancel-confirm"]') : null;
+                if (confirmBox) confirmBox.hidden = true;
+                if (btn) btn.hidden = false;
+                return;
+            }
+            if (action === "mc-schedule-cancel-submit") {
+                cancelScheduledFromFooter();
+                return;
+            }
+            if (action === "mc-schedule-dismiss-intercept") {
+                const compose = manualComposeEl();
+                const banner = compose && compose.querySelector ? compose.querySelector('[data-role="schedule-intercepted-banner"]') : null;
+                if (banner) {
+                    if (banner.dataset && banner.dataset.dismissKey) dismissedScheduleIntercepts.add(banner.dataset.dismissKey);
+                    banner.hidden = true;
+                }
+                return;
+            }
             if (action === "mc-open-meeting" || action === "mc-edit-meeting") {
                 openMeetingDialog();
                 return;
@@ -12899,6 +13273,10 @@
             }
             const composeEl = manualComposeEl();
             if (composeEl && composeEl.contains && composeEl.contains(target)) {
+                if (target.getAttribute && target.getAttribute("data-role") === "schedule-input") {
+                    updateScheduleLocalPreview(composeEl);
+                    return;
+                }
                 handleManualComposeInput(target);
             }
         }

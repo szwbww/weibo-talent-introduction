@@ -283,6 +283,9 @@ class MailboxConversationService(
             aiInboundTriageRepository?.summariesByProcessingIds(
                 latestInbounds.mapValues { it.value.processingId }
             ).orEmpty()
+        val scheduledSummaries = delayedRepository?.findScheduledSummariesByContacts(
+            contactIds, activeCodes, accountCode
+        ).orEmpty()
 
         val sharedContacts = if (reader) expertContactRepository.findAllById(contactIds).associateBy { it.id } else emptyMap()
         val adminStates = if (reader) repository.suspensionStatesByContacts("admin", contactIds) else emptyMap()
@@ -348,7 +351,9 @@ class MailboxConversationService(
                 awaitingReply = suspensionStates[row.expertContactId]?.awaitingReply ?: false,
                 boundRoleCode = boundRolesByKey[ExpertIdNormalizer.normalize(row.orcidId)]?.roleCode,
                 boundRoleName = boundRolesByKey[ExpertIdNormalizer.normalize(row.orcidId)]?.roleDisplayName,
-                aiTriageSummary = aiTriageSummaries[row.expertContactId]
+                aiTriageSummary = aiTriageSummaries[row.expertContactId],
+                nextScheduledSendAtMs = scheduledSummaries[row.expertContactId]?.nextScheduledSendAtMs,
+                scheduledInterceptedAtMs = scheduledSummaries[row.expertContactId]?.scheduledInterceptedAtMs
             )
         }
         return ConversationListResponse(items, total, pageIndex, pageSize, reviewPendingTotal, filterCounts,

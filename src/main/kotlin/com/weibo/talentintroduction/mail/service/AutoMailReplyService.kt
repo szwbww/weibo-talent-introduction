@@ -82,10 +82,26 @@ class AutoMailReplyService(
     private val log = LoggerFactory.getLogger(AutoMailReplyService::class.java)
     private val duplicateInboundWindowMinutes = 30L
     private var inboundNotificationService: ExpertInboundNotificationService? = null
+    private var delayedManualReplyService: DelayedManualReplyService? = null
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     fun setInboundNotificationService(service: ExpertInboundNotificationService) {
         inboundNotificationService = service
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    fun setDelayedManualReplyService(service: DelayedManualReplyService) {
+        delayedManualReplyService = service
+    }
+
+    private fun interceptScheduledRepliesIfNeeded(expertContactId: Long?, status: String) {
+        if (expertContactId == null || expertContactId <= 0) return
+        if (status in setOf("DUPLICATE_IMAP_UID", "DUPLICATE_MESSAGE_ID", "IGNORED_SELF_PROBE", "IGNORED_DMARC")) return
+        runCatching {
+            delayedManualReplyService?.interceptWaitingForNewInbound(expertContactId)
+        }.onFailure {
+            log.warn("Auto-intercept scheduled replies failed for contact={}: {}", expertContactId, it.message)
+        }
     }
 
     @javax.annotation.PostConstruct
@@ -1507,6 +1523,7 @@ class AutoMailReplyService(
             )
         )
         applyAutoTags(saved, cleanedBody, received.body)
+        interceptScheduledRepliesIfNeeded(expertContactId, saved.processStatus)
         val savedId = saved.id ?: error("Inbound mail processing id is required")
         if (bridgeMetadata) {
             mailAttachmentService.bridgeInboundProcessing(savedId, received.attachments)
@@ -1563,6 +1580,7 @@ class AutoMailReplyService(
                 updatedAt = now
             )
         )
+        interceptScheduledRepliesIfNeeded(expertContactId, status)
         applyAutoTags(saved, cleanedBody, body ?: received.body)
         val savedId = saved.id ?: error("Inbound mail processing id is required")
         if (bridgeMetadata) {

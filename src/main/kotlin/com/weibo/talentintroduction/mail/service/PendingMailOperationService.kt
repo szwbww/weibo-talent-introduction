@@ -216,7 +216,8 @@ class PendingMailOperationService(
         draftRef: MailReplyDraftRef? = null,
         reviewSendRef: MailReviewSendRef? = null,
         delayExpectedRevision: Long? = null,
-        cc: List<String> = emptyList()
+        cc: List<String> = emptyList(),
+        scheduledSendAtMs: Long? = null
     ): PendingMailSendResult {
         require(delayExpectedRevision == null || delayExpectedRevision > 0) { "Invalid delayExpectedRevision" }
         if (draftRef != null && reviewSendRef != null)
@@ -417,6 +418,7 @@ class PendingMailOperationService(
             reviewSendRef = reviewSendRef,
             delayExpectedRevision = delayExpectedRevision,
             cc = cc,
+            scheduledSendAtMs = scheduledSendAtMs,
             originalInput = PendingManualRichReplyRequest(
                 senderAccountCode, subject, htmlBody, textBody, operatorName,
                 qaRuleIds, suggestedRuleIds, ackSnippetId, edited, freeTextPreview, useVariants,
@@ -454,7 +456,8 @@ class PendingMailOperationService(
         draftRef: MailReplyDraftRef? = null,
         reviewSendRef: MailReviewSendRef? = null,
         delayExpectedRevision: Long? = null,
-        cc: List<String> = emptyList()
+        cc: List<String> = emptyList(),
+        scheduledSendAtMs: Long? = null
     ): PendingMailSendResult {
         require(delayExpectedRevision == null || delayExpectedRevision > 0) { "Invalid delayExpectedRevision" }
         if (draftRef != null && reviewSendRef != null)
@@ -562,6 +565,7 @@ class PendingMailOperationService(
             reviewSendRef = reviewSendRef,
             delayExpectedRevision = delayExpectedRevision,
             cc = cc,
+            scheduledSendAtMs = scheduledSendAtMs,
             originalConversationInput = ConversationManualRichReplyRequest(
                 requestId, accountScope, anchorMailRecordId, subject, htmlBody, textBody,
                 operatorName, safetyWarningConfirmed, strongConfirmationText, attachmentIds, draftRef, cc = cc
@@ -589,7 +593,8 @@ class PendingMailOperationService(
         authenticatedUsername: String? = null,
         draftRef: MailReplyDraftRef? = null,
         delayExpectedRevision: Long? = null,
-        cc: List<String> = emptyList()
+        cc: List<String> = emptyList(),
+        scheduledSendAtMs: Long? = null
     ): PendingMailSendResult {
         MailReadOnlyPolicy.requireAdmin(authenticatedUsername)
         require(delayExpectedRevision == null || delayExpectedRevision > 0) { "Invalid delayExpectedRevision" }
@@ -701,6 +706,7 @@ class PendingMailOperationService(
             draftSendRef = validatedDraft,
             delayExpectedRevision = delayExpectedRevision,
             cc = cc,
+            scheduledSendAtMs = scheduledSendAtMs,
             originalInitialInput = ConversationInitialRichMailRequest(
                 requestId = requestId,
                 senderAccountCode = trimmedAccountCode,
@@ -1126,7 +1132,8 @@ class PendingMailOperationService(
         originalConversationInput: ConversationManualRichReplyRequest? = null,
         originalInitialInput: ConversationInitialRichMailRequest? = null,
         delayExpectedRevision: Long? = null,
-        cc: List<String> = emptyList()
+        cc: List<String> = emptyList(),
+        scheduledSendAtMs: Long? = null
     ): PendingMailSendResult {
         val outcome = prepareManualRichSend(
             source = source,
@@ -1154,8 +1161,8 @@ class PendingMailOperationService(
         }
         val existing = manualReplySendAttemptService.findExistingByPayload(prepared.payload)
         val queued = existing?.id?.let(manualReplySendAttemptService::delayedJobFor)
-        if (manualReplyDelayProperties?.enabled == true || queued != null) {
-            return enqueuePrepared(prepared, existing, delayExpectedRevision)
+        if (manualReplyDelayProperties?.enabled == true || queued != null || scheduledSendAtMs != null) {
+            return enqueuePrepared(prepared, existing, delayExpectedRevision, scheduledSendAtMs)
         }
         val claim = manualReplySendAttemptService.prepareAndClaim(prepared.payload)
         // A concurrent enabled process may have queued after the read. The synchronous
@@ -1163,7 +1170,7 @@ class PendingMailOperationService(
         if (claim.result != ManualReplySendAttemptService.ClaimResult.CLAIMED &&
             claim.result != ManualReplySendAttemptService.ClaimResult.SAFE_RETRY_CLAIMED &&
             manualReplySendAttemptService.delayedJobFor(claim.attemptId) != null) {
-            return enqueuePrepared(prepared, existing, delayExpectedRevision)
+            return enqueuePrepared(prepared, existing, delayExpectedRevision, scheduledSendAtMs)
         }
         return deliverPrepared(prepared, claim)
     }
@@ -1171,14 +1178,20 @@ class PendingMailOperationService(
     private fun enqueuePrepared(
         prepared: PreparedManualReply,
         existing: com.weibo.talentintroduction.campaign.domain.MailSendAttempt?,
-        expectedRevision: Long?
+        expectedRevision: Long?,
+        scheduledSendAtMs: Long? = null
     ): PendingMailSendResult {
         val lifecycle = checkNotNull(delayedManualReplyService) { "Delayed manual replies are not wired" }
         val actor = prepared.authenticatedUsername?.takeIf { it.isNotBlank() }
             ?: throw DelayedManualReplyException(401, "UNAUTHORIZED", "请先登录")
         expertMailPermissionGuard.requireDelayedActor(actor)
         val outcome = try {
-            lifecycle.enqueue(DelayedManualReplySnapshotFactory.fromPrepared(prepared), actor, expectedRevision)
+            lifecycle.enqueue(
+                DelayedManualReplySnapshotFactory.fromPrepared(prepared),
+                actor,
+                expectedRevision,
+                scheduledSendAtMs
+            )
         } catch (ex: DelayedManualReplySnapshotException) {
             if (!ex.sizeLimitExceeded) throw ex
             throw DelayedManualReplyException(
@@ -2654,7 +2667,9 @@ data class PendingManualRichReplyRequest(
     val draftRef: MailReplyDraftRef? = null,
     val delayExpectedRevision: Long? = null,
     @get:com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_EMPTY)
-    val cc: List<String> = emptyList()
+    val cc: List<String> = emptyList(),
+    @get:com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    val scheduledSendAtMs: Long? = null
 )
 
 data class ComposedReplyRequest(
