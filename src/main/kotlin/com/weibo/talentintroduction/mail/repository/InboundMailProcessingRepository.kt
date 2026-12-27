@@ -95,6 +95,15 @@ interface InboundMailProcessingRepository : CrudRepository<InboundMailProcessing
     """)
     fun bindPendingContact(id: Long, contactId: Long, now: LocalDateTime): Int
 
+    @Query("""
+        SELECT id FROM inbound_mail_processing
+         WHERE expert_contact_id = :contactId
+           AND (process_status = 'MANUAL_REVIEW'
+                OR (process_status = 'PROCESSED' AND reason_type = 'AUTO_RESPONSE' AND resolved_at IS NULL))
+         ORDER BY id ASC
+    """)
+    fun findResolvableIdsByExpertContactId(contactId: Long): List<Long>
+
     @Modifying
     @Query("""
         UPDATE inbound_mail_processing

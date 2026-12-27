@@ -132,6 +132,23 @@ class MailboxSuspensionService(
         return readState(username, contactId)
     }
 
+    /** 定时发送入队后自动移入待答复（若当前已处于 SUSPENDED 或已有记录则不覆盖，避免锁冲突）。 */
+    fun markAwaitingReplyForScheduledSend(username: String, contactId: Long, rawReason: String?) {
+        if (username.isBlank() || contactId <= 0) return
+        val reason = normalizeReason(rawReason)
+        jdbcTemplate.update(
+            """
+            INSERT IGNORE INTO expert_mailbox_suspension (username, expert_contact_id, reason, hold_type)
+            VALUES (:username, :contactId, :reason, :holdType)
+            """.trimIndent(),
+            MapSqlParameterSource()
+                .addValue("username", username)
+                .addValue("contactId", contactId)
+                .addValue("reason", reason)
+                .addValue("holdType", MailboxHoldType.AWAITING_REPLY.name)
+        )
+    }
+
     /** 我方回复成功后自动移出该专家的待答复队列（绝不误删已挂起行，也不触碰 expert_follow）。 */
     fun clearAwaitingReplyForContact(contactId: Long): Int =
         jdbcTemplate.update(

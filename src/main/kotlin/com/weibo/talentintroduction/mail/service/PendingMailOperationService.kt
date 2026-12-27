@@ -2242,6 +2242,24 @@ class PendingMailOperationService(
         )
     }
 
+    /** 定时发送成功投递后，将该专家所有待处理来信自动标记为已处理（复用 markResolved 写审计与清 attention）。 */
+    fun resolveAllPendingForScheduledSend(contactId: Long, operatorName: String?) {
+        if (contactId <= 0) return
+        val ids = inboundMailProcessingRepository.findResolvableIdsByExpertContactId(contactId)
+        for (id in ids) {
+            runCatching {
+                markResolved(
+                    inboundProcessingId = id,
+                    resolvedBy = operatorName,
+                    operatorName = operatorName,
+                    note = "定时发送成功自动标记已处理"
+                )
+            }.onFailure { ex ->
+                log.warn("Auto-resolve pending inbound={} failed after scheduled send for contact={}: {}", id, contactId, ex.message)
+            }
+        }
+    }
+
     @Transactional
     fun cancelResolved(
         inboundProcessingId: Long,

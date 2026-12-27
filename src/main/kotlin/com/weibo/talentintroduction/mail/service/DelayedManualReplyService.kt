@@ -84,6 +84,38 @@ class DelayedManualReplyService(
     transactionManager: PlatformTransactionManager,
     private val archiveGuard: ExpertContactArchiveGuard? = null
 ) {
+    private var mailboxSuspensionService: MailboxSuspensionService? = null
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    fun setMailboxSuspensionService(service: MailboxSuspensionService) {
+        mailboxSuspensionService = service
+    }
+
+    private fun formatBeijingShortForReason(epochMs: Long): String {
+        val dt = java.time.Instant.ofEpochMilli(epochMs).atZone(java.time.ZoneId.of("Asia/Shanghai"))
+        return java.time.format.DateTimeFormatter.ofPattern("MM-dd HH:mm").format(dt)
+    }
+
+    private fun markAwaitingReplyIfScheduled(actor: String, contactId: Long, dueAtMs: Long, createdAtMs: Long) {
+        if ((dueAtMs - createdAtMs) <= DELAYED_MANUAL_REPLY_DELAY_MS) return
+        val owner = MailReadOnlyPolicy.workspaceOwnerOf(actor)
+        runCatching {
+            mailboxSuspensionService?.markAwaitingReplyForScheduledSend(
+                owner, contactId, "定时发送：北京 ${formatBeijingShortForReason(dueAtMs)}"
+            )
+        }.onFailure { ex ->
+            log.warn("Failed to move scheduled contact={} to AWAITING_REPLY: {}", contactId, ex.message)
+        }
+    }
+
+    private fun clearAwaitingReplyIfScheduled(job: DelayedManualReplyRow) {
+        if ((job.dueAtMs - job.createdAtMs) <= DELAYED_MANUAL_REPLY_DELAY_MS) return
+        runCatching {
+            mailboxSuspensionService?.clearAwaitingReplyForContact(job.expertContactId)
+        }.onFailure { ex ->
+            log.warn("Failed to clear AWAITING_REPLY for cancelled scheduled contact={}: {}", job.expertContactId, ex.message)
+        }
+    }
     companion object {
         private val log = LoggerFactory.getLogger(DelayedManualReplyService::class.java)
         private const val MAX_ACTOR_LENGTH = 64
@@ -195,6 +227,7 @@ class DelayedManualReplyService(
         )
         bindDraft(source, reservation.attemptId)
         recordReviewQueueEvent(source, "SEND_QUEUED", jobId, 1L)
+        markAwaitingReplyIfScheduled(actor, snapshot.payload.contactId, dueAtMs, now)
         return DelayedEnqueueOutcome.Queued(view(requireNotNull(repository.findById(jobId))))
     }
 
@@ -249,6 +282,7 @@ class DelayedManualReplyService(
         if (!ok) throw conflict("DELAYED_REPLY_REVISION_CONFLICT", "任务代次已变化，请重新读取最新状态")
         bindDraft(source, reservation.attemptId)
         recordReviewQueueEvent(source, "SEND_REQUEUED", job.id, expectedRevision + 1)
+        markAwaitingReplyIfScheduled(actor, snapshot.payload.contactId, dueAtMs, now)
         return view(requireNotNull(repository.findById(job.id)))
     }
 
@@ -295,6 +329,7 @@ class DelayedManualReplyService(
             }
             is DelayedLegacyRestore -> Unit
         }
+        clearAwaitingReplyIfScheduled(observed)
         return view(requireNotNull(repository.findById(jobId)))
     }
 
@@ -336,6 +371,7 @@ class DelayedManualReplyService(
             }
             else -> Unit
         }
+        clearAwaitingReplyIfScheduled(observed)
         log.info("Auto-intercepted scheduled reply job={} contact={} dueAtMs={}", jobId, observed.expertContactId, observed.dueAtMs)
         return true
     }

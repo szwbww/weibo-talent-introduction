@@ -88,7 +88,12 @@ class DelayedManualReplyWorker(
                         "Source changed before delivery", claim.dispatchRef)
                     continue
                 }
-                pending.deliverPrepared(prepared, attempt, claim.dispatchRef)
+                val delivered = pending.deliverPrepared(prepared, attempt, claim.dispatchRef)
+                if ((row.dueAtMs - row.createdAtMs) > DELAYED_MANUAL_REPLY_DELAY_MS &&
+                    delivered.sendStatus == "SENT") {
+                    runCatching { pending.resolveAllPendingForScheduledSend(row.expertContactId, row.actorUsername) }
+                        .onFailure { log.warn("Auto-resolve pending after scheduled send failed job={}", id, it) }
+                }
             } catch (ex: Exception) {
                 if (!claimed) {
                     val error = when (ex) {
