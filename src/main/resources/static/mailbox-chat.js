@@ -247,13 +247,36 @@
         return full ? full.replace(" ", "T") : "";
     }
 
-    function parseBeijingToEpochMs(raw) {
+    function parseBeijingToEpochMs(raw, nowMs) {
         if (typeof raw !== "string") return null;
         const s = raw.trim();
-        const m = s.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})[ T](\d{1,2}):(\d{2})(?::(\d{2}))?/);
-        if (!m) return null;
-        const year = Number(m[1]), month = Number(m[2]), day = Number(m[3]);
-        const hour = Number(m[4]), minute = Number(m[5]), second = Number(m[6] || 0);
+        if (!s) return null;
+        let year, month, day, hour, minute, second = 0;
+        const fullMatch = s.match(/(\d{4})[-/年](\d{1,2})[-/月](\d{1,2})日?(?:\s*[（(][^）)]*[）)]\s*|[\sT]+)(\d{1,2}):(\d{2})(?::(\d{2}))?/);
+        if (fullMatch) {
+            year = Number(fullMatch[1]);
+            month = Number(fullMatch[2]);
+            day = Number(fullMatch[3]);
+            hour = Number(fullMatch[4]);
+            minute = Number(fullMatch[5]);
+            second = Number(fullMatch[6] || 0);
+        } else {
+            const mdMatch = s.match(/(?:^|[^\d])(\d{1,2})[-/月](\d{1,2})日?(?:\s*[（(][^）)]*[）)]\s*|[\sT]+)(\d{1,2}):(\d{2})(?::(\d{2}))?/);
+            if (!mdMatch) return null;
+            month = Number(mdMatch[1]);
+            day = Number(mdMatch[2]);
+            hour = Number(mdMatch[3]);
+            minute = Number(mdMatch[4]);
+            second = Number(mdMatch[5] || 0);
+            const refNow = Number.isFinite(nowMs) ? nowMs : Date.now();
+            const bjNow = new Date(refNow + BEIJING_OFFSET_MS);
+            year = bjNow.getUTCFullYear();
+            // 跨年推断：例如 12 月下旬推荐 1 月初，自动顺延到下一年
+            const candidateMs = Date.UTC(year, month - 1, day, hour - 8, minute, second);
+            if (candidateMs < refNow - 180 * 24 * 60 * 60 * 1000) {
+                year += 1;
+            }
+        }
         if (month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 59) return null;
         const utcMs = Date.UTC(year, month - 1, day, hour - 8, minute, second);
         if (!Number.isFinite(utcMs)) return null;
@@ -287,7 +310,7 @@
         const now = Number.isFinite(nowMs) ? nowMs : Date.now();
         const rec = normalizeRecommendedSendTime(draft && draft.recommendedSendTime);
         if (rec) {
-            const parsed = parseBeijingToEpochMs(rec.beijingTime);
+            const parsed = parseBeijingToEpochMs(rec.beijingTime, now);
             if (parsed != null && parsed > now + SCHEDULED_SEND_MIN_DELAY_MS) return parsed;
         }
         const oneHourLater = now + 60 * 60 * 1000;

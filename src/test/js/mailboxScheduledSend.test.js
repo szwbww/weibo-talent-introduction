@@ -179,4 +179,48 @@ describe("mailbox scheduled send from recommended send time", () => {
         await H.flush();
         assert.equal(banner.hidden, true, "intercepted banner should hide after clicking dismiss");
     });
+
+    it("parses yearless recommended Beijing time with weekday parenthetical like '12-28（周一）14:00'", async () => {
+        const now = new Date();
+        const future = new Date(now.getTime() + 48 * 60 * 60 * 1000);
+        const bjFuture = new Date(future.getTime() + 8 * 60 * 60 * 1000);
+        const yyyy = bjFuture.getUTCFullYear();
+        const mm = String(bjFuture.getUTCMonth() + 1).padStart(2, "0");
+        const dd = String(bjFuture.getUTCDate()).padStart(2, "0");
+
+        const draftServer = H.createDraftServer();
+        draftServer.seed(
+            "admin",
+            { contactId: 1, kind: "INBOUND", processingId: 101, accountScope: "acc1" },
+            {
+                subject: "Re: Inquiry",
+                html: "<p>Hello Professor</p>",
+                text: "Hello Professor",
+                context: {
+                    schemaVersion: 1,
+                    recommendedSendTime: {
+                        beijingTime: `${mm}-${dd}（周一）14:00`,
+                        localTime: `${mm}-${dd}（周一）09:00（埃斯基谢希尔）`,
+                        reason: "Local morning"
+                    }
+                }
+            }
+        );
+
+        const ctx = await H.bootChat({
+            draftServer,
+            conversations: { items: [H.expertA()], total: 1 },
+            messages: H.messagesA(),
+            contact: H.contactA()
+        });
+        H.click(ctx.host.querySelector('[data-action="mc-select-expert"][data-contact-id="1"]'));
+        await H.flush();
+        await H.flush();
+
+        H.click(ctx.host.querySelector('[data-action="mc-schedule-open"]'));
+        await H.flush();
+
+        const input = ctx.host.querySelector('[data-role="schedule-input"]');
+        assert.equal(input.value, `${yyyy}-${mm}-${dd}T14:00`);
+    });
 });
