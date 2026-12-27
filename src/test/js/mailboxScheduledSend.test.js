@@ -223,4 +223,93 @@ describe("mailbox scheduled send from recommended send time", () => {
         const input = ctx.host.querySelector('[data-role="schedule-input"]');
         assert.equal(input.value, `${yyyy}-${mm}-${dd}T14:00`);
     });
+
+    it("rolls expired recommended time forward to next matching time and skips weekend unless expert replied on weekend", async () => {
+        // Compute a past recommended time at 13:30 Beijing (yesterday)
+        const now = Date.now();
+        const DAY_MS = 24 * 60 * 60 * 1000;
+        const pastBj = new Date(now - DAY_MS + 8 * 60 * 60 * 1000);
+        const pastMm = String(pastBj.getUTCMonth() + 1).padStart(2, "0");
+        const pastDd = String(pastBj.getUTCDate()).padStart(2, "0");
+        const recStr = `${pastMm}-${pastDd}（昨日）13:30`;
+
+        const draftServer = H.createDraftServer();
+        draftServer.seed(
+            "admin",
+            { contactId: 1, kind: "INBOUND", processingId: 101, accountScope: "acc1" },
+            {
+                subject: "Re: Inquiry",
+                html: "<p>Hello Professor</p>",
+                text: "Hello Professor",
+                context: {
+                    schemaVersion: 1,
+                    recommendedSendTime: {
+                        beijingTime: recStr,
+                        localTime: `${pastMm}-${pastDd} 09:00`,
+                        reason: "Local morning"
+                    }
+                }
+            }
+        );
+
+        // Case 1: Expert has only weekday inbound replies -> rolled-over date must not be Sat/Sun
+        const weekdayMsgs = H.messagesA();
+        weekdayMsgs.items.forEach((m) => { if (m.direction === "INBOUND") m.time = "2026-12-23T10:00:00"; }); // Wed
+        const ctx1 = await H.bootChat({
+            draftServer,
+            conversations: { items: [H.expertA()], total: 1 },
+            messages: weekdayMsgs,
+            contact: H.contactA()
+        });
+        H.click(ctx1.host.querySelector('[data-action="mc-select-expert"][data-contact-id="1"]'));
+        await H.flush();
+        await H.flush();
+        H.click(ctx1.host.querySelector('[data-action="mc-schedule-open"]'));
+        await H.flush();
+
+        const input1 = ctx1.host.querySelector('[data-role="schedule-input"]');
+        const note1 = ctx1.host.querySelector('[data-role="schedule-rollover-note"]');
+        assert.match(input1.value, /T13:30$/, "should preserve 13:30 time-of-day on rollover");
+        const [y1, m1, d1] = input1.value.split("T")[0].split("-").map(Number);
+        const dow1 = new Date(Date.UTC(y1, m1 - 1, d1)).getUTCDay();
+        assert.ok(dow1 !== 0 && dow1 !== 6, `rolled-over day must avoid weekend when expert never replied on weekend (got ${input1.value})`);
+        assert.equal(note1.hidden, false, "should show rollover explanation note");
+        assert.match(note1.textContent, /原推荐时间已过/);
+    });
+
+    it("normal immediate manual send omits scheduledSendAtMs completely (never sends 0)", async () => {
+        const sentRequests = [];
+        const draftServer = H.createDraftServer();
+        draftServer.seed(
+            "admin",
+            { contactId: 1, kind: "INBOUND", processingId: 101, accountScope: "acc1" },
+            {
+                subject: "Re: Inquiry",
+                html: "<p>Hello Professor</p>",
+                text: "Hello Professor",
+                context: { schemaVersion: 1 }
+            }
+        );
+        const ctx = await H.bootChat({
+            draftServer,
+            conversations: { items: [H.expertA()], total: 1 },
+            messages: H.messagesA(),
+            contact: H.contactA()
+        });
+        ctx.sandbox.mcHostSendRichReply = async (processingId, body) => {
+            sentRequests.push({ processingId, body });
+            return true;
+        };
+        H.click(ctx.host.querySelector('[data-action="mc-select-expert"][data-contact-id="1"]'));
+        await H.flush();
+        await H.flush();
+
+        H.click(ctx.host.querySelector('[data-action="mc-send-manual"]'));
+        await H.flush();
+        await H.flush();
+
+        assert.equal(sentRequests.length, 1);
+        assert.equal(Object.prototype.hasOwnProperty.call(sentRequests[0].body, "scheduledSendAtMs"), false,
+            "normal manual send must not include scheduledSendAtMs");
+    });
 });

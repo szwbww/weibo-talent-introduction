@@ -306,15 +306,59 @@
         }
     }
 
-    function defaultScheduleInputMs(draft, nowMs) {
-        const now = Number.isFinite(nowMs) ? nowMs : Date.now();
+    function beijingDayOfWeek(epochMs) {
+        const ms = Number(epochMs);
+        if (!Number.isFinite(ms)) return -1;
+        return new Date(ms + BEIJING_OFFSET_MS).getUTCDay();
+    }
+
+    function isBeijingWeekend(epochMs) {
+        const day = beijingDayOfWeek(epochMs);
+        return day === 0 || day === 6;
+    }
+
+    function hasWeekendInboundReply(items) {
+        if (!Array.isArray(items)) return false;
+        return items.some((msg) => {
+            if (!msg || msg.direction !== "INBOUND" || !msg.time) return false;
+            const ms = parseBeijingToEpochMs(String(msg.time));
+            return ms != null && isBeijingWeekend(ms);
+        });
+    }
+
+    function resolveDefaultScheduleInput(draft, options) {
+        const opts = options || {};
+        const now = Number.isFinite(opts.nowMs) ? opts.nowMs : Date.now();
+        const allowWeekend = !!opts.allowWeekend;
         const rec = normalizeRecommendedSendTime(draft && draft.recommendedSendTime);
         if (rec) {
             const parsed = parseBeijingToEpochMs(rec.beijingTime, now);
-            if (parsed != null && parsed > now + SCHEDULED_SEND_MIN_DELAY_MS) return parsed;
+            if (parsed != null) {
+                if (parsed > now + SCHEDULED_SEND_MIN_DELAY_MS) {
+                    return { ms: parsed, note: "" };
+                }
+                const DAY_MS = 24 * 60 * 60 * 1000;
+                let candidate = parsed;
+                while (candidate <= now + SCHEDULED_SEND_MIN_DELAY_MS) {
+                    candidate += DAY_MS;
+                }
+                let skippedWeekend = false;
+                if (!allowWeekend) {
+                    while (isBeijingWeekend(candidate)) {
+                        candidate += DAY_MS;
+                        skippedWeekend = true;
+                    }
+                }
+                const note = skippedWeekend
+                    ? "原推荐时间已过，已避开周末自动顺延至工作日同一时段"
+                    : (isBeijingWeekend(candidate)
+                        ? "原推荐时间已过，已顺延至明天同一时段（该专家曾于周末回复）"
+                        : "原推荐时间已过，已自动顺延至次日同一时段");
+                return { ms: candidate, note };
+            }
         }
         const oneHourLater = now + 60 * 60 * 1000;
-        return Math.ceil(oneHourLater / (5 * 60 * 1000)) * (5 * 60 * 1000);
+        return { ms: Math.ceil(oneHourLater / (5 * 60 * 1000)) * (5 * 60 * 1000), note: "" };
     }
 
     function draftContent(draft) {
@@ -8199,6 +8243,7 @@
                             </label>
                             <span class="mc-schedule-local" data-role="schedule-local-preview"></span>
                         </div>
+                        <div class="mc-schedule-note" data-role="schedule-rollover-note" hidden></div>
                         <div class="mc-schedule-panel-actions">
                             <span class="mc-schedule-guard">到达前若专家发来新邮件，系统将自动拦截取消并解锁草稿提示</span>
                             <span class="mc-schedule-panel-btns">
@@ -11841,7 +11886,14 @@
             panel.hidden = !willOpen;
             if (willOpen) {
                 const draft = getDraft(currentTargetKey());
-                input.value = toBeijingInputValue(defaultScheduleInputMs(draft));
+                const allowWeekend = hasWeekendInboundReply(instance.conversation && instance.conversation.items);
+                const resolved = resolveDefaultScheduleInput(draft, { allowWeekend });
+                input.value = toBeijingInputValue(resolved.ms);
+                const noteEl = compose.querySelector('[data-role="schedule-rollover-note"]');
+                if (noteEl) {
+                    noteEl.textContent = resolved.note || "";
+                    noteEl.hidden = !resolved.note;
+                }
                 updateScheduleLocalPreview(compose);
                 if (typeof input.focus === "function") input.focus();
             }
@@ -11893,8 +11945,9 @@
         }
 
         function sendManualReply(sendOptions) {
-            const scheduledSendAtMs = sendOptions && Number.isFinite(Number(sendOptions.scheduledSendAtMs))
-                ? Number(sendOptions.scheduledSendAtMs)
+            const rawScheduled = sendOptions && sendOptions.scheduledSendAtMs != null ? Number(sendOptions.scheduledSendAtMs) : null;
+            const scheduledSendAtMs = rawScheduled != null && Number.isFinite(rawScheduled) && rawScheduled > 0
+                ? rawScheduled
                 : null;
             if (instance.review.mode !== "manual") return;
             if (isRestrictedAdmin() && !canCurrentDraftSendForRestrictedAdmin()) {
@@ -11955,8 +12008,9 @@
         }
 
         function sendSavedManualReply(rec, sentSeq, sendOptions) {
-            const scheduledSendAtMs = sendOptions && Number.isFinite(Number(sendOptions.scheduledSendAtMs))
-                ? Number(sendOptions.scheduledSendAtMs)
+            const rawScheduled = sendOptions && sendOptions.scheduledSendAtMs != null ? Number(sendOptions.scheduledSendAtMs) : null;
+            const scheduledSendAtMs = rawScheduled != null && Number.isFinite(rawScheduled) && rawScheduled > 0
+                ? rawScheduled
                 : null;
             const key = currentTargetKey();
             if (!key || instance.manual.busy) return;
@@ -13297,6 +13351,8 @@
             const composeEl = manualComposeEl();
             if (composeEl && composeEl.contains && composeEl.contains(target)) {
                 if (target.getAttribute && target.getAttribute("data-role") === "schedule-input") {
+                    const noteEl = composeEl.querySelector ? composeEl.querySelector('[data-role="schedule-rollover-note"]') : null;
+                    if (noteEl) { noteEl.textContent = ""; noteEl.hidden = true; }
                     updateScheduleLocalPreview(composeEl);
                     return;
                 }

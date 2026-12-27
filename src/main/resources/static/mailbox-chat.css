@@ -74,6 +74,7 @@
 .mail-chat .mc-compose label.mc-schedule-label{display:inline-flex;flex-direction:row;align-items:center;gap:8px;color:#334155;font-size:12px;font-weight:500}
 .mail-chat .mc-compose input.mc-schedule-input{width:auto;height:30px;min-height:30px;padding:0 8px;border:1px solid #bfd3f2;border-radius:6px;background:#fff;color:#1e293b;font:inherit;font-size:12px}
 .mail-chat .mc-schedule-local{color:#475569;font-size:12px}
+.mail-chat .mc-schedule-note{font-size:11px;color:#b45309;line-height:1.45}
 .mail-chat .mc-schedule-guard{font-size:11px;color:#64748b}
 .mail-chat .mc-schedule-panel-actions{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;padding-top:6px;border-top:1px solid #dce8fb}
 .mail-chat .mc-schedule-panel-btns{display:inline-flex;align-items:center;gap:6px}
