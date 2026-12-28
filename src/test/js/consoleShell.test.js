@@ -58,7 +58,7 @@ test("real entry registers shell once and exposes icon-only control outside busi
     assert.equal(button.replace(/<[^>]+>/g, '').trim(),'');
     assert.match(button,/aria-controls="consoleNavigation"/);
     assert.match(html,/<nav class="nav-tabs" id="consoleNavigation"/);
-    assert.equal((html.match(/data-view="/g)||[]).length,10);
+    assert.equal((html.match(/data-view="/g)||[]).length,11);
     for (const file of ['console-shell.css','console-shell.js']) {
         assert.equal(html.split(`${file}?v=`).length - 1,1);
         assert.ok(fs.existsSync(path.join(root,file)));

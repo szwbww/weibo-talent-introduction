@@ -594,6 +594,7 @@ const viewMeta = {
     contacts: ["专家列表", "查看联系状态、邮件时间线和人工处理。"],
     mailbox: ["收发件箱", "查看所有已激活邮箱账号的收发记录，含待处理来信与标签筛选。"],
     "meeting-calendar": ["会议日历", "按北京时间的会议排期月历与列表，支持新增、改期与取消。"],
+    settlement: ["对账结算", "按周或按月核算员工会议费与材料提成明细，支持备注、排除顺延与导出 Excel。"],
     "inbound-summary": ["来信汇总", "按标签汇总来信、查看往来记录与标签统计。"],
     "ai-training": ["AI 回复训练", "导入提炼 QA、配置提示词与约束，用历史邮件模拟 AI 回复效果。"],
     tasks: ["任务记录", "统一查看后台任务进度、执行结果和日志。"]
@@ -5677,6 +5678,7 @@ async function refreshCurrentView() {
             refreshMailboxGroupPush()
         ]);
         if (state.view === "meeting-calendar") await loadMeetingCalendar();
+        if (state.view === "settlement") await loadSettlementView();
         if (state.view === "inbound-summary") await loadInboundSummary();
         if (state.view === "ai-training") await loadAiTraining();
         if (state.view === "tasks") await loadTasks();
@@ -5685,6 +5687,22 @@ async function refreshCurrentView() {
         showStatus(error.message, "error");
     } finally {
         finishLoading();
+    }
+}
+
+let settlementController = null;
+async function loadSettlementView() {
+    if (typeof window === "undefined" || !window.SettlementView) return;
+    if (!settlementController) {
+        settlementController = window.SettlementView.createController({
+            api,
+            notify: (msg, type) => showStatus(msg, type),
+            basePath: apiBasePath,
+            getContainer: () => $("#settlementRoot")
+        });
+        await settlementController.init();
+    } else {
+        await settlementController.loadStatement();
     }
 }
 

@@ -1,0 +1,75 @@
+-- 员工对账结算主表、会议费明细表、材料提成明细表
+CREATE TABLE settlement_statement (
+    id BIGINT NOT NULL AUTO_INCREMENT,
+    role_code VARCHAR(64) NOT NULL,
+    period_type VARCHAR(16) NOT NULL,
+    period_key VARCHAR(32) NOT NULL,
+    period_start_utc DATETIME(3) NOT NULL,
+    period_end_utc DATETIME(3) NOT NULL,
+    status VARCHAR(16) NOT NULL DEFAULT 'DRAFT',
+    meeting_unit_fee INT NOT NULL DEFAULT 100,
+    meeting_count INT NOT NULL DEFAULT 0,
+    meeting_total INT NOT NULL DEFAULT 0,
+    material_count INT NOT NULL DEFAULT 0,
+    material_total INT NOT NULL DEFAULT 0,
+    grand_total INT NOT NULL DEFAULT 0,
+    note VARCHAR(1000) NULL,
+    confirmed_by VARCHAR(64) NULL,
+    confirmed_at DATETIME(3) NULL,
+    paid_by VARCHAR(64) NULL,
+    paid_at DATETIME(3) NULL,
+    created_by VARCHAR(64) NOT NULL,
+    created_at DATETIME(3) NOT NULL,
+    updated_at DATETIME(3) NOT NULL,
+    PRIMARY KEY (id),
+    UNIQUE KEY uk_settlement_role_period (role_code, period_type, period_key),
+    KEY idx_settlement_role_status (role_code, status, period_start_utc)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE settlement_meeting_item (
+    id BIGINT NOT NULL AUTO_INCREMENT,
+    statement_id BIGINT NOT NULL,
+    meeting_calendar_event_id BIGINT NOT NULL,
+    expert_contact_id BIGINT NOT NULL,
+    expert_name VARCHAR(255) NULL,
+    expert_email VARCHAR(255) NOT NULL,
+    meeting_starts_at_utc DATETIME(3) NOT NULL,
+    meeting_ends_at_utc DATETIME(3) NOT NULL,
+    decision VARCHAR(16) NOT NULL DEFAULT 'INCLUDED',
+    unit_fee INT NOT NULL DEFAULT 100,
+    payable_amount INT NOT NULL DEFAULT 100,
+    rolled_over_from_period VARCHAR(32) NULL,
+    note VARCHAR(500) NULL,
+    updated_by VARCHAR(64) NULL,
+    updated_at DATETIME(3) NOT NULL,
+    PRIMARY KEY (id),
+    UNIQUE KEY uk_settlement_meeting_stmt_event (statement_id, meeting_calendar_event_id),
+    KEY idx_settlement_meeting_event (meeting_calendar_event_id),
+    CONSTRAINT fk_settlement_meeting_stmt
+        FOREIGN KEY (statement_id) REFERENCES settlement_statement(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE settlement_material_item (
+    id BIGINT NOT NULL AUTO_INCREMENT,
+    statement_id BIGINT NOT NULL,
+    expert_contact_id BIGINT NOT NULL,
+    expert_name VARCHAR(255) NULL,
+    expert_email VARCHAR(255) NOT NULL,
+    has_meeting TINYINT(1) NOT NULL DEFAULT 0,
+    materials_snapshot_json TEXT NOT NULL,
+    suggested_tier VARCHAR(32) NOT NULL DEFAULT 'NONE',
+    confirmed_tier VARCHAR(32) NOT NULL DEFAULT 'NONE',
+    tier_amount INT NOT NULL DEFAULT 0,
+    previously_settled_amount INT NOT NULL DEFAULT 0,
+    included TINYINT(1) NOT NULL DEFAULT 1,
+    payable_amount INT NOT NULL DEFAULT 0,
+    rolled_over_from_period VARCHAR(32) NULL,
+    note VARCHAR(500) NULL,
+    updated_by VARCHAR(64) NULL,
+    updated_at DATETIME(3) NOT NULL,
+    PRIMARY KEY (id),
+    UNIQUE KEY uk_settlement_material_stmt_contact (statement_id, expert_contact_id),
+    KEY idx_settlement_material_contact (expert_contact_id),
+    CONSTRAINT fk_settlement_material_stmt
+        FOREIGN KEY (statement_id) REFERENCES settlement_statement(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
