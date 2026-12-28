@@ -414,6 +414,7 @@ class AutoMailReplyService(
                 )
             )
             captureUnsubscribeIfPresent(received.from, received.subject, cleanedBody)
+            syncInboundCalendarRsvp(contactId, received, inboundMailRecordId)
             confirmProcessed(
                 account = account,
                 received = received,
@@ -472,6 +473,7 @@ class AutoMailReplyService(
                 )
             )
             captureUnsubscribeIfPresent(received.from, received.subject, cleanedBody)
+            syncInboundCalendarRsvp(contactId, received, inboundMailRecordId)
             if (disabledContact.currentStatus == ConversationStatus.MANUAL_HANDOFF.name) {
                 if (!disabledContact.needsManualAttention) {
                     expertContactRepository.save(disabledContact.copy(needsManualAttention = true))
@@ -584,18 +586,7 @@ class AutoMailReplyService(
             )
         )
         captureUnsubscribeIfPresent(received.from, received.subject, cleanedBody)
-
-        runCatching {
-            meetingCalendarService?.applyInboundRsvp(
-                contactId = contactId,
-                calendarRsvp = received.calendarRsvp,
-                subject = received.subject,
-                receivedAt = received.receivedAt.atZone(java.time.ZoneId.systemDefault()).toInstant(),
-                inboundMailRecordId = inboundMailRecordId
-            )
-        }.onFailure { ex ->
-            log.warn("Failed to sync inbound calendar RSVP for contact {} mail {}: {}", contactId, inboundMailRecordId, ex.message)
-        }
+        syncInboundCalendarRsvp(contactId, received, inboundMailRecordId)
 
         if (intent.intentCode == InboundIntentCode.MEETING_TIME_PROVIDED || intent.intentCode == InboundIntentCode.MEETING_REQUESTED) {
             meetingScheduleService.extractAndCreate(contactId, inboundMailRecord)
@@ -1304,6 +1295,24 @@ class AutoMailReplyService(
             note = "Auto send skipped: recipient unsubscribed ($scene)"
         )
         return true
+    }
+
+    private fun syncInboundCalendarRsvp(
+        contactId: Long,
+        received: ReceivedMail,
+        inboundMailRecordId: Long
+    ) {
+        runCatching {
+            meetingCalendarService?.applyInboundRsvp(
+                contactId = contactId,
+                calendarRsvp = received.calendarRsvp,
+                subject = received.subject,
+                receivedAt = received.receivedAt.atZone(java.time.ZoneId.systemDefault()).toInstant(),
+                inboundMailRecordId = inboundMailRecordId
+            )
+        }.onFailure { ex ->
+            log.warn("Failed to sync inbound calendar RSVP for contact {} mail {}: {}", contactId, inboundMailRecordId, ex.message)
+        }
     }
 
     private fun captureUnsubscribeIfPresent(senderEmail: String, subject: String?, cleanedBody: String?) {
