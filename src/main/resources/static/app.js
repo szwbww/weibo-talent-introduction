@@ -5697,7 +5697,7 @@ async function loadSettlementView() {
         settlementController = window.SettlementView.createController({
             api,
             notify: (msg, type) => showStatus(msg, type),
-            basePath: apiBasePath,
+            basePath: contextPath,
             getContainer: () => $("#settlementRoot")
         });
         await settlementController.init();

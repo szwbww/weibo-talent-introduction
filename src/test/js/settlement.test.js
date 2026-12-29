@@ -1,6 +1,17 @@
+const fs = require("node:fs");
+const path = require("node:path");
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const SettlementView = require("../../main/resources/static/settlement.js");
+
+test("app.js loadSettlementView passes contextPath instead of undefined apiBasePath", () => {
+    const appJs = fs.readFileSync(path.join(__dirname, "../../main/resources/static/app.js"), "utf8");
+    const start = appJs.indexOf("async function loadSettlementView()");
+    assert.ok(start >= 0);
+    const snippet = appJs.slice(start, start + 500);
+    assert.ok(snippet.includes("basePath: contextPath"));
+    assert.ok(!snippet.includes("apiBasePath"));
+});
 
 test("shiftPeriodKey shifts weekly and monthly keys accurately", () => {
     assert.equal(SettlementView.shiftPeriodKey("MONTHLY", "2026-12", 1), "2027-01");
