@@ -47,8 +47,13 @@ class McpOAuthController(private val grants: McpGrants, private val tools: McpTo
 
     @PostMapping("/oauth/token", consumes = [MediaType.APPLICATION_FORM_URLENCODED_VALUE])
     fun token(req: HttpServletRequest): ResponseEntity<*> {
-        val p = params(req)
-        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(grants.exchange(secret(req,p),p))
+        return try {
+            val p = params(req)
+            ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(grants.exchange(secret(req,p),p))
+        } catch (ex: OAuthFailure) {
+            grants.audit("token.failed:${ex.error}")
+            throw ex
+        }
     }
 
     @PostMapping("/oauth/revoke", consumes = [MediaType.APPLICATION_FORM_URLENCODED_VALUE])

@@ -19,6 +19,9 @@ import java.util.Base64
 
 const val CLIENT = "qingfei-gemini"
 const val OWNER = MailReadOnlyPolicy.ADMIN_USERNAME
+const val ACCESS_TTL_SECONDS = 43200L
+const val REFRESH_TTL_SECONDS = 2592000L
+const val ACCESS_GRACE_SECONDS = 300L
 val permissions = listOf("expert.read", "mail.read", "knowledge.read", "draft.preview", "triage.write")
 private val random = SecureRandom()
 fun nonce(): String = Base64.getUrlEncoder().withoutPadding().encodeToString(ByteArray(32).also(random::nextBytes))
@@ -107,7 +110,7 @@ class McpGrants(
         }
         val field = if (code) "code_hash" else "refresh_hash"
         val token = params[if (code) "code" else "refresh_token"] ?: throw OAuthFailure("invalid_request")
-        val row = db.queryForList("""SELECT grant_id,challenge,scopes FROM mcp_grant WHERE $field=?
+        val row = db.queryForList("""SELECT grant_id,challenge,scopes,access_hash,access_until FROM mcp_grant WHERE $field=?
             AND client_id=? AND owner_name=? AND resource_url=? AND redirect_uri=? AND valid_until>? FOR UPDATE""",
             digest(token), CLIENT, OWNER, resource, callback, now()).singleOrNull() ?: throw OAuthFailure("invalid_grant")
         if (code) {
@@ -119,12 +122,24 @@ class McpGrants(
         val scope = row["scopes"].toString()
         if (params["scope"]?.split(" ")?.toSet()?.let { it != scope.split(" ").toSet() } == true)
             throw OAuthFailure("invalid_scope")
+        val ts = now()
         val access = nonce()
-        val refresh = nonce()
-        db.update("""UPDATE mcp_grant SET code_hash=NULL,access_hash=?,refresh_hash=?,access_until=?,
-            valid_until=? WHERE grant_id=?""", digest(access), digest(refresh), now()+1800, now()+2592000, row["grant_id"])
+        val refresh = if (code) nonce() else token
+        if (code) {
+            db.update("""UPDATE mcp_grant SET code_hash=NULL,prev_access_hash=NULL,prev_access_until=0,
+                access_hash=?,refresh_hash=?,access_until=?,valid_until=? WHERE grant_id=?""",
+                digest(access), digest(refresh), ts + ACCESS_TTL_SECONDS, ts + REFRESH_TTL_SECONDS, row["grant_id"])
+        } else {
+            val oldAccessHash = row["access_hash"] as? String
+            val oldAccessUntil = (row["access_until"] as? Number)?.toLong() ?: 0L
+            val graceUntil = if (oldAccessHash != null && oldAccessUntil > ts) minOf(oldAccessUntil, ts + ACCESS_GRACE_SECONDS) else 0L
+            val prevHash = if (graceUntil > ts) oldAccessHash else null
+            db.update("""UPDATE mcp_grant SET prev_access_hash=?,prev_access_until=?,
+                access_hash=?,access_until=?,valid_until=? WHERE grant_id=?""",
+                prevHash, graceUntil, digest(access), ts + ACCESS_TTL_SECONDS, ts + REFRESH_TTL_SECONDS, row["grant_id"])
+        }
         audit(if (code) "token.issued" else "token.refreshed")
-        return mapOf("access_token" to access, "refresh_token" to refresh, "expires_in" to 1800,
+        return mapOf("access_token" to access, "refresh_token" to refresh, "expires_in" to ACCESS_TTL_SECONDS,
             "scope" to scope, "token_type" to "Bearer")
     }
 
@@ -132,14 +147,18 @@ class McpGrants(
     fun revoke(secret: String, token: String) {
         authenticate(secret)
         val hash = digest(token)
-        db.update("DELETE FROM mcp_grant WHERE client_id=? AND (access_hash=? OR refresh_hash=?)", CLIENT, hash, hash)
+        db.update("DELETE FROM mcp_grant WHERE client_id=? AND (access_hash=? OR prev_access_hash=? OR refresh_hash=?)",
+            CLIENT, hash, hash, hash)
         audit("token.revoked")
     }
 
     fun bearer(token: String): Grant? {
-        val row = db.queryForList("""SELECT grant_id,scopes FROM mcp_grant WHERE access_hash=? AND
-            access_until>? AND valid_until>? AND owner_name=? AND resource_url=? AND redirect_uri=? AND client_id=?""",
-            digest(token), now(), now(), OWNER, resource, callback, CLIENT).singleOrNull() ?: return null
+        val hash = digest(token)
+        val ts = now()
+        val row = db.queryForList("""SELECT grant_id,scopes FROM mcp_grant WHERE
+            ((access_hash=? AND access_until>?) OR (prev_access_hash=? AND prev_access_until>?))
+            AND valid_until>? AND owner_name=? AND resource_url=? AND redirect_uri=? AND client_id=?""",
+            hash, ts, hash, ts, ts, OWNER, resource, callback, CLIENT).singleOrNull() ?: return null
         return if (active()) Grant(row["grant_id"].toString(), row["scopes"].toString().split(" ").toSet()) else null
     }
 

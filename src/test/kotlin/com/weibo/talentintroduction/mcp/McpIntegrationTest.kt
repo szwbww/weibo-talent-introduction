@@ -57,7 +57,10 @@ class McpIntegrationTest {
         val builtins = BuiltinAttachmentService(outbound,contacts)
         tools = McpTools(conversations,drafts,grants,McpAttachments(builtins,outbound),meetings,null,triageService)
         mvc = MockMvcBuilders.standaloneSetup(McpOAuthController(grants,tools),McpController(grants,tools,mapper)).build()
-        ResourceDatabasePopulator(ClassPathResource("db/migration/V186__mcp_oauth.sql")).execute(db)
+        ResourceDatabasePopulator(
+            ClassPathResource("db/migration/V186__mcp_oauth.sql"),
+            ClassPathResource("db/migration/V190__mcp_grant_prev_access_grace.sql")
+        ).execute(db)
         val time = LocalDateTime.now()
         Mockito.doReturn(AdminUser(null,OWNER,"hash",false,null,time,time)).`when`(users).findUser(OWNER)
         secret = grants.rotate()
@@ -104,14 +107,34 @@ class McpIntegrationTest {
         assertEquals(200,rpc(access).status)
         val catalog = mapper.readTree(rpc(access).contentAsString)["result"]["tools"]
         assertEquals(toolScopes.keys,catalog.map { it["name"].asText() }.toSet())
-        val params = mapOf("grant_type" to "refresh_token", "refresh_token" to result["refresh_token"].asText())
-        val rotated = grants.exchange(secret,params)
-        assertThrows(OAuthFailure::class.java) { grants.exchange(secret,params) }
+        val refreshToken = result["refresh_token"].asText()
+        assertEquals(ACCESS_TTL_SECONDS, result["expires_in"].asLong())
+        val params = mapOf("grant_type" to "refresh_token", "refresh_token" to refreshToken)
+        val firstRefresh = grants.exchange(secret,params)
+        assertEquals(refreshToken, firstRefresh["refresh_token"])
+        assertEquals(ACCESS_TTL_SECONDS, firstRefresh["expires_in"])
+        val firstAccess = firstRefresh["access_token"].toString()
+        // Previous access_token stays valid during grace window, and concurrent/retried refresh succeeds
+        assertEquals(200,rpc(access).status)
+        assertEquals(200,rpc(firstAccess).status)
+        val secondRefresh = grants.exchange(secret,params)
+        assertEquals(refreshToken, secondRefresh["refresh_token"])
+        val current = secondRefresh["access_token"].toString()
+        // After second refresh, firstAccess is now in grace window while original access is evicted
         assertEquals(401,rpc(access).status)
-        val current = rotated["access_token"].toString()
+        assertEquals(200,rpc(firstAccess).status)
         assertEquals(200,rpc(current).status)
+        // Failed token request writes audit event outside rolled-back transaction
+        val failedRefresh = mvc.perform(post("$context/oauth/token").contextPath(context).contentType("application/x-www-form-urlencoded")
+            .param("client_id",CLIENT).param("client_secret",secret)
+            .param("grant_type","refresh_token").param("refresh_token","bogus-token")).andReturn().response
+        assertEquals(400,failedRefresh.status)
+        assertTrue(grants.status().any { it["event_type"] == "token.failed:invalid_grant" })
+        // Revoking invalidates current, grace-window, and refresh tokens
         grants.revoke(secret,current)
+        assertEquals(401,rpc(firstAccess).status)
         assertEquals(401,rpc(current).status)
+        assertThrows(OAuthFailure::class.java) { grants.exchange(secret,params) }
     }
 
     @ParameterizedTest
