@@ -1,0 +1,9 @@
+[project]
+name = "rczx-autofiller"
+version = "0.1.0"
+description = "RCZX2025 100% Offline Intelligent Auto-Filler & PDF Packager"
+requires-python = ">=3.10"
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]

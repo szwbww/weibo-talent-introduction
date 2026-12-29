@@ -1,0 +1,10 @@
+pymupdf>=1.24.0
+python-docx>=1.1.0
+openpyxl>=3.1.2
+pillow>=10.0.0
+pywebview>=5.0
+rapidocr-onnxruntime>=1.2.0
+pytest>=8.0.0
+# Windows RPA dependencies (installed automatically on Windows):
+pywinauto>=0.6.8; sys_platform == 'win32'
+pywin32>=306; sys_platform == 'win32'

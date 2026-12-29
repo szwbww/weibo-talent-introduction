@@ -1,0 +1,190 @@
+{
+  "version": "RCZX2025-v1",
+  "supported_types": ["创新人才", "青年人才"],
+  "main_fields": [
+    {"key": "projectType", "label": "申报类型", "section": "封面与立项", "required": true, "type": "enum", "enum_key": "project_types"},
+    {"key": "idName", "label": "有效证件姓名", "section": "一、基本信息", "required": true, "type": "text", "note": "外籍填护照英文全名，中国籍填身份证中文名"},
+    {"key": "chineseName", "label": "中文（音译）名", "section": "一、基本信息", "required": false, "required_for_foreign": true, "type": "text", "note": "非华裔外国人须填中文音译名，用·分隔"},
+    {"key": "sex", "label": "性别", "section": "一、基本信息", "required": true, "type": "enum", "enum_key": "sex"},
+    {"key": "birthdate", "label": "出生日期", "section": "一、基本信息", "required": true, "type": "date"},
+    {"key": "nationality", "label": "国籍地区", "section": "一、基本信息", "required": true, "type": "enum", "enum_key": "countries"},
+    {"key": "ethniChinese", "label": "是否华裔", "section": "一、基本信息", "required": true, "type": "enum", "enum_key": "yes_no"},
+    {"key": "birthplace", "label": "出生国家（地区）", "section": "一、基本信息", "required": true, "type": "enum", "enum_key": "countries"},
+    {"key": "nation", "label": "民族", "section": "一、基本信息", "required": false, "type": "text"},
+    {"key": "homeAddress", "label": "家庭住址", "section": "一、基本信息", "required": true, "type": "text"},
+    {"key": "ShenBaoZhengJian", "label": "申报证件类型", "section": "一、基本信息", "required": true, "type": "enum", "enum_key": "id_types"},
+    {"key": "HuZhao", "label": "护照号码", "section": "一、基本信息", "required": false, "type": "text"},
+    {"key": "JuMinShenFenZheng", "label": "居民身份证号", "section": "一、基本信息", "required": false, "type": "text"},
+    {"key": "email", "label": "电子邮箱", "section": "一、基本信息", "required": true, "type": "text"},
+    {"key": "mobileNumber", "label": "手机号", "section": "一、基本信息", "required": true, "type": "text"},
+    {"key": "dateOfStartingToWork", "label": "参加工作时间（年月）", "section": "一、基本信息", "required": true, "type": "month"},
+    {"key": "currentEmployer", "label": "现工作单位", "section": "一、基本信息", "required": true, "type": "text"},
+    {"key": "previousEmployerNameInEnglish", "label": "回国（来华）前单位（英文）", "section": "一、基本信息", "required": true, "type": "text"},
+    {"key": "previousEmployerNameInChinese", "label": "回国（来华）前单位（中文）", "section": "一、基本信息", "required": true, "type": "text"},
+    {"key": "previousEmployerType", "label": "回国前单位类型", "section": "一、基本信息", "required": true, "type": "enum", "enum_key": "previous_employer_types"},
+    {"key": "countryOfOrigin", "label": "回国（来华）前所在地", "section": "一、基本信息", "required": true, "type": "enum", "enum_key": "countries"},
+    {"key": "previousEpositionInEnglish", "label": "回国（来华）前职务（英文）", "section": "一、基本信息", "required": true, "type": "text"},
+    {"key": "previousEpositionInChinese", "label": "回国（来华）前职务（中文）", "section": "一、基本信息", "required": true, "type": "text"},
+    {"key": "XiangDangYuGuoNeiZhiWu", "label": "相当于国内职称情况", "section": "一、基本信息", "required": true, "type": "enum", "enum_key": "domestic_titles"},
+    {"key": "departmentPosition", "label": "引进职务", "section": "一、基本信息", "required": true, "type": "text"},
+    {"key": "departmentProvince", "label": "引进省（直辖市）", "section": "一、基本信息", "required": true, "type": "text"},
+    {"key": "departmentCity", "label": "引进市", "section": "一、基本信息", "required": true, "type": "text"},
+    {"key": "departmentArea", "label": "引进区（县）", "section": "一、基本信息", "required": false, "type": "text"},
+    {"key": "fullTimeReturnToChina", "label": "是否已全职回国（来华）", "section": "一、基本信息", "required": true, "type": "enum", "enum_key": "yes_no"},
+    {"key": "dateOfReturnToChina", "label": "回国（来华）时间", "section": "一、基本信息", "required": true, "type": "date"},
+    {"key": "declared", "label": "是否申报过上一批计划", "section": "一、基本信息", "required": true, "type": "enum", "enum_key": "yes_no"},
+    {"key": "specialDeclaration", "label": "是否破格申报", "section": "一、基本信息", "required": true, "type": "enum", "enum_key": "yes_no"},
+    {"key": "special_Content", "label": "破格情况说明", "section": "一、基本信息", "required": false, "type": "text"},
+    {"key": "agreeAdjust", "label": "未入选是否愿意调剂省级项目", "section": "八、调剂信息", "required": true, "type": "enum", "enum_key": "yes_no"},
+    {"key": "agreeAdjustProvince", "label": "调剂意向省份", "section": "八、调剂信息", "required": false, "type": "text"},
+    {"key": "honor_Content", "label": "申报人代表性奖项头衔", "section": "一、基本信息", "required": false, "type": "text"},
+    {"key": "frontierField", "label": "所属前沿领域", "section": "一、基本信息", "required": true, "type": "enum", "enum_key": "frontier_fields"},
+    {"key": "researchType", "label": "研究类型", "section": "一、基本信息", "required": true, "type": "enum", "enum_key": "research_types"},
+    {"key": "coreTechnology", "label": "涉及关键核心技术", "section": "一、基本信息", "required": true, "type": "text"},
+    {"key": "technicalFieldsClassify1", "label": "所属技术领域（一级）", "section": "一、基本信息", "required": true, "type": "text"},
+    {"key": "technicalFieldsClassify2", "label": "所属技术领域（二级）", "section": "一、基本信息", "required": true, "type": "text"},
+    {"key": "technicalFieldsClassify3", "label": "所属技术领域（三级）", "section": "一、基本信息", "required": true, "type": "text"},
+    {"key": "technicalExpertiseClassify1", "label": "技术专长（一级）", "section": "一、基本信息", "required": true, "type": "text"},
+    {"key": "technicalExpertiseClassify2", "label": "技术专长（二级）", "section": "一、基本信息", "required": true, "type": "text"},
+    {"key": "technicalExpertiseClassify3", "label": "技术专长（三级）", "section": "一、基本信息", "required": true, "type": "text"},
+    {"key": "personalStatement", "label": "申报人基本情况（300字以内）", "section": "一、基本信息", "required": true, "type": "textarea", "max_chars": 300, "desensitize": true},
+    {"key": "introductionStatement", "label": "引进企业基本情况（800字以内）", "section": "一、基本信息", "required": true, "type": "textarea", "max_chars": 800, "desensitize": true},
+    {"key": "workAim", "label": "申报人拟实现工作目标及可行性论证（限1500字）", "section": "六、工作计划及个人承诺", "required": true, "type": "textarea", "max_chars": 1500, "desensitize": true},
+    {"key": "avoidancePersonnel", "label": "匿名评审需回避的专家和单位", "section": "六、工作计划及个人承诺", "required": false, "type": "text"},
+    {"key": "enterprieName", "label": "引进企业名称", "section": "七、用人单位情况及承诺", "required": true, "type": "text"},
+    {"key": "usci", "label": "企业统一社会信用代码", "section": "七、用人单位情况及承诺", "required": true, "type": "text"},
+    {"key": "registeredAddress", "label": "企业注册地址", "section": "七、用人单位情况及承诺", "required": true, "type": "text"},
+    {"key": "registrationTime", "label": "企业注册时间", "section": "七、用人单位情况及承诺", "required": true, "type": "date"},
+    {"key": "registeredCapital", "label": "注册资本（万元）", "section": "七、用人单位情况及承诺", "required": true, "type": "number"},
+    {"key": "QiYeLianXinRen", "label": "企业联系人", "section": "七、用人单位情况及承诺", "required": true, "type": "text"},
+    {"key": "QiYeLianXiDianHua", "label": "企业联系电话", "section": "七、用人单位情况及承诺", "required": true, "type": "text"},
+    {"key": "QiYeDanWeiLeiXing", "label": "企业单位类型", "section": "七、用人单位情况及承诺", "required": true, "type": "enum", "enum_key": "company_types"},
+    {"key": "chineseEnterprise", "label": "是否为中方控股企业", "section": "七、用人单位情况及承诺", "required": true, "type": "enum", "enum_key": "yes_no"},
+    {"key": "ipo", "label": "是否为上市企业", "section": "七、用人单位情况及承诺", "required": true, "type": "enum", "enum_key": "yes_no"},
+    {"key": "global500", "label": "是否世界500强企业", "section": "七、用人单位情况及承诺", "required": true, "type": "enum", "enum_key": "yes_no"},
+    {"key": "nationalIndustryClassify1", "label": "国民经济行业（一级）", "section": "七、用人单位情况及承诺", "required": true, "type": "text"},
+    {"key": "nationalIndustryClassify2", "label": "国民经济行业（二级）", "section": "七、用人单位情况及承诺", "required": true, "type": "text"},
+    {"key": "nationalIndustryClassify3", "label": "国民经济行业（三级）", "section": "七、用人单位情况及承诺", "required": true, "type": "text"},
+    {"key": "assetsLastYear", "label": "上年末资产总额（万元）", "section": "七、用人单位情况及承诺", "required": true, "type": "number"},
+    {"key": "profitLastYear", "label": "上年末利润总额（万元）", "section": "七、用人单位情况及承诺", "required": true, "type": "number"},
+    {"key": "assetLiabilityRatioLastYear", "label": "上年末资产负债率（%）", "section": "七、用人单位情况及承诺", "required": true, "type": "number"},
+    {"key": "incomeLastYear", "label": "上年末营业收入（万元）", "section": "七、用人单位情况及承诺", "required": true, "type": "number"},
+    {"key": "RDFundsRatioLastYear", "label": "上年投入研发资金比例（%）", "section": "七、用人单位情况及承诺", "required": true, "type": "number"},
+    {"key": "employeesNumberLastYear", "label": "上年末职工人数（人）", "section": "七、用人单位情况及承诺", "required": true, "type": "number"},
+    {"key": "declarerSalary", "label": "拟提供申报人薪酬标准（万元/年薪）", "section": "七、用人单位情况及承诺", "required": true, "type": "number"},
+    {"key": "declarerSupportCondition", "label": "拟提供申报人支持条件（300字以内）", "section": "七、用人单位情况及承诺", "required": true, "type": "textarea", "max_chars": 300, "desensitize": true},
+    {"key": "recommendedReason", "label": "申报人推荐理由（限300字）", "section": "七、用人单位情况及承诺", "required": true, "type": "textarea", "max_chars": 300, "desensitize": true}
+  ],
+  "sub_tables": [
+    {
+      "key": "full_education",
+      "label": "二、主要学历（全日制）",
+      "min_rows": 1,
+      "max_rows": 10,
+      "columns": ["startTime", "endTime", "country", "nameOfCollegeInChinese", "nameOfCollegeInChineseOther", "nameOfCollegeInEnglish", "professionalField", "degree", "mentor", "practiceSituations"]
+    },
+    {
+      "key": "part_education",
+      "label": "二、主要学历（非全日制）",
+      "min_rows": 0,
+      "max_rows": 10,
+      "columns": ["startTime", "endTime", "country", "nameOfCollegeInChinese", "nameOfCollegeInChineseOther", "nameOfCollegeInEnglish", "professionalField", "degree", "mentor"]
+    },
+    {
+      "key": "full_work",
+      "label": "三、全职工作经历",
+      "min_rows": 1,
+      "max_rows": 15,
+      "columns": ["startTime", "endTime", "country", "employerChinese", "employerEnglish", "positionChinese", "positionEnglish", "XiangDangYuGuoNeiZhiWu", "responsibilitiesAndContributions"]
+    },
+    {
+      "key": "part_work",
+      "label": "三、兼职工作经历",
+      "min_rows": 0,
+      "max_rows": 10,
+      "columns": ["startTime", "endTime", "country", "employerChinese", "employerEnglish", "positionChinese", "positionEnglish", "XiangDangYuGuoNeiZhiWu", "responsibilitiesAndContributions"]
+    },
+    {
+      "key": "overseas_startup",
+      "label": "三、海外创业经历（青年人才可选）",
+      "min_rows": 0,
+      "max_rows": 5,
+      "only_for": ["青年人才"],
+      "columns": ["KaiShiShiJian", "JieShuShiJian", "SuoZaiGuoJia", "GongZuoDanWeiZhongWen", "GongZuoDangWeiYingWen", "DanRenZhiWuZhongWen", "DanRenZhiWuYingWen", "XiangDangYuGuoNeiZhiWu", "ZhiWuZhiZeHeGongXian"]
+    },
+    {
+      "key": "work_achievements",
+      "label": "四、工作成果及业绩（代表性项目）",
+      "min_rows": 1,
+      "max_rows": 10,
+      "columns": ["startTime", "endTime", "name", "source", "ranking", "outcomes", "contributions"]
+    },
+    {
+      "key": "papers",
+      "label": "5-1、代表性论文（与著作/报告合计限10项）",
+      "min_rows": 0,
+      "max_rows": 10,
+      "columns": ["titleChinese", "ranking", "journal", "time", "startPageNumber", "endPageNumber", "impactFactor", "timesCited"]
+    },
+    {
+      "key": "books",
+      "label": "5-1、代表性著作（与论文/报告合计限10项）",
+      "min_rows": 0,
+      "max_rows": 10,
+      "columns": ["titleChinese", "ranking", "publisher", "time", "placeOfPublication"]
+    },
+    {
+      "key": "research_reports",
+      "label": "5-1、研究技术报告（与论文/著作合计限10项）",
+      "min_rows": 0,
+      "max_rows": 10,
+      "columns": ["titleChinese", "ranking", "time"]
+    },
+    {
+      "key": "invitation_reports",
+      "label": "5-1、重要学术会议邀请报告（与论文/著作合计限10项）",
+      "min_rows": 0,
+      "max_rows": 10,
+      "columns": ["titleChinese", "ranking", "time", "conferenceName", "conferenceVenue"]
+    },
+    {
+      "key": "patents",
+      "label": "5-2、代表性授权专利（限10项）",
+      "min_rows": 0,
+      "max_rows": 10,
+      "columns": ["time", "nameChinese", "number", "ranking", "detail"]
+    },
+    {
+      "key": "awards",
+      "label": "5-3、奖励表彰（限5项）",
+      "min_rows": 0,
+      "max_rows": 5,
+      "columns": ["time", "name", "department", "ranking", "detail"]
+    },
+    {
+      "key": "enterprise_honors",
+      "label": "七（二）企业荣誉和资质（限5项）",
+      "min_rows": 0,
+      "max_rows": 5,
+      "columns": ["time", "name", "department"]
+    },
+    {
+      "key": "enterprise_products",
+      "label": "七（三）企业主要产品（限5项）",
+      "min_rows": 0,
+      "max_rows": 5,
+      "columns": ["name", "stage", "salesRevenue", "domesticMarketShare", "globalMarketShare", "detail"]
+    }
+  ],
+  "attachment_slots": [
+    {"slot": 1, "key": "slot_1", "label": "1、身份证或护照扫描件", "required": true, "max_mb": 5.0},
+    {"slot": 2, "key": "slot_2", "label": "2、学历、学位证书扫描件", "required": true, "max_mb": 5.0},
+    {"slot": 3, "key": "slot_3", "label": "3、与用人单位签订的工作合同或聘用意向书扫描件", "required": true, "max_mb": 5.0},
+    {"slot": 4, "key": "slot_4", "label": "4、工作经历证明材料", "required": true, "max_mb": 5.0},
+    {"slot": 5, "key": "slot_5", "label": "5、主持（参与）项目证明材料", "required": false, "max_mb": 5.0},
+    {"slot": 6, "key": "slot_6", "label": "6、科研成果证明材料", "required": true, "max_mb": 5.0},
+    {"slot": 7, "key": "slot_7", "label": "7、企业资质及相关荣誉", "required": true, "max_mb": 5.0},
+    {"slot": 8, "key": "slot_8", "label": "8、不符合申报条件的应提交破格说明材料", "required": false, "max_mb": 5.0, "required_if_special": true},
+    {"slot": 9, "key": "slot_9", "label": "9、其他需要提交的材料", "required": false, "max_mb": 15.0}
+  ]
+}

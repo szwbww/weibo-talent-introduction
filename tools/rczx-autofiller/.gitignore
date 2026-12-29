@@ -1,0 +1,12 @@
+.venv/
+.pytest_cache/
+__pycache__/
+*.pyc
+.staging/
+1_放入专家材料/
+2_导出结果/
+models/*.gguf
+vendor/
+dist/
+build/
+*.spec

@@ -1,0 +1,46 @@
+{
+  "companyId": "wuzhong_pharma",
+  "enterprieName": "江苏吴中医药集团有限公司",
+  "usci": "91320506703670089X",
+  "registeredAddress": "苏州吴中经济开发区东吴南路2号8幢",
+  "registrationTime": "1998-06-18",
+  "registeredCapital": "60000",
+  "QiYeLianXinRen": "顾李娟",
+  "QiYeLianXiDianHua": "18013505651",
+  "QiYeDanWeiLeiXing": "民营企业",
+  "chineseEnterprise": "是",
+  "ipo": "是",
+  "global500": "否",
+  "departmentProvince": "江苏省",
+  "departmentCity": "苏州市",
+  "departmentArea": "吴中区",
+  "departmentPosition": "高级研发总监",
+  "declarerSalary": "70",
+  "nationalIndustryClassify1": "制造业",
+  "nationalIndustryClassify2": "医药制造业",
+  "nationalIndustryClassify3": "化学药品制剂制造",
+  "assetsLastYear": "325000",
+  "profitLastYear": "4200",
+  "assetLiabilityRatioLastYear": "48.5",
+  "incomeLastYear": "52000",
+  "RDFundsRatioLastYear": "9.5",
+  "employeesNumberLastYear": "1150",
+  "introductionStatement": "本单位是一家致力于医药大健康产业发展的综合型制药企业，业务覆盖基因药物、化学药物与现代中药的研发、生产与销售，涵盖输液剂、水针剂、粉针剂及胶囊剂等十余种剂型。单位建有省级企业技术中心、省级基因药物工程技术研究中心及博士后创新实践基地等研发平台，核心研发团队超过100人，本科及以上学历占比超80%，配备高速液相色谱、流变仪、冻干机及中试质控平台，累计申请发明专利110余项、获授权有效专利56项，曾承担多项国家级科技计划项目，具备完善的新药创制与中试产业化转化体系。",
+  "declarerSupportCondition": "单位提供70万元年薪、每月8000元住房补贴及30天带薪年假等生活保障；配备逾100人跨学科研发团队及1000平方米新增实验与中试场地，每年投入近10%营业收入用于研发，专项保障项目小试、中试放大及注册申报。",
+  "enterprise_honors": [
+    {"time": "2023-11", "name": "国家火炬计划重点高新技术企业", "department": "科学技术部"},
+    {"time": "2022-09", "name": "省级基因药物工程技术研究中心", "department": "江苏省科学技术厅"},
+    {"time": "2021-12", "name": "省级企业技术中心", "department": "江苏省工业和信息化厅"}
+  ],
+  "enterprise_products": [
+    {
+      "name": "抗感染及免疫调节注射制剂系列",
+      "stage": "产业化",
+      "salesRevenue": "28000",
+      "domesticMarketShare": "8.5",
+      "globalMarketShare": "1.2",
+      "detail": "依托高纯度分离与无菌冻干水针剂工艺，具备良好的临床安全性与生物利用度。"
+    }
+  ],
+  "qualification_pdf_path": ""
+}
