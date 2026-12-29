@@ -176,6 +176,20 @@ describe("mailbox AI inbound triage restrained badge & hover popover", () => {
         assert.match(transEl.textContent, /尊敬的 Szunerits 教授/);
         assert.match(transEl.textContent, /敏感经费引导查阅附件 PDF/);
 
+        // Moving mouse from trigger into popover (including scrollbar/null relatedTarget while hovered) keeps popover open
+        const popBody = popover.querySelector('[data-role="ai-popover-body"]');
+        rightTrigger.dispatchEvent({ type: "mouseout", bubbles: true, target: rightTrigger, relatedTarget: null });
+        popBody.dispatchEvent({ type: "mouseover", bubbles: true, target: popBody });
+        await new Promise((r) => setTimeout(r, 300));
+        assert.equal(popover.hidden, false, "moving pointer into popover cancels scheduled hide");
+
+        const origMatches = popover.matches;
+        popover.matches = (sel) => sel === ":hover";
+        popBody.dispatchEvent({ type: "mouseout", bubbles: true, target: popBody, relatedTarget: null });
+        await new Promise((r) => setTimeout(r, 300));
+        assert.equal(popover.hidden, false, "hovering popover scrollbar keeps popover open");
+        popover.matches = origMatches;
+
         // Click close hides the popover
         H.click(popover.querySelector('[data-action="mc-ai-popover-close"]'));
         await H.flush();

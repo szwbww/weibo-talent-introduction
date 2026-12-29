@@ -3352,22 +3352,44 @@
             const winH = typeof global.innerHeight === "number" ? global.innerHeight : 800;
             const tr = trigger.getBoundingClientRect();
             const popW = Math.min(470, winW - 28);
-            const popH = Math.min(500, winH - 48);
+            const measuredH = typeof pop.offsetHeight === "number" && pop.offsetHeight > 0 ? pop.offsetHeight : 0;
+            const popH = measuredH > 0 ? Math.min(measuredH, winH - 32) : Math.min(500, winH - 48);
             const side = trigger.dataset ? trigger.dataset.side : "left";
+            if (pop.setAttribute) pop.setAttribute("data-side", side === "right" ? "right" : "left");
             let left;
             let top;
             if (side === "left") {
-                left = Math.min(tr.right + 10, winW - popW - 14);
+                left = Math.min(tr.right + 6, winW - popW - 14);
                 top = Math.max(16, Math.min(tr.top - 12, winH - popH - 16));
             } else {
                 left = Math.max(14, Math.min(tr.left - 24, winW - popW - 14));
-                top = tr.top - popH - 10;
-                if (top < 16) top = Math.min(tr.bottom + 8, Math.max(16, winH - popH - 16));
+                top = tr.top - popH - 6;
+                if (top < 16) top = Math.min(tr.bottom + 6, Math.max(16, winH - popH - 16));
             }
             if (pop.style) {
                 pop.style.left = `${Math.round(left)}px`;
                 pop.style.top = `${Math.round(top)}px`;
             }
+        }
+
+        function aiHoverElement(node) {
+            if (!node) return null;
+            if (typeof node.closest === "function") return node;
+            if (node.parentElement && typeof node.parentElement.closest === "function") return node.parentElement;
+            return null;
+        }
+
+        function isAiPopoverHovered() {
+            const pop = aiTriagePopoverEl();
+            const popState = instance.aiTriage && instance.aiTriage.popover;
+            const trigger = popState && popState.trigger;
+            try {
+                if (pop && typeof pop.matches === "function" && pop.matches(":hover")) return true;
+                if (trigger && typeof trigger.matches === "function" && trigger.matches(":hover")) return true;
+            } catch (_err) {
+                return false;
+            }
+            return false;
         }
 
         function syncAiPopoverPinUi() {
@@ -3404,8 +3426,10 @@
             if (!popState || !popState.open || popState.pinned) return;
             clearTimeout(popState.hideTimer);
             popState.hideTimer = setTimeout(() => {
-                if (!instance.disposed && popState.open && !popState.pinned) closeAiTriagePopover();
-            }, 140);
+                if (instance.disposed || !popState.open || popState.pinned) return;
+                if (isAiPopoverHovered()) return;
+                closeAiTriagePopover();
+            }, 260);
         }
 
         function openAiTriagePopover(trigger, options) {
@@ -3442,6 +3466,7 @@
             const cached = selectedMatch || instance.aiTriage.cache.get(cacheKey) || null;
             if (cached) {
                 renderAiTriagePopoverContent(cached);
+                positionAiTriagePopover(trigger);
                 return;
             }
             renderAiTriagePopoverContent(null);
@@ -3455,6 +3480,7 @@
                 if (!popState.open || mySeq !== popState.seq || Number(popState.contactId) !== contactId) return;
                 if (item) {
                     renderAiTriagePopoverContent(item);
+                    positionAiTriagePopover(popState.trigger);
                 } else {
                     const bodyEl = pop.querySelector('[data-role="ai-popover-body"]');
                     if (bodyEl) bodyEl.innerHTML = '<div class="mc-ai-pop-loading">暂无 AI 预审记录</div>';
@@ -3468,8 +3494,8 @@
 
         function onAiTriageMouseOver(event) {
             if (instance.disposed || delegated || instance.user !== "admin") return;
-            const target = event && event.target;
-            if (!target || typeof target.closest !== "function") return;
+            const target = aiHoverElement(event && event.target);
+            if (!target) return;
             const popState = instance.aiTriage && instance.aiTriage.popover;
             if (!popState) return;
             const inPop = target.closest('[data-role="ai-triage-popover"]');
@@ -3480,23 +3506,28 @@
             }
             const trigger = target.closest('[data-action="mc-ai-popover-toggle"]');
             if (trigger && !popState.pinned) {
+                clearTimeout(popState.hideTimer);
+                popState.hideTimer = null;
+                if (popState.open && popState.trigger === trigger) return;
                 openAiTriagePopover(trigger);
             }
         }
 
         function onAiTriageMouseOut(event) {
             if (instance.disposed || delegated || instance.user !== "admin") return;
-            const target = event && event.target;
-            const related = event && event.relatedTarget;
-            if (!target || typeof target.closest !== "function") return;
+            const target = aiHoverElement(event && event.target);
+            const related = aiHoverElement(event && event.relatedTarget);
+            if (!target) return;
             const popState = instance.aiTriage && instance.aiTriage.popover;
             if (!popState || !popState.open || popState.pinned) return;
             const fromZone = target.closest('[data-action="mc-ai-popover-toggle"]') || target.closest('[data-role="ai-triage-popover"]');
             if (!fromZone) return;
-            if (related && typeof related.closest === "function"
-                && (related.closest('[data-action="mc-ai-popover-toggle"]') || related.closest('[data-role="ai-triage-popover"]'))) {
+            if (related && (related.closest('[data-action="mc-ai-popover-toggle"]') || related.closest('[data-role="ai-triage-popover"]'))) {
+                clearTimeout(popState.hideTimer);
+                popState.hideTimer = null;
                 return;
             }
+            if (isAiPopoverHovered()) return;
             scheduleHideAiTriagePopover();
         }
 

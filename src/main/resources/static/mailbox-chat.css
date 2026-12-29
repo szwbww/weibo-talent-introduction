@@ -427,6 +427,8 @@ body[data-mail-read-only="true"] .mail-chat .mc-person {
 .mail-chat .mc-ai-hint{font-size:10px;color:#6482b2;opacity:.85}
 .mail-chat .mc-ai-triage-slot{display:inline-flex;align-items:center;margin-left:8px;vertical-align:middle}
 .mail-chat .mc-ai-popover{position:fixed;z-index:var(--z-dropdown,1050);width:470px;max-width:calc(100vw - 28px);max-height:min(520px,calc(100dvh - 48px));display:flex;flex-direction:column;background:#ffffff;border:1px solid #d4dfee;border-radius:12px;box-shadow:0 14px 44px rgba(32,57,93,.18),0 2px 8px rgba(15,23,42,.06);color:#334155;font-size:12px;line-height:1.55}
+.mail-chat .mc-ai-popover::before{content:"";position:absolute;top:-12px;bottom:-12px;left:-14px;right:0;pointer-events:auto;z-index:-1}
+.mail-chat .mc-ai-popover[data-side="right"]::before{left:-6px;right:-6px;top:-14px;bottom:-14px}
 .mail-chat .mc-ai-pop-head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:12px 16px;border-bottom:1px solid #edf1f7;background:#f8faff;border-radius:12px 12px 0 0}
 .mail-chat .mc-ai-pop-title{display:flex;align-items:center;flex-wrap:wrap;gap:8px;font-size:13px;font-weight:600;color:#1e293b}
 .mail-chat .mc-ai-pop-status{padding:1px 7px;border-radius:5px;border:1px solid #d5dfec;background:#ffffff;color:#3559a6;font-size:11px;font-weight:500}
