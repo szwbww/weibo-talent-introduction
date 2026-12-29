@@ -43,7 +43,7 @@ talent-introduction:
     enabled: ${AUTH_ENABLED:true}
   expert-classification:
     incremental-enabled: ${EXPERT_CLASSIFICATION_INCREMENTAL_ENABLED:false}
-    promotion-gate-enabled: ${EXPERT_CLASSIFICATION_PROMOTION_GATE_ENABLED:false}
+    promotion-gate-enabled: ${EXPERT_CLASSIFICATION_PROMOTION_GATE_ENABLED:true}
     incremental-cron: ${EXPERT_CLASSIFICATION_INCREMENTAL_CRON:0 0 4 * * ?}
     batch-size: ${EXPERT_CLASSIFICATION_BATCH_SIZE:500}
     delay-ms: ${EXPERT_CLASSIFICATION_DELAY_MS:250}
@@ -63,6 +63,11 @@ talent-introduction:
     exclude-chinese-nationality: ${CANDIDATE_EXCLUDE_CHINESE_NATIONALITY:true}
     enable-age-filter: ${CANDIDATE_ENABLE_AGE_FILTER:false}
     max-age-exclusive: ${CANDIDATE_MAX_AGE_EXCLUSIVE:70}
+  candidate-quality-gate:
+    enabled: ${CANDIDATE_QUALITY_GATE_ENABLED:true}
+    min-recent-years: ${CANDIDATE_QUALITY_GATE_MIN_RECENT_YEARS:5}
+    min-h-index-for-unverified: ${CANDIDATE_QUALITY_GATE_MIN_H_INDEX:10}
+    min-citations-for-unverified: ${CANDIDATE_QUALITY_GATE_MIN_CITATIONS:200}
   manual-reply-delay:
     enabled: ${MANUAL_REPLY_DELAY_ENABLED:false}
   mail-queue:

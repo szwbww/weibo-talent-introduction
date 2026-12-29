@@ -14,7 +14,7 @@ import java.time.LocalDateTime
 import java.util.Locale
 
 /**
- * rnd-v4-20261222 专家研发类型分类策略（I1-1 ~ I1-4，M-2 + Plan 04 + 荣休/存量纯理论回退收紧）。
+ * rnd-v5-20261229 专家研发类型分类策略（统一新发现与存量口径 + 正向产业白名单 + 细分黑名单）。
  *
  * 确定性的纯函数：同一输入 + 同一 [clock] 产出逐字一致的结果；只有
  * [ExpertClassification.classifiedAt] 来自注入的 [clock]。
@@ -73,38 +73,54 @@ class ExpertClassificationService(
             !medicalAffiliation &&
             (targetShare ?: 0.0) >= STRONG_ENGINEERING_SHARE_THRESHOLD &&
             (medicineShare ?: 0.0) < MEDICAL_TEXT_EXEMPT_MAX_MEDICINE_SHARE
-        val clinicalPrimaryField = normalized.discovery &&
-            normalized.primaryFieldId != null &&
+        val nonStemDiscipline = normalized.disciplineCategory == "HUMANITIES"
+        val clinicalPrimaryField = normalized.primaryFieldId != null &&
             normalized.primaryFieldId in CLINICAL_OPENALEX_FIELD_IDS &&
             (targetShare ?: 0.0) < TARGET_FIELD_SHARE_THRESHOLD
         val healthcareClinical = normalized.institutionType == "healthcare" &&
             ((medicineShare ?: 0.0) >= HEALTHCARE_MEDICINE_SHARE_THRESHOLD || medicalDomain) &&
             (targetShare == null || targetShare < STRONG_ENGINEERING_SHARE_THRESHOLD)
-        val excludedPhysicsSubfield = normalized.discovery &&
-            normalized.primaryFieldId == "31" &&
+        val excludedPhysicsSubfield = normalized.primaryFieldId == "31" &&
             normalized.primarySubfieldId != null &&
             normalized.primarySubfieldId in SubjectScopeCatalog.excludedPhysicsOpenAlexSubfieldIds() &&
             (targetShare ?: 0.0) < TARGET_FIELD_SHARE_THRESHOLD
-        val primaryFieldOutsideTarget = normalized.discovery &&
-            normalized.primaryFieldId != null &&
+        val primaryFieldOutsideTarget = normalized.primaryFieldId != null &&
             normalized.primaryFieldId != "31" &&
             normalized.primaryFieldId !in SubjectScopeCatalog.coreTargetOpenAlexFieldIds() &&
             (targetShare ?: 0.0) < TARGET_FIELD_SHARE_THRESHOLD
-        val excludedArxivCategory = normalized.discovery &&
-            normalized.primaryFieldId == null &&
+        val excludedArxivCategory = normalized.primaryFieldId == null &&
             normalized.arxivPrimaryCategory != null &&
             SubjectScopeCatalog.isExcludedArxivPrimaryCategory(SubjectScopeCatalog.RND_TARGET, normalized.arxivPrimaryCategory)
-        val emeritusOrRetired = normalized.discovery && EMERITUS_OR_RETIRED_TERMS.any {
+        val emeritusOrRetired = EMERITUS_OR_RETIRED_TERMS.any {
             containsTerm(normalized.employment, it) || containsTerm(normalized.supplementalRoles, it)
         }
         val legacyScopeFallback = normalized.discovery &&
             normalized.primaryFieldId == null &&
             normalized.arxivPrimaryCategory == null
+        val topics = normalized.rawResearchFields
+            .split(TOPIC_SPLIT_REGEX)
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+        val primaryTopic = topics.firstOrNull() ?: normalized.rawKeyword
+        val primaryTwoTopics = if (topics.isNotEmpty()) topics.take(2).joinToString(", ") else normalized.rawKeyword
+        val mathPrimaryOrDept = production.score < PRODUCTION_THRESHOLD && (
+            MATH_PRIMARY_FIELD_RE.containsMatchIn(primaryTopic) ||
+                MATH_DEPARTMENT_RE.containsMatchIn("${normalized.rawInstitution} ${normalized.rawEmployment}")
+            )
+        val nonTargetDiscipline = production.score < PRODUCTION_THRESHOLD &&
+            NON_TARGET_DISCIPLINE_RE.containsMatchIn(
+                "$primaryTwoTopics | ${normalized.rawInstitution} | ${normalized.rawEmployment}"
+            )
+        val outsideTargetWhitelist = production.score < PRODUCTION_THRESHOLD &&
+            topics.size >= 2 &&
+            !whitelist &&
+            !TARGET_RND_WHITELIST_RE.containsMatchIn(topics.take(2).joinToString(", "))
 
-        // 判定优先级逐字固定（Plan 04 I-2）。
+        // 判定优先级逐字固定（Plan 04 I-2 + rnd-v5 统一口径）。
         val (type, negativeEvidence) = when {
             clinical -> ExpertType.SERVICE_ONLY to listOf(E_CLINICAL_ROLE)
             emeritusOrRetired -> ExpertType.OUT_OF_SCOPE to listOf(E_EMERITUS_OR_RETIRED_ROLE)
+            nonStemDiscipline -> ExpertType.OUT_OF_SCOPE to listOf(E_NON_STEM_DISCIPLINE)
             clinicalPrimaryField -> ExpertType.OUT_OF_SCOPE to listOf(E_RND_MEDICAL_PRIMARY_FIELD)
             healthcareClinical -> ExpertType.OUT_OF_SCOPE to listOf(E_HEALTHCARE_CLINICAL_INSTITUTION)
             medicalDomain && !whitelist && !strongEngineeringMedicalTextExempt ->
@@ -116,8 +132,11 @@ class ExpertClassificationService(
                 ExpertType.UNKNOWN to listOf(E_RND_SCOPE_UNCONFIRMED)
             legacyScopeFallback && normalized.fieldIds.none(SubjectScopeCatalog::isTargetOpenAlexFieldId) ->
                 ExpertType.OUT_OF_SCOPE to listOf(E_RND_SCOPE_OUTSIDE_TARGET)
-            legacyScopeFallback && production.score == 0 && matchesLegacyPureTheoryOrHumanities(normalized) ->
+            production.score == 0 && matchesLegacyPureTheoryOrHumanities(normalized) ->
                 ExpertType.OUT_OF_SCOPE to listOf(E_RND_LEGACY_THEORY_OR_HUMANITIES)
+            mathPrimaryOrDept -> ExpertType.OUT_OF_SCOPE to listOf(E_MATH_PRIMARY_FIELD)
+            nonTargetDiscipline -> ExpertType.OUT_OF_SCOPE to listOf(E_NON_TARGET_DISCIPLINE)
+            outsideTargetWhitelist -> ExpertType.OUT_OF_SCOPE to listOf(E_OUTSIDE_TARGET_WHITELIST)
             production.score >= PRODUCTION_THRESHOLD && research.score >= RESEARCH_THRESHOLD ->
                 ExpertType.HYBRID_RND to emptyList()
             production.score >= PRODUCTION_THRESHOLD -> ExpertType.PRODUCTION_RND to emptyList()
@@ -156,7 +175,12 @@ class ExpertClassificationService(
         val targetFieldShare: Double?,
         val medicineShare: Double?,
         val arxivPrimaryCategory: String?,
-        val discovery: Boolean
+        val discovery: Boolean,
+        val disciplineCategory: String,
+        val rawResearchFields: String,
+        val rawKeyword: String,
+        val rawInstitution: String,
+        val rawEmployment: String
     ) {
         val allText: List<String> =
             listOf(employment, keyword, researchFields, institution, recentWorkTitles, patentTitles, supplementalRoles)
@@ -188,7 +212,12 @@ class ExpertClassificationService(
             targetFieldShare = dp?.targetFieldShare?.takeIf { it.isFinite() && it in 0.0..1.0 },
             medicineShare = dp?.medicineShare?.takeIf { it.isFinite() && it in 0.0..1.0 },
             arxivPrimaryCategory = dp?.arxivPrimaryCategory?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() },
-            discovery = DiscoveryIdentity.isDiscovery(profile)
+            discovery = DiscoveryIdentity.isDiscovery(profile),
+            disciplineCategory = profile.disciplineCategory?.trim()?.uppercase(Locale.ROOT).orEmpty(),
+            rawResearchFields = profile.researchFields?.trim().orEmpty(),
+            rawKeyword = profile.keyword?.trim().orEmpty(),
+            rawInstitution = profile.institution?.trim().orEmpty(),
+            rawEmployment = profile.employment?.trim().orEmpty()
         )
     }
 
@@ -278,7 +307,7 @@ class ExpertClassificationService(
             n.supplementalRoles, n.institutionType,
             n.primaryFieldId.orEmpty(), n.primarySubfieldId.orEmpty(),
             n.targetFieldShare?.toString() ?: "", n.medicineShare?.toString() ?: "",
-            n.arxivPrimaryCategory.orEmpty()
+            n.arxivPrimaryCategory.orEmpty(), n.disciplineCategory
         ).joinToString("\u0000")
         val digest = MessageDigest.getInstance("SHA-256")
             .digest(input.toByteArray(StandardCharsets.UTF_8))
@@ -330,7 +359,7 @@ class ExpertClassificationService(
         }
 
     companion object {
-        const val VERSION = "rnd-v4-20261222"
+        const val VERSION = "rnd-v5-20261229"
 
         const val RECENT_PAPER_CUTOFF_YEAR = 2021
         const val PRODUCTION_THRESHOLD = 50
@@ -374,6 +403,166 @@ class ExpertClassificationService(
         private const val E_RND_SCOPE_OUTSIDE_TARGET = "RND_SCOPE_OUTSIDE_TARGET"
         private const val E_EMERITUS_OR_RETIRED_ROLE = "EMERITUS_OR_RETIRED_ROLE"
         private const val E_RND_LEGACY_THEORY_OR_HUMANITIES = "RND_LEGACY_THEORY_OR_HUMANITIES"
+        private const val E_NON_STEM_DISCIPLINE = "NON_STEM_DISCIPLINE"
+        private const val E_MATH_PRIMARY_FIELD = "MATH_PRIMARY_FIELD"
+        private const val E_NON_TARGET_DISCIPLINE = "NON_TARGET_DISCIPLINE"
+        private const val E_OUTSIDE_TARGET_WHITELIST = "OUTSIDE_TARGET_WHITELIST"
+
+        private val TOPIC_SPLIT_REGEX = Regex("[,，;；、\\n]+")
+
+        private val MATH_PRIMARY_FIELD_RE = Regex(
+            """\b(?:mathematics?|mathematical|algebra\w*|differential equations?|graph theory|""" +
+                """number theory|functional analysis|operator theory|fixed points?|banach\w*|""" +
+                """combinatori\w*|matrix theory|geometry and topology|probability theory|""" +
+                """complex analysis|dynamical systems?|matrices|inequalit\w*|riemann\w*|nonlinear analysis)\b""" +
+                """|数学|微分方程|图论|动力系统|代数|数论|泛函分析""",
+            RegexOption.IGNORE_CASE
+        )
+
+        private val MATH_DEPARTMENT_RE = Regex(
+            """\b(?:department|faculty|school|institute|college)\s+of\s+(?:pure\s+|applied\s+|computational\s+)?(?:mathematics?|statistics?)\b""" +
+                """|\binstitute\s+of\s+statistical\s+mathematics\b""" +
+                """|\bcombinatorial\s+mathematics\b""",
+            RegexOption.IGNORE_CASE
+        )
+
+        private val NON_TARGET_DISCIPLINE_RE = Regex(
+            // 工业生物/微生物/发酵/生物燃料
+            """\b(?:microbial\s+metabolic|metabolic\s+engineering|bioproduction|bioprocess\w*|""" +
+                """microbiology|microbial\s+ecology|microbial\s+fermentation|industrial\s+microbiology|""" +
+                """biofuel\w*|biodiesel|bioethanol|biogas|bioconversion|biomass\s+conversion|""" +
+                """anaerobic\s+digestion|lignocellulos\w*|enzymatic\s+hydrolysis|biorefiner\w*|""" +
+                """fermentation\s+technology|institute\s+of\s+agricultural\s+technology|""" +
+                """department\s+of\s+microbiology|school\s+of\s+biotechnology|faculty\s+of\s+biotechnology|""" +
+                // 口腔/牙科
+                """dentistry|dental\s+implant|dental\s+materials?|periodontal|periodontitis|""" +
+                """oral\s+microbiology|orthodont\w*|endodont\w*|stomatology|prosthodont\w*|""" +
+                """college\s+of\s+dentistry|school\s+of\s+dentistry|faculty\s+of\s+dentistry|""" +
+                // 食品科学/营养/食用油/精油/农产加工
+                """food\s+science|food\s+tech\w*|food\s+quality|food\s+safety|food\s+processing|""" +
+                """food\s+microbiology|food\s+chemistry|food\s+engineering|food\s+drying|food\s+packaging|""" +
+                """food\s+composition|food\s+and\s+agricultural|""" +
+                """probiotics?|fermented\s+foods?|edible\s+oils?|essential\s+oils?|postharvest|""" +
+                """phytochemical\w*|phytochemistry|medicinal\s+plant|flavonoids?\s+in\s+medical|""" +
+                """vitamin\s+c\s+and\s+antioxidants?|agricultural\s+engineering|""" +
+                // 临床医学/护理/兽医/公卫
+                """veterinary|nursing|clinical\s+medicine|internal\s+medicine|""" +
+                """coronary\s+interventions?|congenital\s+heart|osteoarthritis|cardiac\s+imaging|""" +
+                """hiv/aids|hiv\s+research|public\s+health|epidemiology|""" +
+                """lung\s+cancer\s+diagnosis|gastric\s+cancer|colorectal\s+cancer|hepatocellular\s+carcinoma|""" +
+                """mri\s+in\s+cancer\s+diagnosis|cancer-related\s+molecular|cardiac\s+tumors?|atrial\s+fibrillation|""" +
+                """inflammatory\s+bowel\s+disease|pancreatic\s+function\s+and\s+diabetes|retinal\s+diseases?|""" +
+                """bone\s+metabolism\s+and\s+diseases?|gut\s+microbiota|sars-cov-2\s+and\s+covid-19|""" +
+                """chronic\s+obstructive\s+pulmonary|asthma\s+and\s+respiratory|""" +
+                """acute\s+myeloid\s+leukemia|acute\s+lymphoblastic\s+leukemia|hematopoietic\s+stem\s+cell|""" +
+                """dermatologic\s+treatments?|acute\s+kidney\s+injury|""" +
+                """pediatric\s+surgery|orthop[ae]dic\s+surgery|general\s+surgery|dental\s+surgery|""" +
+                """radiotherapy|radiation\s+oncology|spine\s+and\s+interventional|""" +
+                """ruminant\s+nutrition|reproductive\s+physiology\s+in\s+livestock|animal\s+nutrition|""" +
+                """meat\s+and\s+animal\s+product|""" +
+                """college\s+of\s+medicine|school\s+of\s+medicine|faculty\s+of\s+medicine|medical\s+college|""" +
+                """children'?s\s+hospital|severance\s+hospital|dongsan\s+hospital|medical\s+center|""" +
+                // 人文/社科/经管/法学/教育/心理/体育 + 流程建模/交通规划/建筑管理
+                """legal\s+and\s+regulatory|jurisprudence|criminology|law\s+school|faculty\s+of\s+law|""" +
+                """linguistic|literary\s+studies|literary\s+criticism|philosophy|theology|islamic\s+studies|religion|""" +
+                """sociology|anthropology|archaeology|political\s+science|public\s+policy|public\s+administration|""" +
+                """e-government|international\s+relations|psychological\s+science|evolutionary\s+psychology|""" +
+                """psychotherapy|mental\s+health|""" +
+                """science\s+education|engineering\s+education|higher\s+education|teacher\s+education|""" +
+                """educational\s+methods|online\s+and\s+blended\s+learning|innovative\s+teaching|pedagogy|curriculum|""" +
+                """online\s+learning|educational\s+strateg\w*|educational\s+technolog\w*|teaching\s+and\s+learning|""" +
+                """military\s+technology|military\s+studies|school\s+leadership|""" +
+                """business\s+process\s+modeling|transportation\s+planning|construction\s+project|""" +
+                """tourism|hospitality|digital\s+marketing|accounting|banking|corporate\s+governance|""" +
+                """entrepreneurship|macroeconomics|microeconomics|econometrics|economic\s+growth|""" +
+                """climate\s+change\s+policy\s+and\s+economics|pharmaceutical\s+economics|health\s+systems|""" +
+                """physical\s+education|sports\s+science|kinesiology|journalism|mass\s+communication|""" +
+                """technology\s+adoption\s+and\s+user\s+behaviour|""" +
+                // 纯物理/天文/天体/粒子/宇宙学/纯量子力学
+                """astrophysics|astrophysical|astronomy|astronomical|cosmology|dark\s+matter|black\s+holes?|""" +
+                """galaxy\s+formation|galaxies:|stellar,\s*planetary|exoplanets?|gamma-ray\s+bursts?|supernovae|""" +
+                """pulsars|gravitational\s+waves?|solar\s+and\s+space\s+plasma|ionosphere\s+and\s+magnetosphere|""" +
+                """particle\s+physics|high\s+energy\s+physics|quantum\s+chromodynamics|quantum\s+field\s+theory|""" +
+                """string\s+theory|quantum\s+gravity|neutrino\s+physics|higgs|relativity\s+and\s+gravitation|""" +
+                """quantum\s+mechanics\s+and\s+applications|noncommutative|""" +
+                // 纯农林/畜牧/生态/水文/古生物
+                """agriculture\s+and\s+agroindustry|oil\s+palm|agronomy|plant\s+breeding|horticulture|""" +
+                """plant\s+physiology\s+and\s+cultivation|plant\s+stress\s+responses?|plant\s+molecular\s+biology|""" +
+                """insect-plant\s+interactions?|climate\s+change\s+impacts\s+on\s+agriculture|""" +
+                """climate\s+variability\s+and\s+models|hydrology\s+and\s+watershed|""" +
+                """soil\s+and\s+unsaturated\s+flow|soil\s+erosion|soil\s+science|""" +
+                """forestry|silviculture|wildlife|zoology|botany|entomology|marine\s+invertebrate|""" +
+                """fish\s+ecology|fisheries|aquaculture|livestock|poultry|paleontology|plant-microbe|""" +
+                """polar\s+research\s+and\s+ecology|environmental\s+toxicology\s+and\s+ecotoxicology)\b""",
+            RegexOption.IGNORE_CASE
+        )
+
+        private val TARGET_RND_WHITELIST_RE = Regex(
+            """\b(?:""" +
+                // Computer Science / AI / Software / Security / Networks / Systems / Vision
+                """machine\s+learning|deep\s+learning|neural\s+network\w*|artificial\s+intelligence|""" +
+                """computer\s+vision|advanced\s+vision|image\s+processing|image\s+segmentation|image\s+compression|image\s+and\s+signal|""" +
+                """remote-sensing\s+image|video\s+coding|data\s+compression|text\s+recognition|pattern\s+recognition|object\s+detection|face\s+recognition|""" +
+                """natural\s+language|topic\s+modeling|speech\s+recognition|recommender|data\s+mining|big\s+data|data\s+management|information\s+retrieval|""" +
+                """cloud\s+computing|edge\s+computing|fog\s+computing|distributed\s+computing|distributed\s+system\w*|high\s+performance\s+computing|parallel\s+computing|""" +
+                """embedded\s+system\w*|real-time\s+system\w*|cyber-physical|formal\s+methods|formal\s+verification|model\s+checking|""" +
+                """software\s+engineering|programming\s+language|programming|type\s+system\w*|compiler|operating\s+system|database|""" +
+                """cybersecurity|cryptograph\w*|encryption|steganography|watermarking|blockchain|network\s+security|""" +
+                """privacy-preserving|intrusion\s+detection|malware|authentication|digital\s+forensics|""" +
+                """wireless\s+network\w*|wireless\s+communication\w*|5g|6g|iot|internet\s+of\s+things|vehicular\s+network|ad\s+hoc\s+network|sensor\s+network\w*|""" +
+                """network\s+traffic|routing\s+protocol|software-defined\s+network|telecommunication\w*|mobile\s+computing|complex\s+network\s+analysis|""" +
+                """algorithm\w*|optimization|stochastic\s+gradient|metaheuristic|evolutionary\s+computation|fuzzy\s+logic|graph\s+neural|""" +
+                """human-computer|human-robot|virtual\s+reality|augmented\s+reality|computer\s+graphics|3d\s+reconstruction|""" +
+                """reinforcement\s+learning|federated\s+learning|transfer\s+learning|anomaly\s+detection|explainable\s+ai|""" +
+                // EE / Semiconductors / Photonics / Optics / Sensors / Signal / Power
+                """semiconductor\w*|transistor\w*|mosfet|cmos|vlsi|fpga|asic|integrated\s+circuit\w*|microelectronic\w*|""" +
+                """nanoelectronic\w*|optoelectronic\w*|spintronic\w*|memristor\w*|memory\s+device\w*|neuromorphic|""" +
+                """antenna\w*|metasurface\w*|metamaterial\w*|microwave|rf\s+|radar|terahertz|electromagnetic\w*|""" +
+                """photonic\w*|optical|optics|laser\w*|fiber\s+optic|plasmonic\w*|waveguide\w*|lidar|holograph\w*|""" +
+                """sensor\w*|biosensor\w*|actuator\w*|mems|nems|microfluidic\w*|lab-on-a-chip|transducer\w*|""" +
+                """signal\s+processing|speech\s+processing|audio\s+processing|acoustic\w*|ultrasonic|ultrasound|""" +
+                """power\s+electronics|converter\w*|inverter\w*|hvdc|electric\s+motor|electrical\s+machine|""" +
+                """microgrid|smart\s+grid|power\s+system\w*|power\s+generation|high\s+voltage|circuit\s+design|""" +
+                // Mechanical / Manufacturing / Robotics / Control / Aerospace / Automotive / Naval / Structural
+                """robot\w*|autonomous\s+vehicle\w*|unmanned\s+aerial|uav|drone\w*|mechatronic\w*|""" +
+                """control\s+system\w*|adaptive\s+control|predictive\s+control|nonlinear\s+control|fault\s+diagnosis|""" +
+                """manufacturing|machining|additive\s+manufacturing|3d\s+printing|welding|casting|forming|molding|""" +
+                """tribology|friction|wear|lubrication|vibration|structural\s+health|fatigue|fracture\s+mechanics|""" +
+                """fluid\s+dynamics|fluid\s+mechanics|hydrodynamic\w*|aerodynamic\w*|heat\s+transfer|thermal\s+management|thermodynamic\w*|""" +
+                """combustion|turbomachinery|propulsion|aerospace|aviation|satellite|spacecraft|automotive|vehicle\s+dynamics|""" +
+                """finite\s+element|computational\s+mechanics|topology\s+optimization|numerical\s+methods\s+in\s+engineering|""" +
+                """geotechnical|rock\s+mechanics|structural\s+engineering|structural\s+(?:load|behavior|behaviour|analysis|dynamics|design)|seismic\s+performance|concrete\s+and\s+cement|earthquake\s+engineering|""" +
+                """building\s+energy|hvac|refrigeration|""" +
+                // Materials / Metallurgy / Polymers / Nano / Coatings / Textile
+                """material\w*|alloy\w*|intermetallic\w*|steel|titanium|aluminum|aluminium|magnesium|copper|superalloy|""" +
+                """composite\w*|ceramic\w*|polymer\w*|elastomer\w*|hydrogel\w*|nanomaterial\w*|nanoparticle\w*|""" +
+                """nanotube\w*|nanowire\w*|nanofiber\w*|graphene|2d\s+material|mxene|perovskite|quantum\s+dot|""" +
+                """thin\s+film\w*|coating\w*|corrosion|surface\s+engineering|metallurg\w*|crystallograph\w*|crystal\s+structures?|""" +
+                """ferroelectric\w*|piezoelectric\w*|magnetic\s+propert|superconduct\w*|thermoelectric\w*|molecular\s+conductors?|""" +
+                """dielectric\w*|insulator\w*|elastici\w*|rheology|cellulose|textile\s+fiber\w*|ionic\s+liquid\w*|""" +
+                // Chemical Engineering / Catalysis / Separation / Industrial Chemistry / Energy
+                """chemical\s+engineering|catalys\w*|electrocatalys\w*|photocatalys\w*|zeolite|mof|metal-organic\s+framework|""" +
+                """membrane\s+separation|adsorption|absorption|distillation|extraction|chromatograph\w*|spectroscop\w*|""" +
+                """analytical\s+chemistry|electrochem\w*|polymerization|asymmetric\s+synthesis|organic\s+synthesis|organic\s+chemistry\s+synthesis|""" +
+                """chemical\s+synthesis|coordination\s+chemistry|supercritical\s+water|""" +
+                """wastewater\s+treatment|water\s+treatment|desalination|carbon\s+capture|co2\s+capture|""" +
+                """process\s+engineering|process\s+control|process\s+optimization|""" +
+                """petroleum\s+engineering|reservoir\s+engineering|oil\s+recovery|mining\s+engineering|mineral\s+processing|coal\s+and\s+coke|""" +
+                """battery|batteries|lithium-ion|sodium-ion|solid-state\s+electrolyte|supercapacitor\w*|energy\s+storage|""" +
+                """solar\s+cell\w*|photovoltaic\w*|wind\s+turbine\w*|wind\s+energy|renewable\s+energy|geothermal|""" +
+                """fuel\s+cell\w*|hydrogen\s+production|hydrogen\s+storage|electrolyzer|water\s+splitting|""" +
+                """nuclear\s+reactor|nuclear\s+engineering|fusion\s+energy|plasma\s+physics|plasma\s+diagnostics|plasma\s+engineering|""" +
+                // Applied Physics / Quantum Tech / Instrumentation / Biomedical Engineering / Pharma
+                """quantum\s+computing|quantum\s+information|quantum\s+communication|quantum\s+optics|quantum\s+sensing|""" +
+                """condensed\s+matter|solid\s+state\s+physics|instrumentation|metrology|nondestructive\s+testing|""" +
+                """x-ray\s+spectroscopy|electron\s+microscopy|synchrotron|""" +
+                """biomedical\s+engineering|tissue\s+engineering|biomaterial\w*|brain-computer\s+interface|neural\s+engineering|""" +
+                """computational\s+drug\s+discovery|drug\s+discovery|drug\s+development|drug\s+design|drug\s+delivery|""" +
+                """medicinal\s+chemistry|pharmaceutical|pharmacology|biopharma|medical\s+device\w*|surgical\s+robot\w*|in\s+vitro\s+diagnostic|""" +
+                """bioinformatics|medical\s+image|advanced\s+mri|prosthetic\w*|wearable\s+device|rehabilitation\s+robot|""" +
+                """engineering\b|technology\b)""",
+            RegexOption.IGNORE_CASE
+        )
 
         private val EMERITUS_OR_RETIRED_TERMS = listOf(
             "emeritus", "emerita", "professor emeritus", "professor emerita",

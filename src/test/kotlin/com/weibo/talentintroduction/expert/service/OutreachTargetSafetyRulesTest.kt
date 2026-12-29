@@ -147,4 +147,101 @@ class OutreachTargetSafetyRulesTest {
             )
         }
     }
+
+    @Test
+    fun `blocks g edu and my academic student subdomains while keeping u tsukuba faculty allowed`() {
+        val blocked = listOf(
+            discovery(givenNames = "Indrajit", familyNames = "Sen", email = "isen@g.clemson.edu"),
+            discovery(givenNames = "Kangning", familyNames = "Cui", email = "kangnicui2-c@my.cityu.edu.hk"),
+            discovery(givenNames = "Alex", familyNames = "Kim", email = "akim@my.ox.ac.uk")
+        )
+        blocked.forEach { profile ->
+            assertTrue(
+                OutreachTargetSafetyRules.STUDENT_OR_ALUMNI_EMAIL in OutreachTargetSafetyRules.evaluateAllOutreachSafety(profile),
+                "expected STUDENT_OR_ALUMNI_EMAIL for ${profile.email}"
+            )
+        }
+
+        val tsukuba = discovery(givenNames = "Yoshikazu", familyNames = "Ito", email = "ito.yoshikazu.ga@u.tsukuba.ac.jp")
+        assertFalse(
+            OutreachTargetSafetyRules.STUDENT_OR_ALUMNI_EMAIL in OutreachTargetSafetyRules.evaluateAllOutreachSafety(tsukuba)
+        )
+    }
+
+    @Test
+    fun `evaluateAllOutreachSafety blocks hk mo tw sanctioned jurisdictions and manual negative tags`() {
+        val hk = discovery(givenNames = "Chengxing", familyNames = "Zhai", email = "cxzhai@ust.hk", institution = "HKUST")
+        val tw = discovery(givenNames = "Wei", familyNames = "Lin", email = "wlin@example.org", institution = "National Taiwan University")
+        val mo = discovery(givenNames = "Jun", familyNames = "Ho", email = "jho@um.edu.mo", institution = "University of Macau")
+        listOf(hk, tw, mo).forEach { profile ->
+            assertTrue(
+                OutreachTargetSafetyRules.HK_MO_TW_TARGET in OutreachTargetSafetyRules.evaluateAllOutreachSafety(profile),
+                "expected HK_MO_TW_TARGET for ${profile.email} / ${profile.institution}"
+            )
+        }
+
+        val iran = discovery(givenNames = "Ali", familyNames = "Reza", email = "physmohammadi@pgu.ac.ir", institution = "PGU")
+        val sharif = discovery(givenNames = "Reza", familyNames = "Karimi", email = "rkarimi@sharif.edu", institution = "Sharif University")
+        listOf(iran, sharif).forEach { profile ->
+            assertTrue(
+                OutreachTargetSafetyRules.SANCTIONED_JURISDICTION in OutreachTargetSafetyRules.evaluateAllOutreachSafety(profile),
+                "expected SANCTIONED_JURISDICTION for ${profile.email}"
+            )
+        }
+
+        val stockNegative = ExpertProfile(
+            orcidId = "stock-1",
+            email = "bad@example.org",
+            givenNames = "Jane",
+            familyNames = "Doe",
+            country = "DE",
+            keyword = "robotics",
+            employment = "Professor",
+            institution = "TU Munich",
+            tags = listOf("专业不合适", "202612W4")
+        )
+        assertTrue(OutreachTargetSafetyRules.MANUAL_NEGATIVE_TAG in OutreachTargetSafetyRules.evaluateAllOutreachSafety(stockNegative))
+        assertTrue(OutreachTargetSafetyRules.MANUAL_NEGATIVE_TAG in OutreachTargetSafetyRules.evaluateAllOutreachSafety(stockNegative.copy(tags = listOf("职称不合适"))))
+        assertTrue(OutreachTargetSafetyRules.MANUAL_NEGATIVE_TAG in OutreachTargetSafetyRules.evaluateAllOutreachSafety(stockNegative.copy(tags = listOf("curated_excluded"))))
+
+        // 微软系邮箱 must NOT be treated as MANUAL_NEGATIVE_TAG
+        val msOnly = stockNegative.copy(tags = listOf("微软系邮箱", "discovered"))
+        assertFalse(OutreachTargetSafetyRules.MANUAL_NEGATIVE_TAG in OutreachTargetSafetyRules.evaluateAllOutreachSafety(msOnly))
+    }
+
+    @Test
+    fun `validates organization text against ROR noise and falls back to first employment segment only`() {
+        assertFalse(OutreachTargetSafetyRules.hasValidOrganizationText("1https://ror.org/02kstas42gr"))
+        assertFalse(OutreachTargetSafetyRules.hasValidOrganizationText("   "))
+        assertFalse(OutreachTargetSafetyRules.hasValidOrganizationText(null))
+        assertTrue(OutreachTargetSafetyRules.hasValidOrganizationText("TU Munich"))
+
+        val currentMainland = ExpertProfile(
+            orcidId = "stock-cn-emp",
+            email = "prof@example.org",
+            givenNames = "Wei",
+            familyNames = "Zhang",
+            country = "DE",
+            keyword = "robotics",
+            employment = "Professor, Tsinghua University、Visiting Scholar, MIT",
+            institution = null
+        )
+        assertTrue(
+            OutreachTargetSafetyRules.MAINLAND_CHINA_TARGET in OutreachTargetSafetyRules.evaluateAllOutreachSafety(currentMainland)
+        )
+
+        val historicalHkVisit = ExpertProfile(
+            orcidId = "stock-hk-hist",
+            email = "prof@mit.edu",
+            givenNames = "John",
+            familyNames = "Doe",
+            country = "US",
+            keyword = "robotics",
+            employment = "Professor, MIT、Visiting Professor, The University of Hong Kong",
+            institution = null
+        )
+        assertFalse(
+            OutreachTargetSafetyRules.HK_MO_TW_TARGET in OutreachTargetSafetyRules.evaluateAllOutreachSafety(historicalHkVisit)
+        )
+    }
 }

@@ -1,11 +1,16 @@
 package com.weibo.talentintroduction.expert.service
 
 import com.weibo.talentintroduction.campaign.domain.RecipientScope
+import com.weibo.talentintroduction.config.CandidateQualityGateProperties
+import com.weibo.talentintroduction.discovery.domain.AdmissionReasonCodes
+import com.weibo.talentintroduction.discovery.service.DiscoveryAdmissionPolicy
+import com.weibo.talentintroduction.expert.domain.CountryContinentMapping
 import com.weibo.talentintroduction.expert.domain.DiscoveryIdentity
 import com.weibo.talentintroduction.expert.domain.ExpertType
 import com.weibo.talentintroduction.expert.domain.EligibilityResult
 import com.weibo.talentintroduction.expert.domain.ExpertProfile
 import org.springframework.stereotype.Service
+import java.time.Clock
 import java.time.Year
 import java.util.Locale
 
@@ -13,7 +18,9 @@ import java.util.Locale
 class CandidateEligibilityService(
     private val eligibilityFilterService: EligibilityFilterService,
     private val emailValidationService: EmailValidationService,
-    private val classificationService: ExpertClassificationService = ExpertClassificationService()
+    private val classificationService: ExpertClassificationService = ExpertClassificationService(),
+    private val qualityGate: CandidateQualityGateProperties = CandidateQualityGateProperties(),
+    private val clock: Clock = Clock.systemUTC()
 ) {
     fun isEligibleForCandidateIndex(expert: ExpertProfile): Boolean =
         evaluateEligibility(expert).eligible
@@ -49,12 +56,12 @@ class CandidateEligibilityService(
             reasons += "CITATION_COUNT_TOO_LOW"
 
         if (academicProperties.enableActivityFilter) {
-            val cutoff = Year.now().value - academicProperties.recentYearsThreshold
+            val cutoff = Year.now(clock).value - academicProperties.recentYearsThreshold
             if ((expert.lastPublicationYear ?: 0) < cutoff)
                 reasons += "INACTIVE"
         }
-        if (DiscoveryIdentity.isDiscovery(expert)) {
-            reasons += OutreachTargetSafetyRules.evaluateDiscoveryOutreachSafety(expert)
+        if (DiscoveryIdentity.isDiscovery(expert) || qualityGate.enabled) {
+            reasons += OutreachTargetSafetyRules.evaluateAllOutreachSafety(expert)
             val classification = classificationService.classify(expert)
             val professionalReason = when (classification.type) {
                 ExpertType.PRODUCTION_RND, ExpertType.ACADEMIC_RND, ExpertType.HYBRID_RND -> null
@@ -65,6 +72,33 @@ class CandidateEligibilityService(
                 ExpertType.SERVICE_ONLY -> "RND_SERVICE_ONLY"
             }
             if (professionalReason != null) reasons += professionalReason
+
+            if (qualityGate.enabled) {
+                if (!RecipientScope.isDiscoveryOutreach(expert)) {
+                    when {
+                        DiscoveryAdmissionPolicy.excludedLocation(expert.country) ->
+                            reasons += "LOCATION_EXCLUDED"
+                        expert.country.isNullOrBlank() ->
+                            reasons += AdmissionReasonCodes.COUNTRY_MISSING
+                        CountryContinentMapping.toRegion(expert.country) == CountryContinentMapping.REGION_OTHER ->
+                            reasons += AdmissionReasonCodes.COUNTRY_UNMAPPED
+                    }
+                    if (!OutreachTargetSafetyRules.hasValidOrganizationText(expert.institution) &&
+                        !OutreachTargetSafetyRules.hasValidOrganizationText(expert.employment)
+                    ) {
+                        reasons += AdmissionReasonCodes.INSTITUTION_MISSING
+                    }
+                }
+                if (!hasDoctoralDegree(expert.degree) && classification.type != ExpertType.PRODUCTION_RND) {
+                    val cutoff = Year.now(clock).value - qualityGate.minRecentYears
+                    val activeOk = (expert.lastPublicationYear ?: 0) >= cutoff
+                    val impactOk = (expert.hIndex ?: 0) >= qualityGate.minHIndexForUnverified ||
+                        (expert.citationCount ?: 0) >= qualityGate.minCitationsForUnverified
+                    if (!activeOk || !impactOk) {
+                        reasons += "ACADEMIC_BASELINE_UNMET"
+                    }
+                }
+            }
         }
 
         return EligibilityResult(reasons.isEmpty(), reasons)

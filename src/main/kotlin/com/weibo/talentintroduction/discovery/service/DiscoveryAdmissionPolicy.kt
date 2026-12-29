@@ -1,6 +1,7 @@
 package com.weibo.talentintroduction.discovery.service
 
 import com.weibo.talentintroduction.campaign.domain.RecipientScope
+import com.weibo.talentintroduction.config.CandidateQualityGateProperties
 import com.weibo.talentintroduction.discovery.domain.AdmissionConfigSnapshot
 import com.weibo.talentintroduction.discovery.domain.AdmissionReason
 import com.weibo.talentintroduction.discovery.domain.AdmissionReasonCodes
@@ -12,6 +13,7 @@ import com.weibo.talentintroduction.expert.domain.EligibilityResult
 import com.weibo.talentintroduction.expert.domain.ExpertProfile
 import com.weibo.talentintroduction.expert.service.CandidateEligibilityService
 import com.weibo.talentintroduction.expert.service.EligibilityFilterService
+import com.weibo.talentintroduction.expert.service.OutreachTargetSafetyRules
 import org.springframework.stereotype.Service
 import java.time.Clock
 import java.time.Instant
@@ -44,7 +46,8 @@ class DiscoveryAdmissionPolicy(
     private val candidateEligibilityService: CandidateEligibilityService,
     private val eligibilityFilterService: EligibilityFilterService,
     private val clock: Clock = Clock.systemUTC(),
-    private val verificationGate: DiscoveryVerificationAdmissionGate? = null
+    private val verificationGate: DiscoveryVerificationAdmissionGate? = null,
+    private val qualityGate: CandidateQualityGateProperties = CandidateQualityGateProperties()
 ) {
 
     /** 实时重算候选资格后判定（I-1：不把缺少 `PASSED` 当不可自愈的循环条件）。 */
@@ -126,13 +129,21 @@ class DiscoveryAdmissionPolicy(
         return AutomaticAdmissionResult(status, blockingReasons, hints, POLICY_VERSION, checkedAt, snapshot)
     }
 
-    /** I-1：留在 `blockingReasons` 的原因（六类软原因之外的一切）。 */
-    private fun List<AdmissionReason>.blockingOnly(): List<AdmissionReason> =
-        filter { it.code !in SOFT_REASON_CODES }
+    /** 生效中的软原因集：开启质量闸门后仅保留 INSTITUTION_EVIDENCE_MISSING，其余缺项一律阻断。 */
+    fun effectiveSoftReasonCodes(): Set<String> =
+        if (qualityGate.enabled) STRICT_SOFT_REASON_CODES else SOFT_REASON_CODES
 
-    /** I-1：只进 `hints` 的六类缺资料原因；原码与事实逐字保留，只改展示位置。 */
-    private fun List<AdmissionReason>.softOnly(): List<AdmissionReason> =
-        filter { it.code in SOFT_REASON_CODES }
+    /** I-1：留在 `blockingReasons` 的原因（生效软原因集之外的一切）。 */
+    private fun List<AdmissionReason>.blockingOnly(): List<AdmissionReason> {
+        val soft = effectiveSoftReasonCodes()
+        return filter { it.code !in soft }
+    }
+
+    /** I-1：只进 `hints` 的软原因；原码与事实逐字保留，只改展示位置。 */
+    private fun List<AdmissionReason>.softOnly(): List<AdmissionReason> {
+        val soft = effectiveSoftReasonCodes()
+        return filter { it.code in soft }
+    }
 
     /**
      * I-2：身份原因。发现档案（[DiscoveryIdentity.isDiscovery]）逐项解释；
@@ -172,7 +183,7 @@ class DiscoveryAdmissionPolicy(
 
     /** 机构非空；空记为缺项，不推断机构来源或数量（零机构/多机构在存储时已合并为 null）。 */
     private fun institutionReasons(profile: ExpertProfile): List<AdmissionReason> =
-        if (!profile.institution.isNullOrBlank()) emptyList()
+        if (OutreachTargetSafetyRules.hasValidOrganizationText(profile.institution)) emptyList()
         else listOf(AdmissionReason(AdmissionReasonCodes.INSTITUTION_MISSING, "机构缺失",
             "institution", profile.institution, "非空机构名", "profile.institution"))
 
@@ -218,17 +229,53 @@ class DiscoveryAdmissionPolicy(
         /** 解释器版本：判定规则或原因词表变化时递增；持久化结论必须带此版本。 */
         const val POLICY_VERSION = "2026-11-11.1"
 
-        /** Explicit location only. Nationality, names and unknown countries are not location evidence. */
-        internal fun excludedLocation(country: String?): Boolean =
-            country?.trim()?.lowercase(java.util.Locale.ROOT) in setOf(
-                "cn", "chn", "china", "中国", "中华人民共和国", "people's republic of china", "prc",
-                "in", "ind", "india", "印度")
+        private val WHITESPACE_COLLAPSE = Regex("\\s+")
+        private val LOCATION_TOKEN_SPLIT = Regex("[,，;；、/|]+")
+        private val EXCLUDED_LOCATION_EXACT = setOf(
+            // 中国大陆
+            "cn", "chn", "china", "中国", "中华人民共和国", "people's republic of china", "prc",
+            // 中国港澳台
+            "hk", "hong kong", "香港", "中国香港",
+            "mo", "macau", "macao", "澳门", "中国澳门",
+            "tw", "taiwan", "台湾", "臺灣", "中国台湾",
+            // 印度
+            "in", "ind", "india", "印度",
+            // 受制裁国家
+            "ir", "irn", "iran", "islamic republic of iran", "伊朗",
+            "kp", "prk", "north korea", "dprk", "朝鲜",
+            "sy", "syr", "syria", "syrian arab republic", "叙利亚",
+            "cu", "cub", "cuba", "古巴",
+            "sd", "sdn", "sudan", "苏丹"
+        )
+        private val EXCLUDED_LOCATION_WORD_RE = Regex(
+            "\\b(?:china|prc|hong\\s+kong|macau|macao|taiwan|india|iran|north\\s+korea|dprk|syria|cuba|(?<!south\\s)sudan)\\b",
+            RegexOption.IGNORE_CASE
+        )
+        private val EXCLUDED_LOCATION_CJK = listOf(
+            "中国", "中华人民共和国", "香港", "澳门", "台湾", "臺灣", "印度", "伊朗", "朝鲜", "叙利亚", "古巴", "苏丹"
+        )
+
+        /** Explicit location only. Excludes Mainland China, HK/MO/TW, India, and sanctioned countries (including multi-country/province strings). */
+        internal fun excludedLocation(country: String?): Boolean {
+            val cleaned = country?.trim()?.lowercase(java.util.Locale.ROOT)?.replace(WHITESPACE_COLLAPSE, " ").orEmpty()
+            if (cleaned.isEmpty()) return false
+            if (cleaned in EXCLUDED_LOCATION_EXACT) return true
+            if (cleaned.split(LOCATION_TOKEN_SPLIT).any { it.trim() in EXCLUDED_LOCATION_EXACT }) return true
+            if (EXCLUDED_LOCATION_WORD_RE.containsMatchIn(cleaned)) return true
+            val cjkSanitized = cleaned.replace("印度尼西亚", "").replace("南苏丹", "")
+            return EXCLUDED_LOCATION_CJK.any { cjkSanitized.contains(it) }
+        }
 
         private const val RND_TYPES = "PRODUCTION_RND / ACADEMIC_RND / HYBRID_RND"
 
         /** 研发范围/证据只听「未确认/不足」两种，明确不符（OUT_OF_SCOPE/SERVICE_ONLY）继续阻断。 */
         private const val RND_SCOPE_UNCONFIRMED = "RND_SCOPE_UNCONFIRMED"
         private const val RND_EVIDENCE_INSUFFICIENT = "RND_EVIDENCE_INSUFFICIENT"
+
+        /** 开启质量闸门后唯一保留为软提示的原因（有机构名但无来源哈希的正常存量档案不误杀）。 */
+        val STRICT_SOFT_REASON_CODES: Set<String> = setOf(
+            AdmissionReasonCodes.INSTITUTION_EVIDENCE_MISSING
+        )
 
         /**
          * I-1：缺资料类原因码 —— 这些原因逐字保留原码与事实，但只出现在 `hints`，不再阻断自动准入。
@@ -280,10 +327,27 @@ class DiscoveryAdmissionPolicy(
                 listOfNotNull(it.email?.takeIf { e -> e.isNotBlank() }, it.institution?.takeIf { i -> i.isNotBlank() })
                     .joinToString(" | ").ifBlank { null }
             },
+            "HK_MO_TW_TARGET" to CandidateFact("港澳台邮箱或高校院所", "email/institution", "非港澳台在职机构与邮箱") {
+                listOfNotNull(it.email?.takeIf { e -> e.isNotBlank() }, it.institution?.takeIf { i -> i.isNotBlank() })
+                    .joinToString(" | ").ifBlank { null }
+            },
+            "SANCTIONED_JURISDICTION" to CandidateFact("受制裁地区邮箱或域名", "email/country", "非受制裁国家与域名") {
+                listOfNotNull(it.email?.takeIf { e -> e.isNotBlank() }, it.country?.takeIf { c -> c.isNotBlank() })
+                    .joinToString(" | ").ifBlank { null }
+            },
             "STUDENT_OR_ALUMNI_EMAIL" to CandidateFact("学生/校友或学号邮箱", "email", "非学生/校友正式工作邮箱") { it.email },
             "SENSITIVE_ORG_EMAIL" to CandidateFact("高敏感商业实验室或政府军工邮箱", "email", "非高敏感受限域名邮箱") { it.email },
             "COAUTHOR_EMAIL_NAME_CONFLICT" to CandidateFact("邮箱个人姓名与专家姓名零对应（疑似合著者错绑）", "email", "邮箱与专家本人姓名一致") {
                 "${it.givenNames.orEmpty()} ${it.familyNames.orEmpty()} <${it.email.orEmpty()}>".trim()
+            },
+            "MANUAL_NEGATIVE_TAG" to CandidateFact("命中人工负向/排除标签", "tags", "不含人工负向排除标签") {
+                it.tags?.joinToString(", ")?.ifBlank { null }
+            },
+            "ACADEMIC_BASELINE_UNMET" to CandidateFact("未达无核验学历档案学术底线", "hIndex/citationCount/lastPublicationYear", "近 5 年有发表且 hIndex>=10 或引用>=200（企业研发岗豁免）") {
+                "year=${it.lastPublicationYear}, hIndex=${it.hIndex}, citations=${it.citationCount}"
+            },
+            "LOCATION_EXCLUDED" to CandidateFact("所在地在排除范围", "country", "所在地不在中国大陆/港澳台/印度/受制裁国") {
+                it.country
             }
         )
     }

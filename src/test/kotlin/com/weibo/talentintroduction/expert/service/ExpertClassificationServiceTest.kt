@@ -680,14 +680,16 @@ class ExpertClassificationServiceTest {
         )
         assertEquals(ExpertType.SERVICE_ONLY, medPhysByVerif.type)
 
-        // 8) Non-discovery imported profile is NOT affected by OpenAlex targetFieldShare gate
+        // 8) rnd-v5 unifies stock/non-discovery profiles with OpenAlex targetFieldShare gate
         val imported = baseDisc.copy(
             emailSource = null,
             disciplineProfile = com.weibo.talentintroduction.expert.domain.ExpertDisciplineProfile(
                 primaryFieldId = "26", targetFieldShare = 0.0, medicineShare = 0.0
             )
         )
-        assertEquals(ExpertType.ACADEMIC_RND, service.classify(imported).type)
+        val importedRes = service.classify(imported)
+        assertEquals(ExpertType.OUT_OF_SCOPE, importedRes.type)
+        assertEquals(listOf("RND_PRIMARY_FIELD_OUTSIDE_TARGET"), importedRes.negativeEvidence)
     }
 
     @Test
@@ -809,14 +811,16 @@ class ExpertClassificationServiceTest {
             assertEquals(listOf("RND_LEGACY_THEORY_OR_HUMANITIES"), res.negativeEvidence, fields)
         }
 
-        // Non-discovery imported profiles keep previous score-based behavior
+        // rnd-v5 unifies emeritus/retired exclusion across stock non-discovery profiles too
         val nonDiscovery = profile(
             employment = "Professor Emeritus",
             institution = "Example University",
             researchFields = "Black Holes and Theoretical Physics",
             hIndex = 20, worksCount = 30, lastPublicationYear = 2025
         ).copy(emailSource = null)
-        assertEquals(ExpertType.ACADEMIC_RND, service.classify(nonDiscovery).type)
+        val nonDiscRes = service.classify(nonDiscovery)
+        assertEquals(ExpertType.OUT_OF_SCOPE, nonDiscRes.type)
+        assertEquals(listOf("EMERITUS_OR_RETIRED_ROLE"), nonDiscRes.negativeEvidence)
 
         // Strong productionScore (> 0) legacy doc is not blocked by theory keyword fallback
         val industrial = profile(
@@ -827,5 +831,93 @@ class ExpertClassificationServiceTest {
             hIndex = 20, worksCount = 30, lastPublicationYear = 2025
         ).copy(emailSource = "PAPER_FULLTEXT", researchFieldIds = listOf("22"))
         assertEquals(ExpertType.HYBRID_RND, service.classify(industrial).type)
+    }
+
+    @Test
+    fun `rnd-v5 enforces unified HUMANITIES, math, blacklist, and positive industrial whitelist`() {
+        val base = profile(
+            institution = "Example University",
+            lastPublicationYear = 2026,
+            hIndex = 25,
+            worksCount = 40
+        )
+
+        val humanities = service.classify(
+            base.copy(disciplineCategory = "HUMANITIES", researchFields = "Machine Learning, Deep Learning")
+        )
+        assertEquals(ExpertType.OUT_OF_SCOPE, humanities.type)
+        assertEquals(listOf("NON_STEM_DISCIPLINE"), humanities.negativeEvidence)
+
+        val mathFields = listOf(
+            "Matrix Theory and Algorithms, Sparse Sensing",
+            "Advanced Numerical Methods in Computational Mathematics, PDE"
+        )
+        mathFields.forEach { fields ->
+            val res = service.classify(base.copy(researchFields = fields))
+            assertEquals(ExpertType.OUT_OF_SCOPE, res.type, fields)
+            assertEquals(listOf("MATH_PRIMARY_FIELD"), res.negativeEvidence, fields)
+        }
+        val mathDept = service.classify(
+            base.copy(
+                institution = "Department of Applied Mathematics, Example University",
+                researchFields = "Optimization, Control Systems"
+            )
+        )
+        assertEquals(ExpertType.OUT_OF_SCOPE, mathDept.type)
+        assertEquals(listOf("MATH_PRIMARY_FIELD"), mathDept.negativeEvidence)
+
+        val blacklisted = listOf(
+            "Biodiesel Production and Applications, Combustion",
+            "Probiotics and Fermented Foods, Nutrition",
+            "Online and Blended Learning, Educational Technology",
+            "Business Process Modeling and Analysis, Data Mining",
+            "Astronomy and Astrophysical Research, Stellar Evolution",
+            "Dentistry and Oral Implants, Biomaterials",
+            "Transportation Planning and Optimization, Traffic Control",
+            "Quantum Mechanics and Applications, Noncommutative Geometry"
+        )
+        blacklisted.forEach { fields ->
+            val res = service.classify(base.copy(researchFields = fields))
+            assertEquals(ExpertType.OUT_OF_SCOPE, res.type, fields)
+            assertTrue(
+                res.negativeEvidence.any {
+                    it in setOf("NON_TARGET_DISCIPLINE", "MEDICAL_DOMAIN_NO_WHITELIST", "RND_LEGACY_THEORY_OR_HUMANITIES")
+                },
+                "unexpected evidence for $fields: ${res.negativeEvidence}"
+            )
+        }
+
+        val outsideWhitelist = listOf(
+            "Online Learning and Analytics, Educational Strategies",
+            "BIM and Construction Integration, Construction Project Management"
+        )
+        outsideWhitelist.forEach { fields ->
+            val res = service.classify(base.copy(researchFields = fields))
+            assertEquals(ExpertType.OUT_OF_SCOPE, res.type, fields)
+            assertTrue(res.negativeEvidence.isNotEmpty(), fields)
+        }
+
+        val allowed = listOf(
+            "Semiconductor Device Modeling, CMOS",
+            "Machine Learning, Computer Vision",
+            "Battery Modeling, Electrochemistry",
+            "Structural Load and Dynamic Response, Finite Element",
+            "Structural Behavior of Steel Frames, Seismic Design"
+        )
+        allowed.forEach { fields ->
+            val res = service.classify(base.copy(researchFields = fields))
+            assertEquals(ExpertType.ACADEMIC_RND, res.type, fields)
+        }
+
+        val secondTopicBlacklisted = listOf(
+            "Medical Image Analysis, Radiation Oncology",
+            "Educational Technology, School Leadership",
+            "Defense Policy, Military Technology"
+        )
+        secondTopicBlacklisted.forEach { fields ->
+            val res = service.classify(base.copy(researchFields = fields))
+            assertEquals(ExpertType.OUT_OF_SCOPE, res.type, fields)
+            assertEquals(listOf("NON_TARGET_DISCIPLINE"), res.negativeEvidence, fields)
+        }
     }
 }

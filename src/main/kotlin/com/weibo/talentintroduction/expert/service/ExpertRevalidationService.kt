@@ -3,6 +3,7 @@ package com.weibo.talentintroduction.expert.service
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import com.weibo.talentintroduction.campaign.repository.ExpertContactRepository
 import com.weibo.talentintroduction.campaign.repository.ExpertEmailAliasRepository
+import com.weibo.talentintroduction.config.CandidateQualityGateProperties
 import com.weibo.talentintroduction.config.ExpertClassificationProperties
 import com.weibo.talentintroduction.discovery.domain.DiscoveryReviewDecision
 import com.weibo.talentintroduction.discovery.service.DiscoveryAdmissionPolicy
@@ -49,7 +50,8 @@ class ExpertRevalidationService(
      * 与 `DiscoveryVerificationCommitService.contacted(...)` 共用同一保护口径。
      */
     private val expertContactRepository: ExpertContactRepository? = null,
-    private val expertEmailAliasRepository: ExpertEmailAliasRepository? = null
+    private val expertEmailAliasRepository: ExpertEmailAliasRepository? = null,
+    private val qualityGate: CandidateQualityGateProperties = CandidateQualityGateProperties()
 ) {
     private val log = LoggerFactory.getLogger(ExpertRevalidationService::class.java)
     private val contactMapper = jacksonObjectMapper()
@@ -81,6 +83,12 @@ class ExpertRevalidationService(
                             }
                             else -> stats.demotionFailed++
                         }
+                        continue
+                    }
+
+                    val nonDiscoveryDocId = profile.esDocId ?: profile.orcidId
+                    if (isNonDiscoveryPreserved(nonDiscoveryDocId, profile)) {
+                        stats.passed++
                         continue
                     }
 
@@ -489,11 +497,28 @@ class ExpertRevalidationService(
     }
 
     /**
-     * I-1：候选投影用的阻断原因 —— 六类缺资料原因（[DiscoveryAdmissionPolicy.SOFT_REASON_CODES]）
-     * 之外的一切资格原因，加上独立邮箱验证失败（含 `EMAIL:` 词汇，与既有流程逐字一致）。
+     * 存量非发现档案已建联/申请层硬保护：避免批量重验降级误删已建联或已进 APPLICATION 的专家。
+     */
+    private fun isNonDiscoveryPreserved(docId: String, profile: ExpertProfile): Boolean {
+        if (isContactProtected(docId, profile)) return true
+        if (!qualityGate.enabled) return false
+        return try {
+            expertIndexWriterService.documentExistsInIndex(ExpertIndexLevel.APPLICATION, docId)
+        } catch (e: Exception) {
+            log.warn("APPLICATION check failed for non-discovery candidate {}, preserving safely: {}", docId, e.message)
+            true
+        }
+    }
+
+    /**
+     * I-1：候选投影用的阻断原因 —— 生效软原因集之外的一切资格原因，
+     * 加上独立邮箱验证失败（含 `EMAIL:` 词汇，与既有流程逐字一致）。
      */
     private fun hardBlockingReasons(profile: ExpertProfile, eligibility: EligibilityResult): List<String> {
-        val reasons = eligibility.rejectReasons.filter { it !in DiscoveryAdmissionPolicy.SOFT_REASON_CODES }
+        val softCodes = admissionPolicy?.effectiveSoftReasonCodes()
+            ?: if (qualityGate.enabled) DiscoveryAdmissionPolicy.STRICT_SOFT_REASON_CODES
+               else DiscoveryAdmissionPolicy.SOFT_REASON_CODES
+        val reasons = eligibility.rejectReasons.filter { it !in softCodes }
         if (!eligibilityFilterService.getCandidateFilter().requireValidEmail) return reasons
         val emailResult = emailValidationService.validate(profile.email.orEmpty())
         return if (emailResult.valid) reasons else reasons + "EMAIL:${emailResult.rejectReason}"
