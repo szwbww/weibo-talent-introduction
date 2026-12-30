@@ -1,6 +1,7 @@
 package com.weibo.talentintroduction.expert.service
 
 import org.slf4j.LoggerFactory
+import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.stereotype.Service
 import java.nio.file.Files
 import java.nio.file.Path
@@ -102,6 +103,9 @@ class ExpertExportJobService(
     private val workDir: Path = Files.createTempDirectory("talent-expert-export-"),
     private val ttl: Duration = DEFAULT_TTL
 ) {
+    @Autowired
+    constructor(exportService: ExpertExportService) : this(exportService, executor = defaultExecutor())
+
     private val log = LoggerFactory.getLogger(ExpertExportJobService::class.java)
     private val jobs = ConcurrentHashMap<String, MutableExportJob>()
 

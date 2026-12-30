@@ -5,6 +5,7 @@ import com.weibo.talentintroduction.auth.config.AuthSessionKeys
 import com.weibo.talentintroduction.campaign.domain.ExpertContact
 import com.weibo.talentintroduction.campaign.repository.ExpertContactRepository
 import com.weibo.talentintroduction.campaign.service.ExpertContactManagementService
+import com.weibo.talentintroduction.config.AiReplyStreamingConfig
 import com.weibo.talentintroduction.discovery.service.DiscoveryPersonQueryService
 import com.weibo.talentintroduction.document.service.ExpertMaterialService
 import com.weibo.talentintroduction.document.service.ReadyFile
@@ -13,20 +14,24 @@ import com.weibo.talentintroduction.expert.controller.ExpertSerialAndExportContr
 import com.weibo.talentintroduction.expert.controller.ExportExpertsRequest
 import com.weibo.talentintroduction.expert.domain.ExpertIndexLevel
 import com.weibo.talentintroduction.expert.domain.ExpertProfile
+import com.weibo.talentintroduction.llm.service.AiReplyGenerationCoordinator
 import com.weibo.talentintroduction.mail.domain.MailAttachment
 import org.apache.poi.xssf.usermodel.XSSFWorkbook
+import org.assertj.core.api.Assertions.assertThat
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import org.mockito.Mockito
+import org.springframework.boot.test.context.runner.ApplicationContextRunner
 import org.springframework.jdbc.core.RowMapper
 import org.springframework.jdbc.core.namedparam.MapSqlParameterSource
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate
 import org.springframework.jdbc.core.namedparam.SqlParameterSource
 import org.springframework.mock.web.MockHttpServletRequest
 import org.springframework.mock.web.MockHttpServletResponse
+import org.springframework.test.util.ReflectionTestUtils
 import org.springframework.transaction.PlatformTransactionManager
 import org.springframework.transaction.support.TransactionTemplate
 import java.io.ByteArrayInputStream
@@ -36,6 +41,10 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.sql.ResultSet
 import java.time.LocalDateTime
+import java.util.concurrent.Callable
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.TimeUnit
+import java.util.function.Supplier
 import java.util.zip.ZipInputStream
 
 class ExpertExportServiceTest {
@@ -437,6 +446,31 @@ class ExpertExportServiceTest {
         } finally {
             jobService.shutdown()
         }
+    }
+
+    @Test
+    fun `Spring starts export controller with AI executors and keeps a dedicated export pool`() {
+        ApplicationContextRunner()
+            .withUserConfiguration(
+                ExpertSerialAndExportController::class.java,
+                ExpertExportJobService::class.java,
+                AiReplyStreamingConfig::class.java,
+                AiReplyGenerationCoordinator::class.java
+            )
+            .withBean(ExpertSerialNumberService::class.java, Supplier { serialService })
+            .withBean(ExpertExportService::class.java, Supplier { exportService })
+            .run { context ->
+                assertThat(context).hasNotFailed()
+                assertThat(context).hasSingleBean(ExpertSerialAndExportController::class.java)
+                assertThat(context).hasSingleBean(AiReplyGenerationCoordinator::class.java)
+                assertThat(context.getBeansOfType(ExecutorService::class.java))
+                    .containsKeys("aiReplyStreamExecutor", "aiReplyStreamScheduler")
+
+                val jobService = context.getBean(ExpertExportJobService::class.java)
+                val executor = ReflectionTestUtils.getField(jobService, "executor") as ExecutorService
+                val threadName = executor.submit(Callable { Thread.currentThread().name }).get(5, TimeUnit.SECONDS)
+                assertThat(threadName).startsWith("expert-export-job-")
+            }
     }
 
     private fun <T> eqNonNull(value: T): T {
