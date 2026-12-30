@@ -8,6 +8,7 @@ import com.weibo.talentintroduction.campaign.service.ExpertContactManagementServ
 import com.weibo.talentintroduction.discovery.service.DiscoveryPersonQueryService
 import com.weibo.talentintroduction.document.service.ExpertMaterialService
 import com.weibo.talentintroduction.document.service.ReadyFile
+import com.weibo.talentintroduction.expert.controller.CreateExportJobRequest
 import com.weibo.talentintroduction.expert.controller.ExpertSerialAndExportController
 import com.weibo.talentintroduction.expert.controller.ExportExpertsRequest
 import com.weibo.talentintroduction.expert.domain.ExpertIndexLevel
@@ -284,6 +285,158 @@ class ExpertExportServiceTest {
             controller.exportDesensitizedCv(req, ExportExpertsRequest(listOf("0000-0001")), resp)
         }
         assertEquals(null, resp.getHeader("Content-Disposition"))
+    }
+
+    @Test
+    fun `publication-patent preflight and zip export match tag 论文专利清单 and report progress`() {
+        val file1 = Files.write(tempDir.resolve("pp1.pdf"), "pub-1".toByteArray(StandardCharsets.UTF_8))
+        val file2 = Files.write(tempDir.resolve("pp2.pdf"), "pub-2".toByteArray(StandardCharsets.UTF_8))
+        val file3 = Files.write(tempDir.resolve("pp3.pdf"), "pub-3".toByteArray(StandardCharsets.UTF_8))
+
+        val ids = listOf("0000-0001", "0000-0002", "0000-0003")
+        Mockito.`when`(contactRepo.findByOrcidIdIn(Mockito.anyList())).thenReturn(
+            listOf(
+                contact(1L, "0000-0001", "SinglePub"),
+                contact(2L, "0000-0002", "MultiPub"),
+                contact(3L, "0000-0003", "MissingPub")
+            )
+        )
+        Mockito.`when`(serialService.findByExpertKeys(Mockito.anyCollection())).thenReturn(
+            mapOf("0000-0001" to "A2007", "0000-0002" to "E2014", "0000-0003" to "N2001")
+        )
+        stubJdbcExportQueries(
+            profiles = mapOf(
+                "0000-0001" to mapOf("chinese_name" to "专家一", "source_country" to "以色列"),
+                "0000-0002" to mapOf("chinese_name" to "专家二", "source_country" to "德国"),
+                "0000-0003" to mapOf("chinese_name" to "专家三", "source_country" to "美国")
+            ),
+            materialRows = listOf(
+                MaterialStubRow(1L, 101L, null, "A2007_近五年论文与专利清单.pdf", "pp1.pdf", """["论文专利清单"]"""),
+                MaterialStubRow(2L, 201L, null, "清单1.pdf", "pp2.pdf", """["论文专利清单"]"""),
+                MaterialStubRow(2L, 202L, null, "清单2.pdf", "pp3.pdf", """["论文专利清单"]"""),
+                MaterialStubRow(3L, 301L, null, "脱敏简历.pdf", "cv.pdf", """["脱敏简历"]""")
+            )
+        )
+        Mockito.`when`(materialService.resolveReadyFile(1L, 101L)).thenReturn(
+            ReadyFile(MailAttachment(id = 101L, fileName = "pp1.pdf", contentType = "application/pdf"), file1)
+        )
+        Mockito.`when`(materialService.resolveReadyFile(2L, 201L)).thenReturn(
+            ReadyFile(MailAttachment(id = 201L, fileName = "pp2.pdf", contentType = "application/pdf"), file2)
+        )
+        Mockito.`when`(materialService.resolveReadyFile(2L, 202L)).thenReturn(
+            ReadyFile(MailAttachment(id = 202L, fileName = "pp3.pdf", contentType = "application/pdf"), file3)
+        )
+
+        val preflight = exportService.preflightPublicationPatent(ids)
+        assertEquals(3, preflight.totalSelected)
+        assertEquals(2, preflight.readyExpertCount)
+        assertEquals(3, preflight.readyFileCount)
+        assertEquals(1, preflight.skippedExperts.size)
+        assertEquals("0000-0003", preflight.skippedExperts.single().expertId)
+        assertTrue(preflight.skippedExperts.single().reason.contains("论文专利清单"))
+
+        val progressEvents = mutableListOf<Triple<String, Int, Int>>()
+        val zipOut = ByteArrayOutputStream()
+        exportService.writePublicationPatentZip(
+            expertIds = ids,
+            ignoreIncomplete = true,
+            username = "admin",
+            outputStream = zipOut,
+            progressListener = { phase, processed, total, _ ->
+                progressEvents += Triple(phase, processed, total)
+            }
+        )
+
+        val entries = linkedMapOf<String, String>()
+        ZipInputStream(ByteArrayInputStream(zipOut.toByteArray()), StandardCharsets.UTF_8).use { zipIn ->
+            while (true) {
+                val entry = zipIn.nextEntry ?: break
+                entries[entry.name] = String(zipIn.readBytes(), StandardCharsets.UTF_8)
+            }
+        }
+        assertEquals(
+            mapOf(
+                "A2007.pdf" to "pub-1",
+                "E2014_1.pdf" to "pub-2",
+                "E2014_2.pdf" to "pub-3"
+            ),
+            entries
+        )
+        assertTrue(progressEvents.any { it == Triple("PROCESSING", 1, 2) })
+        assertTrue(progressEvents.any { it == Triple("PROCESSING", 2, 2) })
+    }
+
+    @Test
+    fun `export job service executes publication-patent job with progress, owner isolation, and controller download`() {
+        val file1 = Files.write(tempDir.resolve("job_pp1.pdf"), "job-pub-1".toByteArray(StandardCharsets.UTF_8))
+        Mockito.`when`(contactRepo.findByOrcidIdIn(Mockito.anyList())).thenReturn(
+            listOf(contact(1L, "0000-0001", "Alice"))
+        )
+        Mockito.`when`(serialService.findByExpertKeys(Mockito.anyCollection())).thenReturn(
+            mapOf("0000-0001" to "A2007")
+        )
+        stubJdbcExportQueries(
+            profiles = mapOf("0000-0001" to mapOf("chinese_name" to "爱丽丝", "source_country" to "以色列")),
+            materialRows = listOf(
+                MaterialStubRow(1L, 101L, null, "A2007_论文专利清单.pdf", "job_pp1.pdf", """["论文专利清单"]""")
+            )
+        )
+        Mockito.`when`(materialService.resolveReadyFile(1L, 101L)).thenReturn(
+            ReadyFile(MailAttachment(id = 101L, fileName = "job_pp1.pdf", contentType = "application/pdf"), file1)
+        )
+
+        val syncExec = object : java.util.concurrent.AbstractExecutorService() {
+            private var down = false
+            override fun shutdown() { down = true }
+            override fun shutdownNow(): MutableList<Runnable> { down = true; return mutableListOf() }
+            override fun isShutdown() = down
+            override fun isTerminated() = down
+            override fun awaitTermination(timeout: Long, unit: java.util.concurrent.TimeUnit) = true
+            override fun execute(command: Runnable) { command.run() }
+        }
+        val jobWorkDir = tempDir.resolve("jobs")
+        val jobService = ExpertExportJobService(exportService, executor = syncExec, workDir = jobWorkDir)
+        try {
+            val controller = ExpertSerialAndExportController(serialService, exportService, jobService)
+            val adminReq = MockHttpServletRequest().apply { getSession(true)!!.setAttribute(AuthSessionKeys.USERNAME, "admin") }
+            val otherReq = MockHttpServletRequest().apply { getSession(true)!!.setAttribute(AuthSessionKeys.USERNAME, "other") }
+
+            val createResp = controller.createExportJob(
+                adminReq,
+                CreateExportJobRequest(type = "PUBLICATION_PATENT", expertIds = listOf("0000-0001"), ignoreIncomplete = true)
+            )
+            assertEquals(202, createResp.statusCodeValue)
+            val createdView = createResp.body as ExpertExportJobView
+            assertEquals("COMPLETED", createdView.status)
+            assertEquals(100, createdView.percent)
+            assertEquals(1, createdView.processedCount)
+            assertEquals(1, createdView.totalCount)
+            assertTrue(createdView.fileName!!.startsWith("论文专利清单_"))
+            assertTrue(createdView.fileSize!! > 0L)
+
+            // Owner isolation: another user cannot read or download the job
+            assertThrows(ExportJobNotFoundException::class.java) {
+                controller.getExportJob(otherReq, createdView.jobId)
+            }
+
+            // Download streams exact ZIP with Content-Length
+            val dlResp = MockHttpServletResponse()
+            controller.downloadExportJob(adminReq, createdView.jobId, dlResp)
+            assertEquals("application/zip", dlResp.contentType)
+            assertEquals(createdView.fileSize!!.toInt(), dlResp.contentLength)
+            assertTrue(dlResp.getHeader("Content-Disposition")!!.contains("attachment"))
+
+            val entries = linkedMapOf<String, String>()
+            ZipInputStream(ByteArrayInputStream(dlResp.contentAsByteArray), StandardCharsets.UTF_8).use { zipIn ->
+                while (true) {
+                    val entry = zipIn.nextEntry ?: break
+                    entries[entry.name] = String(zipIn.readBytes(), StandardCharsets.UTF_8)
+                }
+            }
+            assertEquals(mapOf("A2007.pdf" to "job-pub-1"), entries)
+        } finally {
+            jobService.shutdown()
+        }
     }
 
     private fun <T> eqNonNull(value: T): T {

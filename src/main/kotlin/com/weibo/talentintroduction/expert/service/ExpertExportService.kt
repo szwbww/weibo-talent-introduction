@@ -80,6 +80,10 @@ data class DesensitizedCvPreflightResult(
     val skippedExperts: List<ExportMissingExpertItem>
 )
 
+fun interface ExportProgressListener {
+    fun onProgress(phase: String, processed: Int, total: Int, currentItem: String?)
+}
+
 @Service
 class ExpertExportService(
     private val jdbcTemplate: NamedParameterJdbcTemplate,
@@ -280,8 +284,14 @@ class ExpertExportService(
         )
     }
 
-    fun exportExcel(expertIds: List<String>, ignoreMissingSerial: Boolean, username: String): ByteArray {
+    fun exportExcel(
+        expertIds: List<String>,
+        ignoreMissingSerial: Boolean,
+        username: String,
+        progressListener: ExportProgressListener? = null
+    ): ByteArray {
         val actor = username.trim().ifEmpty { "system" }
+        progressListener?.onProgress("PREPARING", 0, expertIds.size, null)
         val contexts = resolveExpertContexts(expertIds)
         val missing = contexts.mapNotNull { ctx ->
             val plan = ctx.serialPlan
@@ -312,7 +322,13 @@ class ExpertExportService(
 
         val resolvedSerials = allocateMissingSerials(exportable, actor)
         val overrides = loadNameOverrides(exportable.map { it.expertKey })
-        val esProfiles = loadEsProfiles(exportable)
+        val total = exportable.size
+        progressListener?.onProgress("PROCESSING", 0, total, null)
+        val esProfiles = loadEsProfiles(exportable) { idx, ctx ->
+            val serial = resolvedSerials[ctx.expertKey].orEmpty()
+            val label = listOf(serial, ctx.displayNameFallback).filter { it.isNotBlank() }.joinToString(" ")
+            progressListener?.onProgress("PROCESSING", idx, total, label)
+        }
 
         val rows = exportable.map { ctx ->
             val serial = resolvedSerials.getValue(ctx.expertKey)
@@ -350,9 +366,55 @@ class ExpertExportService(
         return buildExcelWorkbook(rows)
     }
 
-    fun preflightDesensitizedCv(expertIds: List<String>): DesensitizedCvPreflightResult {
+    fun preflightDesensitizedCv(expertIds: List<String>): DesensitizedCvPreflightResult =
+        preflightTaggedMaterials(expertIds, DESENSITIZED_CV_TAG)
+
+    fun preflightPublicationPatent(expertIds: List<String>): DesensitizedCvPreflightResult =
+        preflightTaggedMaterials(expertIds, PUBLICATION_PATENT_TAG)
+
+    fun writeDesensitizedCvZip(
+        expertIds: List<String>,
+        ignoreIncomplete: Boolean,
+        username: String,
+        outputStream: OutputStream,
+        progressListener: ExportProgressListener? = null,
+        beforeWrite: () -> Unit = {}
+    ) {
+        writeTaggedMaterialsZip(
+            expertIds = expertIds,
+            tagName = DESENSITIZED_CV_TAG,
+            incompleteCode = "INCOMPLETE_DESENSITIZED_CV",
+            ignoreIncomplete = ignoreIncomplete,
+            username = username,
+            outputStream = outputStream,
+            progressListener = progressListener,
+            beforeWrite = beforeWrite
+        )
+    }
+
+    fun writePublicationPatentZip(
+        expertIds: List<String>,
+        ignoreIncomplete: Boolean,
+        username: String,
+        outputStream: OutputStream,
+        progressListener: ExportProgressListener? = null,
+        beforeWrite: () -> Unit = {}
+    ) {
+        writeTaggedMaterialsZip(
+            expertIds = expertIds,
+            tagName = PUBLICATION_PATENT_TAG,
+            incompleteCode = "INCOMPLETE_PUBLICATION_PATENT",
+            ignoreIncomplete = ignoreIncomplete,
+            username = username,
+            outputStream = outputStream,
+            progressListener = progressListener,
+            beforeWrite = beforeWrite
+        )
+    }
+
+    private fun preflightTaggedMaterials(expertIds: List<String>, tagName: String): DesensitizedCvPreflightResult {
         val contexts = resolveExpertContexts(expertIds)
-        val taggedByExpert = loadDesensitizedCvCandidates(contexts)
+        val taggedByExpert = loadTaggedMaterialCandidates(contexts, tagName)
         var readyExpertCount = 0
         var readyFileCount = 0
         var willAutoAssignCount = 0
@@ -360,7 +422,7 @@ class ExpertExportService(
 
         contexts.forEach { ctx ->
             val serialPlan = ctx.serialPlan
-            val readyFiles = resolveReadyCvFilesForExpert(ctx, taggedByExpert[ctx.expertKey].orEmpty())
+            val readyFiles = resolveReadyTaggedFilesForExpert(ctx, taggedByExpert[ctx.expertKey].orEmpty(), tagName)
             val reasons = mutableListOf<String>()
             if (serialPlan is SerialPlan.Unavailable) {
                 reasons += serialPlan.reason
@@ -395,22 +457,26 @@ class ExpertExportService(
         )
     }
 
-    fun writeDesensitizedCvZip(
+    private fun writeTaggedMaterialsZip(
         expertIds: List<String>,
+        tagName: String,
+        incompleteCode: String,
         ignoreIncomplete: Boolean,
         username: String,
         outputStream: OutputStream,
+        progressListener: ExportProgressListener? = null,
         beforeWrite: () -> Unit = {}
     ) {
         val actor = username.trim().ifEmpty { "system" }
+        progressListener?.onProgress("PREPARING", 0, expertIds.size, null)
         val contexts = resolveExpertContexts(expertIds)
-        val taggedByExpert = loadDesensitizedCvCandidates(contexts)
+        val taggedByExpert = loadTaggedMaterialCandidates(contexts, tagName)
         val readyContexts = mutableListOf<Pair<ExpertExportContext, List<ReadyCvFile>>>()
         val skipped = mutableListOf<ExportMissingExpertItem>()
 
         contexts.forEach { ctx ->
             val serialPlan = ctx.serialPlan
-            val readyFiles = resolveReadyCvFilesForExpert(ctx, taggedByExpert[ctx.expertKey].orEmpty())
+            val readyFiles = resolveReadyTaggedFilesForExpert(ctx, taggedByExpert[ctx.expertKey].orEmpty(), tagName)
             val reasons = mutableListOf<String>()
             if (serialPlan is SerialPlan.Unavailable) {
                 reasons += serialPlan.reason
@@ -434,13 +500,13 @@ class ExpertExportService(
 
         if (skipped.isNotEmpty() && !ignoreIncomplete) {
             throw ExportIncompleteException(
-                code = "INCOMPLETE_DESENSITIZED_CV",
-                message = "存在 ${skipped.size} 位专家缺少序号或「脱敏简历」文件",
+                code = incompleteCode,
+                message = "存在 ${skipped.size} 位专家缺少序号或「$tagName」文件",
                 missingItems = skipped
             )
         }
         if (readyContexts.isEmpty()) {
-            throw ExportInvalidRequestException("没有可导出的脱敏简历文件")
+            throw ExportInvalidRequestException("没有可导出的${tagName}文件")
         }
 
         val resolvedSerials = allocateMissingSerials(readyContexts.map { it.first }, actor)
@@ -449,10 +515,15 @@ class ExpertExportService(
         }
 
         beforeWrite()
+        val total = sortedReady.size
+        progressListener?.onProgress("PROCESSING", 0, total, null)
         val usedEntryNames = HashSet<String>()
         ZipOutputStream(BufferedOutputStream(outputStream), StandardCharsets.UTF_8).use { zip ->
-            sortedReady.forEach { (ctx, files) ->
+            sortedReady.forEachIndexed { expertIdx, (ctx, files) ->
                 val serialCode = resolvedSerials.getValue(ctx.expertKey)
+                val currentLabel = listOf(serialCode, ctx.displayNameFallback)
+                    .filter { it.isNotBlank() }
+                    .joinToString(" ")
                 val multi = files.size > 1
                 files.forEachIndexed { idx, file ->
                     val baseName = if (multi) "${serialCode}_${idx + 1}" else serialCode
@@ -461,6 +532,7 @@ class ExpertExportService(
                     Files.newInputStream(file.path).use { input -> input.copyTo(zip) }
                     zip.closeEntry()
                 }
+                progressListener?.onProgress("PROCESSING", expertIdx + 1, total, currentLabel)
             }
             zip.finish()
         }
@@ -633,9 +705,12 @@ class ExpertExportService(
         return result
     }
 
-    private fun loadEsProfiles(contexts: List<ExpertExportContext>): Map<String, ExpertProfile> {
+    private fun loadEsProfiles(
+        contexts: List<ExpertExportContext>,
+        onEachProcessed: ((Int, ExpertExportContext) -> Unit)? = null
+    ): Map<String, ExpertProfile> {
         val result = linkedMapOf<String, ExpertProfile>()
-        contexts.forEach { ctx ->
+        contexts.forEachIndexed { index, ctx ->
             val contactOrcid = ctx.representativeContact?.orcidId
             val lookupIds = listOfNotNull(contactOrcid, ctx.rawExpertId, ctx.expertKey).distinct()
             val primaryLevel = ctx.representativeContact?.currentIndexLevel
@@ -658,11 +733,15 @@ class ExpertExportService(
             if (found != null) {
                 result[ctx.expertKey] = found
             }
+            onEachProcessed?.invoke(index + 1, ctx)
         }
         return result
     }
 
-    private fun loadDesensitizedCvCandidates(contexts: List<ExpertExportContext>): Map<String, List<TaggedCvCandidate>> {
+    private fun loadTaggedMaterialCandidates(
+        contexts: List<ExpertExportContext>,
+        tagName: String
+    ): Map<String, List<TaggedCvCandidate>> {
         val contactIdToExpertKey = linkedMapOf<Long, String>()
         contexts.forEach { ctx ->
             ctx.contacts.mapNotNull { it.id }.forEach { contactId ->
@@ -702,7 +781,7 @@ class ExpertExportService(
                 )
             }
             rows.forEach { row ->
-                if (hasDesensitizedCvTag(row.tagsJson)) {
+                if (hasMaterialTag(row.tagsJson, tagName)) {
                     val key = contactIdToExpertKey[row.contactId] ?: return@forEach
                     result.getOrPut(key) { mutableListOf() }.add(row)
                 }
@@ -711,25 +790,26 @@ class ExpertExportService(
         return result
     }
 
-    private fun hasDesensitizedCvTag(tagsJson: String?): Boolean {
+    private fun hasMaterialTag(tagsJson: String?, tagName: String): Boolean {
         if (tagsJson.isNullOrBlank()) return false
         return try {
             val node = objectMapper.readTree(tagsJson)
-            node.isArray && node.any { it.asText().trim() == DESENSITIZED_CV_TAG }
+            node.isArray && node.any { it.asText().trim() == tagName }
         } catch (_: Exception) {
             false
         }
     }
 
-    private fun resolveReadyCvFilesForExpert(
+    private fun resolveReadyTaggedFilesForExpert(
         ctx: ExpertExportContext,
-        candidates: List<TaggedCvCandidate>
+        candidates: List<TaggedCvCandidate>,
+        tagName: String
     ): ResolvedCvFilesResult {
         if (ctx.contacts.isEmpty()) {
-            return ResolvedCvFilesResult(emptyList(), "未找到联系人记录及「脱敏简历」文件")
+            return ResolvedCvFilesResult(emptyList(), "未找到联系人记录及「$tagName」文件")
         }
         if (candidates.isEmpty()) {
-            return ResolvedCvFilesResult(emptyList(), "未找到带「$DESENSITIZED_CV_TAG」标签的文件")
+            return ResolvedCvFilesResult(emptyList(), "未找到带「$tagName」标签的文件")
         }
         val ready = mutableListOf<ReadyCvFile>()
         var lastError: String? = null
@@ -739,15 +819,15 @@ class ExpertExportService(
                 val ext = resolveExtension(cand.displayName, rf.attachment.fileName)
                 ready += ReadyCvFile(cand.attachmentId, rf.path, ext)
             } catch (ex: MaterialNotReadyException) {
-                lastError = "「$DESENSITIZED_CV_TAG」文件尚未下载或本地文件缺失"
+                lastError = "「$tagName」文件尚未下载或本地文件缺失"
             } catch (ex: NoSuchElementException) {
-                lastError = "「$DESENSITIZED_CV_TAG」文件不存在"
+                lastError = "「$tagName」文件不存在"
             } catch (ex: IllegalArgumentException) {
-                lastError = ex.message ?: "「$DESENSITIZED_CV_TAG」文件不可用"
+                lastError = ex.message ?: "「$tagName」文件不可用"
             }
         }
         return if (ready.isEmpty()) {
-            ResolvedCvFilesResult(emptyList(), lastError ?: "「$DESENSITIZED_CV_TAG」文件不可用")
+            ResolvedCvFilesResult(emptyList(), lastError ?: "「$tagName」文件不可用")
         } else {
             ResolvedCvFilesResult(ready, "")
         }
@@ -934,6 +1014,7 @@ class ExpertExportService(
 
     companion object {
         const val DESENSITIZED_CV_TAG = "脱敏简历"
+        const val PUBLICATION_PATENT_TAG = "论文专利清单"
         const val MAX_EXPORT_SELECTION = 5000
         private const val SELECTION_PAGE_SIZE = 500
         private const val QUERY_BATCH_SIZE = 500

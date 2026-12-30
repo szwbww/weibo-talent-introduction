@@ -271,13 +271,42 @@ function initContactDetailsLayout() {
    +'<button type="button" class="button small" id="fpClearSelectionBtn" hidden>清空</button>'
    +'</div>'
    +'<div class="fp-export-action-group">'
-   +'<button type="button" class="button small primary" id="fpExportExcelBtn">导出 Excel</button>'
-   +'<button type="button" class="button small" id="fpExportCvBtn">导出脱敏简历</button>'
+   +'<div class="fp-export-dropdown" id="fpExportDropdown">'
+   +'<button type="button" class="button small primary fp-export-menu-btn" id="fpExportMenuBtn" aria-haspopup="menu" aria-expanded="false">导出 ▾</button>'
+   +'<div class="fp-export-menu" id="fpExportMenu" role="menu" hidden>'
+   +'<button type="button" class="fp-export-menu-item" id="fpExportExcelBtn" role="menuitem"><span class="fp-export-menu-title">导出专家总表</span><small>Excel (.xlsx)</small></button>'
+   +'<button type="button" class="fp-export-menu-item" id="fpExportCvBtn" role="menuitem"><span class="fp-export-menu-title">导出脱敏简历</span><small>按序号打包 ZIP</small></button>'
+   +'<button type="button" class="fp-export-menu-item" id="fpExportPubPatentBtn" role="menuitem"><span class="fp-export-menu-title">导出论文专利清单</span><small>按序号打包 ZIP</small></button>'
+   +'</div>'
+   +'</div>'
    +'</div>';
   if(clearBtn&&toolbar&&clearBtn.parentNode===toolbar)clearBtn.after(bar);
   else if(actionsGroup&&toolbar&&typeof toolbar.insertBefore==='function')toolbar.insertBefore(bar,actionsGroup);
   else if(toolbar)toolbar.appendChild(bar);
   else countInfo.after(bar);
+
+  const menuBtn=document.getElementById('fpExportMenuBtn');
+  const menuEl=document.getElementById('fpExportMenu');
+  const setExportMenuOpen=open=>{
+   if(!menuEl||!menuBtn)return;
+   menuEl.hidden=!open;
+   menuBtn.setAttribute('aria-expanded',String(Boolean(open)));
+  };
+  if(menuBtn&&menuEl){
+   setExportMenuOpen(false);
+   menuBtn.addEventListener('click',e=>{
+    e.stopPropagation();
+    setExportMenuOpen(menuEl.hidden);
+   });
+   if(typeof document.addEventListener==='function'){
+    document.addEventListener('click',e=>{
+     if(!menuEl.hidden&&e.target!==menuBtn&&(!bar.contains||!bar.contains(e.target)))setExportMenuOpen(false);
+    });
+    document.addEventListener('keydown',e=>{
+     if(e.key==='Escape'&&!menuEl.hidden)setExportMenuOpen(false);
+    });
+   }
+  }
 
   document.getElementById('fpSelectPageCb').addEventListener('change',e=>{
    const checked=e.target.checked;
@@ -301,8 +330,9 @@ function initContactDetailsLayout() {
    document.querySelectorAll('#contactList .expert-select-cb').forEach(cb=>{cb.checked=false;});
    syncExportSelectionUi();
   });
-  document.getElementById('fpExportExcelBtn').addEventListener('click',()=>startBatchExport('excel').catch(err=>showStatus(err.message,'error')));
-  document.getElementById('fpExportCvBtn').addEventListener('click',()=>startBatchExport('cv').catch(err=>showStatus(err.message,'error')));
+  document.getElementById('fpExportExcelBtn').addEventListener('click',()=>{setExportMenuOpen(false);startBatchExport('excel').catch(err=>showStatus(err.message,'error'));});
+  document.getElementById('fpExportCvBtn').addEventListener('click',()=>{setExportMenuOpen(false);startBatchExport('cv').catch(err=>showStatus(err.message,'error'));});
+  document.getElementById('fpExportPubPatentBtn').addEventListener('click',()=>{setExportMenuOpen(false);startBatchExport('pub_patent').catch(err=>showStatus(err.message,'error'));});
   return bar;
  }
 
@@ -979,24 +1009,52 @@ function initContactDetailsLayout() {
   }
  }
 
- async function downloadExportFile(url,payload,fallbackName){
-  const prefix=typeof contextPath==='string'?contextPath:'';
-  const requestUrl=url.startsWith('/')?`${prefix}${url}`:url;
-  const response=await fetch(requestUrl,{
-   method:'POST',
-   credentials:'same-origin',
-   headers:{'Content-Type':'application/json'},
-   body:JSON.stringify(payload)
-  });
-  if(!response.ok){
-   let message=`导出失败 (HTTP ${response.status})`;
-   const text=await response.text().catch(()=>'');
-   if(text){
-    try{const data=JSON.parse(text);if(data&&data.message)message=data.message;}catch(_e){message=text;}
-   }
-   throw new Error(message);
+ const EXPORT_MODE_META={
+  excel:{
+   jobType:'EXCEL',
+   label:'专家总表 Excel',
+   preflightUrl:'/api/experts/export/excel/preflight',
+   syncUrl:'/api/experts/export/excel',
+   fallbackName:'专家总表.xlsx',
+   preflightTitle:'导出 Excel 前置检查',
+   confirmLabel:'忽略未有序号专家，继续导出',
+   ariaLabel:'导出 Excel 确认',
+   doneMessage:'专家总表 Excel 已导出'
+  },
+  cv:{
+   jobType:'DESENSITIZED_CV',
+   label:'脱敏简历',
+   preflightUrl:'/api/experts/export/desensitized-cv/preflight',
+   syncUrl:'/api/experts/export/desensitized-cv',
+   fallbackName:'脱敏简历.zip',
+   preflightTitle:'导出脱敏简历前置检查',
+   confirmLabel:'忽略未就绪专家，继续导出',
+   ariaLabel:'导出脱敏简历确认',
+   doneMessage:'脱敏简历压缩包已导出'
+  },
+  pub_patent:{
+   jobType:'PUBLICATION_PATENT',
+   label:'论文专利清单',
+   preflightUrl:'/api/experts/export/publication-patent/preflight',
+   syncUrl:'/api/experts/export/publication-patent',
+   fallbackName:'论文专利清单.zip',
+   preflightTitle:'导出论文专利清单前置检查',
+   confirmLabel:'忽略未就绪专家，继续导出',
+   ariaLabel:'导出论文专利清单确认',
+   doneMessage:'论文专利清单压缩包已导出'
   }
-  const cd=response.headers.get('Content-Disposition')||'';
+ };
+
+ function formatExportBytes(bytes){
+  const n=Number(bytes);
+  if(!Number.isFinite(n)||n<0)return '';
+  if(n<1024)return `${n} B`;
+  if(n<1024*1024)return `${(n/1024).toFixed(1)} KB`;
+  return `${(n/(1024*1024)).toFixed(2)} MB`;
+ }
+
+ function parseExportFileName(response,fallbackName){
+  const cd=(response&&response.headers&&typeof response.headers.get==='function'?response.headers.get('Content-Disposition'):'')||'';
   let fileName=fallbackName;
   const utfMatch=cd.match(/filename\*=UTF-8''([^;]+)/i);
   if(utfMatch)fileName=decodeURIComponent(utfMatch[1]);
@@ -1004,7 +1062,10 @@ function initContactDetailsLayout() {
    const plainMatch=cd.match(/filename="?([^";]+)"?/i);
    if(plainMatch)fileName=plainMatch[1];
   }
-  const blob=await response.blob();
+  return fileName;
+ }
+
+ function triggerBlobDownload(blob,fileName){
   const objectUrl=URL.createObjectURL(blob);
   const link=document.createElement('a');
   link.href=objectUrl;
@@ -1013,6 +1074,157 @@ function initContactDetailsLayout() {
   link.click();
   link.remove();
   URL.revokeObjectURL(objectUrl);
+ }
+
+ async function readResponseBlobWithProgress(response,totalBytesHint,onProgress){
+  const headerLen=Number((response&&response.headers&&typeof response.headers.get==='function'?response.headers.get('Content-Length'):0)||0);
+  const total=headerLen>0?headerLen:(Number(totalBytesHint)||0);
+  if(response&&response.body&&typeof response.body.getReader==='function'&&typeof Blob==='function'){
+   const reader=response.body.getReader();
+   const chunks=[];
+   let loaded=0;
+   while(true){
+    const step=await reader.read();
+    if(step.done)break;
+    if(step.value){
+     chunks.push(step.value);
+     loaded+=step.value.byteLength||step.value.length||0;
+     if(onProgress)onProgress(loaded,total);
+    }
+   }
+   const mime=(response.headers&&typeof response.headers.get==='function'?response.headers.get('Content-Type'):'')||'application/octet-stream';
+   return new Blob(chunks,{type:mime});
+  }
+  const blob=await response.blob();
+  if(onProgress){
+   const size=Number((blob&&blob.size)||total||0);
+   onProgress(size,size);
+  }
+  return blob;
+ }
+
+ async function downloadExportFile(url,payload,fallbackName,options){
+  const prefix=typeof contextPath==='string'?contextPath:'';
+  const requestUrl=url.startsWith('/')?`${prefix}${url}`:url;
+  const method=(options&&options.method)||'POST';
+  const fetchOpts={method,credentials:'same-origin'};
+  if(method!=='GET'){
+   fetchOpts.headers={'Content-Type':'application/json'};
+   fetchOpts.body=JSON.stringify(payload||{});
+  }
+  const response=await fetch(requestUrl,fetchOpts);
+  if(!response.ok){
+   let message=`导出失败 (HTTP ${response.status})`;
+   const text=await response.text().catch(()=>'');
+   if(text){
+    try{const data=JSON.parse(text);if(data&&data.message)message=data.message;}catch(_e){message=text;}
+   }
+   throw new Error(message);
+  }
+  const fileName=parseExportFileName(response,fallbackName);
+  const blob=await readResponseBlobWithProgress(response,options&&options.totalBytesHint,options&&options.onProgress);
+  triggerBlobDownload(blob,fileName);
+  return {fileName,blob,size:Number((blob&&blob.size)||(options&&options.totalBytesHint)||0)};
+ }
+
+ function createExportProgressModal(mode,totalSelected){
+  const meta=EXPORT_MODE_META[mode]||EXPORT_MODE_META.excel;
+  const dialog=document.createElement('dialog');
+  dialog.className='em-upload-dialog fp-export-dialog fp-export-progress-dialog';
+  dialog.setAttribute('aria-label',`导出进度 - ${meta.label}`);
+  dialog.innerHTML=
+   '<div class="fp-export-progress-shell">'
+   +`<header class="em-upload-head"><div class="em-upload-title"><h3>正在导出${escapeHtml(meta.label)}</h3>`
+   +`<span class="em-upload-subtitle" data-exp-sub>已选 ${totalSelected} 位专家</span></div>`
+   +'<button class="modal-close-btn" type="button" aria-label="关闭" data-exp-close>✕</button></header>'
+   +'<div class="em-upload-body fp-export-progress-body">'
+   +'<div class="fp-export-progress-top">'
+   +'<span class="fp-export-phase" data-exp-phase>准备中…</span>'
+   +'<span class="fp-export-pct" data-exp-pct>0%</span>'
+   +'</div>'
+   +'<div class="fp-export-bar-track"><div class="fp-export-bar-fill is-indeterminate" data-exp-fill style="width:0%"></div></div>'
+   +'<div class="fp-export-detail" data-exp-detail>正在提交导出任务…</div>'
+   +'<div class="fp-export-current" data-exp-current hidden></div>'
+   +'<span class="ec-error" role="alert" data-exp-error hidden></span>'
+   +'</div>'
+   +'<footer class="em-upload-actions">'
+   +'<button class="button" type="button" data-exp-redownload hidden>再次下载</button>'
+   +'<button class="button primary" type="button" data-exp-done>关闭</button>'
+   +'</footer>'
+   +'</div>';
+  document.body.appendChild(dialog);
+  let closed=false;
+  let onCloseCb=null;
+  const close=()=>{
+   if(closed)return;
+   closed=true;
+   if(onCloseCb)onCloseCb();
+   dialog.close();
+   dialog.remove();
+  };
+  const closeBtn=dialog.querySelector('[data-exp-close]');
+  const doneBtn=dialog.querySelector('[data-exp-done]');
+  const redownloadBtn=dialog.querySelector('[data-exp-redownload]');
+  const phaseEl=dialog.querySelector('[data-exp-phase]');
+  const pctEl=dialog.querySelector('[data-exp-pct]');
+  const fillEl=dialog.querySelector('[data-exp-fill]');
+  const detailEl=dialog.querySelector('[data-exp-detail]');
+  const currentEl=dialog.querySelector('[data-exp-current]');
+  const errEl=dialog.querySelector('[data-exp-error]');
+  const subEl=dialog.querySelector('[data-exp-sub]');
+  if(closeBtn)closeBtn.addEventListener('click',close);
+  if(doneBtn)doneBtn.addEventListener('click',close);
+  dialog.addEventListener('cancel',e=>{e.preventDefault();close();});
+  dialog.showModal();
+  return {
+   dialog,
+   isClosed:()=>closed,
+   close,
+   onClose:fn=>{onCloseCb=fn;},
+   setSubtitle:text=>{if(subEl)subEl.textContent=text||'';},
+   setState:({phase,percent,indeterminate,detail,current,error,done,redownloadHandler})=>{
+    if(closed)return;
+    if(phase!=null&&phaseEl)phaseEl.textContent=phase;
+    if(indeterminate){
+     if(pctEl)pctEl.textContent='处理中';
+     if(fillEl){fillEl.classList.add('is-indeterminate');fillEl.style.width='35%';}
+    }else if(typeof percent==='number'){
+     const clamped=Math.max(0,Math.min(100,Math.round(percent)));
+     if(pctEl)pctEl.textContent=`${clamped}%`;
+     if(fillEl){fillEl.classList.remove('is-indeterminate');fillEl.style.width=`${clamped}%`;}
+    }
+    if(detail!=null&&detailEl)detailEl.textContent=detail;
+    if(currentEl){
+     if(current){currentEl.textContent=current;currentEl.hidden=false;}
+     else{currentEl.textContent='';currentEl.hidden=true;}
+    }
+    if(errEl){
+     if(error){errEl.textContent=error;errEl.hidden=false;}
+     else{errEl.textContent='';errEl.hidden=true;}
+    }
+    if(fillEl){
+     fillEl.classList.toggle('is-done',Boolean(done&&!error));
+     fillEl.classList.toggle('is-error',Boolean(error));
+    }
+    if(redownloadBtn){
+     if(redownloadHandler){
+      redownloadBtn.hidden=false;
+      redownloadBtn.onclick=redownloadHandler;
+     }else{
+      redownloadBtn.hidden=true;
+      redownloadBtn.onclick=null;
+     }
+    }
+    if(doneBtn)doneBtn.textContent=done?'完成':'后台继续并关闭';
+   }
+  };
+ }
+
+ function waitExportPollDelay(ms){
+  return new Promise(resolve=>{
+   if(typeof setTimeout==='function')setTimeout(resolve,ms);
+   else resolve();
+  });
  }
 
  function jumpToExpertFromExport(item){
@@ -1027,12 +1239,13 @@ function initContactDetailsLayout() {
  }
 
  function openExportPreflightDialog(mode,preflight,expertIds){
+  const meta=EXPORT_MODE_META[mode]||EXPORT_MODE_META.excel;
   const isExcel=mode==='excel';
   const missing=isExcel?(preflight.missingSerialExperts||[]):(preflight.skippedExperts||[]);
   const readyCount=isExcel?(Number(preflight.existingSerialCount||0)+Number(preflight.willAutoAssignCount||0)):Number(preflight.readyExpertCount||0);
   const dialog=document.createElement('dialog');
   dialog.className='em-upload-dialog fp-export-dialog';
-  dialog.setAttribute('aria-label',isExcel?'导出 Excel 确认':'导出脱敏简历确认');
+  dialog.setAttribute('aria-label',meta.ariaLabel);
   const rowsHtml=missing.map((item,idx)=>
    `<div class="fp-export-missing-row" data-missing-idx="${idx}">`
    +'<div class="fp-export-missing-main">'
@@ -1045,7 +1258,7 @@ function initContactDetailsLayout() {
   ).join('');
   dialog.innerHTML=
    '<form>'
-   +`<header class="em-upload-head"><div class="em-upload-title"><h3>${isExcel?'导出 Excel 前置检查':'导出脱敏简历前置检查'}</h3>`
+   +`<header class="em-upload-head"><div class="em-upload-title"><h3>${escapeHtml(meta.preflightTitle)}</h3>`
    +`<span class="em-upload-subtitle">已选 ${preflight.totalSelected} 人，可导出 ${readyCount} 人，以下 ${missing.length} 人信息缺失：</span></div>`
    +'<button class="modal-close-btn" type="button" aria-label="关闭">×</button></header>'
    +'<div class="em-upload-body">'
@@ -1054,7 +1267,7 @@ function initContactDetailsLayout() {
    +'</div>'
    +'<footer class="em-upload-actions">'
    +'<button class="button" type="button" data-export-cancel>先去补全</button>'
-   +`<button class="button primary" type="submit" ${readyCount===0?'disabled':''}>${isExcel?'忽略未有序号专家，继续导出':'忽略未就绪专家，继续导出'}</button>`
+   +`<button class="button primary" type="submit" ${readyCount===0?'disabled':''}>${escapeHtml(meta.confirmLabel)}</button>`
    +'</footer>'
    +'</form>';
   document.body.appendChild(dialog);
@@ -1076,27 +1289,140 @@ function initContactDetailsLayout() {
    e.preventDefault();
    submitBtn.disabled=true;
    errEl.hidden=true;
+   close();
    try{
     await performExportDownload(mode,expertIds,true);
-    close();
    }catch(err){
-    errEl.textContent=err.message||'导出失败';
-    errEl.hidden=false;
-    submitBtn.disabled=readyCount===0;
+    showStatus((err&&err.message)||'导出失败','error');
    }
   });
   dialog.showModal();
  }
 
  async function performExportDownload(mode,expertIds,ignore){
-  if(mode==='excel'){
-   await downloadExportFile('/api/experts/export/excel',{expertIds,ignoreMissingSerial:ignore},'专家总表.xlsx');
-   showStatus('专家总表 Excel 已导出','ok');
-  }else{
-   await downloadExportFile('/api/experts/export/desensitized-cv',{expertIds,ignoreIncomplete:ignore},'脱敏简历.zip');
-   showStatus('脱敏简历压缩包已导出','ok');
+  const meta=EXPORT_MODE_META[mode]||EXPORT_MODE_META.excel;
+  const payload=mode==='excel'
+   ?{type:meta.jobType,expertIds,ignoreMissingSerial:Boolean(ignore)}
+   :{type:meta.jobType,expertIds,ignoreIncomplete:Boolean(ignore)};
+  const progressModal=createExportProgressModal(mode,expertIds.length);
+  try{
+   let created=null;
+   try{
+    created=await api('/api/experts/export/jobs',{method:'POST',body:JSON.stringify(payload)});
+   }catch(createErr){
+    const msg=String((createErr&&createErr.message)||'');
+    if(createErr&&createErr.status===404||msg.includes('404')){
+     created=null;
+    }else{
+     throw createErr;
+    }
+   }
+
+   if(!created||!created.jobId){
+    progressModal.setState({phase:`正在生成${meta.label}…`,indeterminate:true,detail:'正在打包并下载，请稍候…'});
+    const syncPayload=mode==='excel'?{expertIds,ignoreMissingSerial:Boolean(ignore)}:{expertIds,ignoreIncomplete:Boolean(ignore)};
+    const downloaded=await downloadExportFile(meta.syncUrl,syncPayload,meta.fallbackName,{
+     method:'POST',
+     onProgress:(loaded,total)=>{
+      if(total>0){
+       const pct=Math.min(100,Math.round((loaded/total)*100));
+       progressModal.setState({phase:'正在下载文件',percent:pct,detail:`已下载 ${formatExportBytes(loaded)} / ${formatExportBytes(total)}`});
+      }else if(loaded>0){
+       progressModal.setState({phase:'正在下载文件',indeterminate:true,detail:`已接收 ${formatExportBytes(loaded)}`});
+      }
+     }
+    });
+    const sizeText=downloaded.size>0?`（${formatExportBytes(downloaded.size)}）`:'';
+    progressModal.setState({phase:'导出完成',percent:100,detail:`已触发下载：${downloaded.fileName}${sizeText}`,done:true});
+    showStatus(meta.doneMessage,'ok');
+    refreshListSerialBadges();
+    return;
+   }
+
+   let job=created;
+   const applyJobState=snapshot=>{
+    const total=Number(snapshot.totalCount||0);
+    const doneCount=Number(snapshot.processedCount||0);
+    const isProcessing=snapshot.status==='PROCESSING';
+    const isCompleted=snapshot.status==='COMPLETED';
+    const detail=total>0
+     ?`进度：${doneCount} / ${total} 位专家`
+     :(snapshot.phaseLabel||'处理中…');
+    progressModal.setState({
+     phase:snapshot.phaseLabel||(isProcessing?`正在导出${meta.label}`:'准备中…'),
+     percent:isProcessing||isCompleted?Number(snapshot.percent||0):undefined,
+     indeterminate:!isProcessing&&!isCompleted,
+     detail,
+     current:snapshot.currentItem?`当前处理：${snapshot.currentItem}`:''
+    });
+   };
+   applyJobState(job);
+
+   let pollGuard=0;
+   while(job.status!=='COMPLETED'&&job.status!=='FAILED'){
+    if(progressModal.isClosed())return;
+    pollGuard+=1;
+    if(pollGuard>900)throw new Error('导出超时，请缩小选择范围后重试');
+    await waitExportPollDelay(350);
+    if(progressModal.isClosed())return;
+    job=await api(`/api/experts/export/jobs/${encodeURIComponent(job.jobId)}`);
+    applyJobState(job);
+   }
+
+   if(job.status==='FAILED'){
+    throw new Error(job.errorMessage||'导出失败');
+   }
+
+   const downloadUrl=`/api/experts/export/jobs/${encodeURIComponent(job.jobId)}/download`;
+   const targetName=job.fileName||meta.fallbackName;
+   const totalBytes=Number(job.fileSize||0);
+   progressModal.setState({
+    phase:'打包完成，正在下载文件',
+    percent:totalBytes>0?0:100,
+    indeterminate:totalBytes===0,
+    detail:totalBytes>0?`文件大小 ${formatExportBytes(totalBytes)}，正在传输…`:'正在保存文件…',
+    current:''
+   });
+
+   const runDownload=()=>downloadExportFile(downloadUrl,null,targetName,{
+    method:'GET',
+    totalBytesHint:totalBytes,
+    onProgress:(loaded,total)=>{
+     if(total>0){
+      const pct=Math.min(100,Math.round((loaded/total)*100));
+      progressModal.setState({
+       phase:'正在下载文件',
+       percent:pct,
+       detail:`已下载 ${formatExportBytes(loaded)} / ${formatExportBytes(total)}`
+      });
+     }else if(loaded>0){
+      progressModal.setState({
+       phase:'正在下载文件',
+       indeterminate:true,
+       detail:`已下载 ${formatExportBytes(loaded)}`
+      });
+     }
+    }
+   });
+
+   const downloaded=await runDownload();
+   const finalSize=downloaded.size||totalBytes;
+   const sizeLabel=finalSize>0?`（${formatExportBytes(finalSize)}）`:'';
+   progressModal.setState({
+    phase:'导出完成',
+    percent:100,
+    detail:`已保存：${downloaded.fileName}${sizeLabel}`,
+    current:'',
+    done:true,
+    redownloadHandler:()=>{runDownload().catch(err=>showStatus((err&&err.message)||'重新下载失败','error'));}
+   });
+   showStatus(meta.doneMessage,'ok');
+   refreshListSerialBadges();
+  }catch(err){
+   const message=(err&&err.message)||'导出失败';
+   progressModal.setState({phase:'导出失败',percent:0,detail:'请查看下方错误原因后重试',current:'',error:message,done:true});
+   throw err;
   }
-  refreshListSerialBadges();
  }
 
  async function startBatchExport(mode){
@@ -1104,13 +1430,13 @@ function initContactDetailsLayout() {
    showStatus('请先勾选要导出的专家','warn');
    return;
   }
+  const meta=EXPORT_MODE_META[mode]||EXPORT_MODE_META.excel;
   const expertIds=Array.from(selectedExperts.keys());
-  const btn=document.getElementById(mode==='excel'?'fpExportExcelBtn':'fpExportCvBtn');
-  const prevText=btn?btn.textContent:'';
-  if(btn){btn.disabled=true;btn.textContent='检查中…';}
+  const menuBtn=document.getElementById('fpExportMenuBtn');
+  const prevText=menuBtn?menuBtn.textContent:'导出 ▾';
+  if(menuBtn){menuBtn.disabled=true;menuBtn.textContent='检查中…';}
   try{
-   const preflightUrl=mode==='excel'?'/api/experts/export/excel/preflight':'/api/experts/export/desensitized-cv/preflight';
-   const preflight=await api(preflightUrl,{method:'POST',body:JSON.stringify({expertIds})});
+   const preflight=await api(meta.preflightUrl,{method:'POST',body:JSON.stringify({expertIds})});
    const missing=mode==='excel'?(preflight.missingSerialExperts||[]):(preflight.skippedExperts||[]);
    if(missing.length>0){
     openExportPreflightDialog(mode,preflight,expertIds);
@@ -1118,7 +1444,7 @@ function initContactDetailsLayout() {
    }
    await performExportDownload(mode,expertIds,false);
   }finally{
-   if(btn){btn.disabled=false;if(prevText)btn.textContent=prevText;}
+   if(menuBtn){menuBtn.disabled=false;menuBtn.textContent=prevText||'导出 ▾';}
   }
  }
 

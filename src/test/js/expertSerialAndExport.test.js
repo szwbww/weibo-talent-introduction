@@ -201,8 +201,11 @@ describe("expert serial number, cross-page select-all & batch export UI", () => 
             "fpExportBar",
             "fpSelectPageCb",
             "fpSelectAllMatchingBtn",
+            "fpExportMenuBtn",
+            "fpExportMenu",
             "fpExportExcelBtn",
             "fpExportCvBtn",
+            "fpExportPubPatentBtn",
             "/api/experts/export/matching-experts",
             "/api/experts/serial-numbers/batch-query",
             "/api/experts/serial-numbers",
@@ -210,6 +213,9 @@ describe("expert serial number, cross-page select-all & batch export UI", () => 
             "/api/experts/export/excel",
             "/api/experts/export/desensitized-cv/preflight",
             "/api/experts/export/desensitized-cv",
+            "/api/experts/export/publication-patent/preflight",
+            "/api/experts/export/publication-patent",
+            "/api/experts/export/jobs",
             "忽略未有序号专家，继续导出",
             "忽略未就绪专家，继续导出",
             "先去补全"
@@ -350,6 +356,42 @@ describe("expert serial number, cross-page select-all & batch export UI", () => 
                         ]
                     };
                 }
+                if (url === "/api/experts/export/publication-patent/preflight") {
+                    return {
+                        totalSelected: 60,
+                        readyExpertCount: 60,
+                        readyFileCount: 60,
+                        willAutoAssignCount: 0,
+                        skippedExperts: []
+                    };
+                }
+                if (url === "/api/experts/export/jobs") {
+                    const body = JSON.parse(opts.body);
+                    return {
+                        jobId: `job-${body.type.toLowerCase()}`,
+                        type: body.type,
+                        status: "PROCESSING",
+                        phaseLabel: body.type === "EXCEL" ? "正在生成专家总表" : "正在打包论文专利清单",
+                        processedCount: 30,
+                        totalCount: 60,
+                        percent: 50,
+                        currentItem: "A2000 Expert 1"
+                    };
+                }
+                if (url.startsWith("/api/experts/export/jobs/")) {
+                    const isPub = url.includes("publication_patent");
+                    return {
+                        jobId: url.split("/").pop(),
+                        type: isPub ? "PUBLICATION_PATENT" : "EXCEL",
+                        status: "COMPLETED",
+                        phaseLabel: "打包完成，准备下载",
+                        processedCount: 60,
+                        totalCount: 60,
+                        percent: 100,
+                        fileName: isPub ? "论文专利清单_20261230.zip" : "专家总表_20261230.xlsx",
+                        fileSize: 2048
+                    };
+                }
                 return {};
             }
         };
@@ -377,18 +419,41 @@ describe("expert serial number, cross-page select-all & batch export UI", () => 
         assert.strictEqual(doc.getElementById("fpExportSelectedCount").textContent, "已选 60 人");
         assert.strictEqual(contactList.children[0].querySelector(".expert-select-cb").checked, true);
 
+        const menuBtn = doc.getElementById("fpExportMenuBtn");
+        const menuEl = doc.getElementById("fpExportMenu");
+        assert.ok(menuBtn && menuEl && menuEl.hidden === true, "unified export dropdown must start closed");
+        menuBtn.dispatchEvent({ type: "click", stopPropagation() {} });
+        assert.strictEqual(menuEl.hidden, false, "clicking export dropdown opens menu");
+
         doc.getElementById("fpExportExcelBtn").click();
         await flush();
+        assert.strictEqual(menuEl.hidden, true, "selecting an export option closes menu");
         const dialog = doc.body.children.find((el) => el.tagName === "DIALOG");
         assert.ok(dialog && dialog.open === true, "preflight dialog must open");
         assert.ok(dialog.innerHTML.includes("忽略未有序号专家，继续导出"));
 
         dialog.querySelector("form").dispatchEvent({ type: "submit", preventDefault() {} });
         await flush();
-        assert.strictEqual(fetchCalls.length, 1);
-        assert.strictEqual(fetchCalls[0].url, "/talent/api/experts/export/excel");
-        assert.strictEqual(JSON.parse(fetchCalls[0].opts.body).ignoreMissingSerial, true);
         assert.strictEqual(dialog.open, false);
+        const jobCreateCall = apiCalls.find((c) => c.url === "/api/experts/export/jobs");
+        assert.ok(jobCreateCall, "must create async export job");
+        assert.strictEqual(JSON.parse(jobCreateCall.opts.body).type, "EXCEL");
+        assert.strictEqual(JSON.parse(jobCreateCall.opts.body).ignoreMissingSerial, true);
+        assert.strictEqual(fetchCalls.length, 1);
+        assert.strictEqual(fetchCalls[0].url, "/talent/api/experts/export/jobs/job-excel/download");
+        assert.strictEqual(fetchCalls[0].opts.method, "GET");
+
+        const progressDialog = doc.body.children.find((el) => el.tagName === "DIALOG" && el.className.includes("fp-export-progress-dialog"));
+        assert.ok(progressDialog && progressDialog.open === true, "export progress dialog must remain open showing completion");
+        assert.strictEqual(progressDialog.querySelector("[data-exp-pct]").textContent, "100%");
+        assert.strictEqual(progressDialog.querySelector("[data-exp-redownload]").hidden, false, "re-download button must appear on completion");
+        progressDialog.querySelector("[data-exp-done]").click();
+
+        doc.getElementById("fpExportPubPatentBtn").click();
+        await flush();
+        assert.ok(apiCalls.some((c) => c.url === "/api/experts/export/publication-patent/preflight"), "must call publication-patent preflight");
+        assert.strictEqual(fetchCalls.length, 2);
+        assert.strictEqual(fetchCalls[1].url, "/talent/api/experts/export/jobs/job-publication_patent/download");
 
         filterGroup.dispatchEvent({ type: "change", target: statusEl });
         assert.strictEqual(doc.getElementById("fpExportSelectedCount").textContent, "已选 0 人");
