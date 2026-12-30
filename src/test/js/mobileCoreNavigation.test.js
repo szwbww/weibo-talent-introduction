@@ -58,8 +58,8 @@ function contact(id) { return {contact: {id, expertName: id, expertEmail: id + '
 test('one menu source, ten options, mailbox reset once, invalid values ignored', () => {
     const {s, els, tabs, calls} = setup();
     s.bindMobileCoreNavigation(); s.bindMobileCoreNavigation();
-    assert.equal(tabs.length, 11);
-    assert.equal(els['#mobileCoreView'].children.length, 11);
+    assert.equal(tabs.length, 12);
+    assert.equal(els['#mobileCoreView'].children.length, 12);
     els['#mobileCoreView'].value = 'mailbox';
     els['#mobileCoreView'].listeners.change();
     assert.deepEqual(calls, ['clear-focus', 'mailbox']);

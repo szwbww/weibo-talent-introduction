@@ -595,6 +595,7 @@ const viewMeta = {
     mailbox: ["收发件箱", "查看所有已激活邮箱账号的收发记录，含待处理来信与标签筛选。"],
     "meeting-calendar": ["会议日历", "按北京时间的会议排期月历与列表，支持新增、改期与取消。"],
     settlement: ["对账结算", "按周或按月核算员工会议费与材料提成明细，支持备注、排除顺延与导出 Excel。"],
+    enterprises: ["企业库", "管理合作企业档案、标签与双类词云，支持按省市区与标签筛选及 Excel 导入导出。"],
     "inbound-summary": ["来信汇总", "按标签汇总来信、查看往来记录与标签统计。"],
     "ai-training": ["AI 回复训练", "导入提炼 QA、配置提示词与约束，用历史邮件模拟 AI 回复效果。"],
     tasks: ["任务记录", "统一查看后台任务进度、执行结果和日志。"]
@@ -5488,6 +5489,7 @@ function bindMobileCoreNavigation() {
             // S-3：reader 的手机下拉只有「收发件箱」一个业务入口；受限管理员只有专家列表/收发件箱/会议日历。
             if (typeof isMailReadOnlyMode === "function" && isMailReadOnlyMode() && tab.dataset.view !== "mailbox") return;
             if (typeof isRestrictedAdminMode === "function" && isRestrictedAdminMode() && !RESTRICTED_ADMIN_VIEWS.has(tab.dataset.view)) return;
+            if (tab.dataset.view === "enterprises" && state.authIdentity && state.authIdentity !== "admin:admin") return;
             const option = document.createElement("option");
             option.value = tab.dataset.view;
             option.textContent = viewMeta[tab.dataset.view][0];
@@ -5583,6 +5585,7 @@ function setView(view) {
     // I-1：reader 只能停留在收发件箱，任何 tab/任务钻取都不能切换业务视图。
     if (typeof isMailReadOnlyMode === "function" && isMailReadOnlyMode() && view !== "mailbox") return;
     if (typeof isRestrictedAdminMode === "function" && isRestrictedAdminMode() && !RESTRICTED_ADMIN_VIEWS.has(view)) return;
+    if (view === "enterprises" && state.authIdentity && state.authIdentity !== "admin:admin") return;
     if (!Object.prototype.hasOwnProperty.call(viewMeta, view)) return;
     const sequence = setView.draftNavigationSequence = (setView.draftNavigationSequence || 0) + 1;
     const applyView = () => {
@@ -5679,6 +5682,7 @@ async function refreshCurrentView() {
         ]);
         if (state.view === "meeting-calendar") await loadMeetingCalendar();
         if (state.view === "settlement") await loadSettlementView();
+        if (state.view === "enterprises") await loadEnterprisesView();
         if (state.view === "inbound-summary") await loadInboundSummary();
         if (state.view === "ai-training") await loadAiTraining();
         if (state.view === "tasks") await loadTasks();
@@ -5703,6 +5707,23 @@ async function loadSettlementView() {
         await settlementController.init();
     } else {
         await settlementController.loadStatement();
+    }
+}
+
+let enterprisesController = null;
+async function loadEnterprisesView() {
+    if (state.authIdentity && state.authIdentity !== "admin:admin") return;
+    if (typeof window === "undefined" || !window.EnterpriseView) return;
+    if (!enterprisesController) {
+        enterprisesController = window.EnterpriseView.createController({
+            api,
+            notify: (msg, type) => showStatus(msg, type),
+            basePath: contextPath,
+            getContainer: () => $("#enterprisesRoot")
+        });
+        await enterprisesController.init();
+    } else {
+        await enterprisesController.loadList();
     }
 }
 
@@ -22240,6 +22261,16 @@ function startAuthenticatedApp(username, mailReadOnly, role) {
     state.authIdentity = identity;
     const archiveButton = $("#expertArchiveListBtn");
     if (archiveButton) archiveButton.hidden = identity !== "admin:admin";
+    const isSuperAdmin = identity === "admin:admin";
+    const enterprisesNavTab = $('.nav-tab[data-view="enterprises"]');
+    if (enterprisesNavTab) enterprisesNavTab.hidden = !isSuperAdmin;
+    const mobileCoreMenu = $("#mobileCoreView");
+    if (mobileCoreMenu && !isSuperAdmin && typeof mobileCoreMenu.querySelectorAll === "function") {
+        mobileCoreMenu.querySelectorAll('option[value="enterprises"]').forEach((opt) => opt.remove());
+    }
+    if (!isSuperAdmin && state.view === "enterprises") {
+        state.view = "mailbox";
+    }
     $("#loginOverlay").hidden = true;
     $("#changePasswordOverlay").hidden = true;
     const userDisplay = $("#currentUserDisplay");
@@ -22308,6 +22339,11 @@ function stopAuthenticatedApp() {
         if (document.body && document.body.dataset) delete document.body.dataset.restrictedAdmin;
     }
     appStarted = false;
+    const enterprisesNavTab = $('.nav-tab[data-view="enterprises"]');
+    if (enterprisesNavTab) enterprisesNavTab.hidden = true;
+    if (typeof enterprisesController !== "undefined" && enterprisesController && typeof enterprisesController.reset === "function") {
+        enterprisesController.reset();
+    }
     const shell = $(".app-shell");
     if (shell) {
         shell.style.display = "none";

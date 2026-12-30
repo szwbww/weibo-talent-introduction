@@ -599,7 +599,7 @@ describe("task activity center static contract", () => {
         assert.ok(htmlSource.includes('<header class="topnav task-center-nav">'));
         assert.ok(htmlSource.includes('<div class="topbar-actions task-center-actions">'));
         const navRegion = htmlSource.slice(htmlSource.indexOf('<nav class="nav-tabs"'), htmlSource.indexOf("</header>"));
-        assert.strictEqual((navRegion.match(/data-view="/g) || []).length, 11,
+        assert.strictEqual((navRegion.match(/data-view="/g) || []).length, 12,
             "all navigation entries must survive the new header classes");
         assert.ok(navRegion.includes('class="nav-tab logout-btn" id="logoutBtn"'), "logout stays");
         assert.ok(navRegion.includes('id="currentUserDisplay"'), "the user name stays");

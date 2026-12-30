@@ -200,12 +200,15 @@ class FlywayMigrationIntegrationTest {
     }
 
     @Test
-    fun `fresh empty database reaches V191 and creates serial, role, and meeting confirmation columns`() {
+    fun `fresh empty database reaches V192 and creates serial, role, meeting confirmation, and enterprise tables`() {
         val flyway = flyway()
         flyway.clean()
         val result = flyway.migrate()
-        assertEquals("191", result.targetSchemaVersion)
+        assertEquals("192", result.targetSchemaVersion)
         connection().use { c ->
+            assertTrue(c.tableExists("enterprise"))
+            assertTrue(c.columnExists("enterprise", "province"))
+            assertTrue(c.columnExists("enterprise", "word_cloud_json"))
             assertTrue(c.columnExists("expert_manual_profile", "china_connections"))
             assertTrue(c.columnExists("mcp_grant", "prev_access_hash"))
             assertTrue(c.columnExists("mcp_grant", "prev_access_until"))
