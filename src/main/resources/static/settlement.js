@@ -8,7 +8,7 @@
     "use strict";
 
     const TIER_OPTIONS = [
-        { value: "NONE", label: "未达标 (¥0)" },
+        { value: "NONE", label: "未选择 (¥0)" },
         { value: "OTHER_ONLY", label: "除护照外材料 (¥100)" },
         { value: "PASSPORT_ONLY", label: "仅完整护照 (¥300)" },
         { value: "FULL_SET", label: "全套材料齐套 (¥500)" }
@@ -244,7 +244,7 @@
                     ? `<span class="settlement-chip passport">有纪要</span>`
                     : `<span class="settlement-chip muted">无纪要</span>`;
                 const decisionCell = isDraft
-                    ? `<select class="settlement-inline-select" data-action="meeting-decision" data-event-id="${m.meetingCalendarEventId}">
+                    ? `<select class="settlement-inline-select ${m.decision === "INCLUDED" ? "is-selected" : "is-unselected"}" data-action="meeting-decision" data-event-id="${m.meetingCalendarEventId}">
                         ${MEETING_DECISIONS.map((opt) => `<option value="${opt.value}"${opt.value === m.decision ? " selected" : ""}>${esc(opt.label)}</option>`).join("")}
                        </select>`
                     : `<span class="settlement-chip ${m.decision === "INCLUDED" ? "passport" : "muted"}">${esc(m.decisionLabel)}</span>`;
@@ -253,17 +253,17 @@
                     : `<span>${esc(m.note || "-")}</span>`;
                 return `
                     <tr class="${excludedClass}">
-                        <td>
+                        <td class="settlement-col-expert">
                             <div class="settlement-expert-name">${esc(m.expertName)}</div>
                             <div class="settlement-expert-email">${esc(m.expertEmail)}</div>
                         </td>
-                        <td>
+                        <td class="settlement-col-time">
                             <div>${esc(m.meetingStartsAtBeijing)} ~ ${esc((m.meetingEndsAtBeijing || "").slice(-5))}</div>
                             <div class="settlement-tags" style="margin-top:4px;">${minutesTag}${rolloverTag}</div>
                         </td>
-                        <td>${decisionCell}</td>
-                        <td class="settlement-money ${m.payableAmount === 0 ? "zero" : ""}">${formatMoney(m.payableAmount)}</td>
-                        <td>${noteCell}</td>
+                        <td class="settlement-col-tier">${decisionCell}</td>
+                        <td class="settlement-col-money settlement-money ${m.payableAmount === 0 ? "zero" : ""}">${formatMoney(m.payableAmount)}</td>
+                        <td class="settlement-col-note">${noteCell}</td>
                     </tr>
                 `;
             }).join("");
@@ -273,11 +273,11 @@
                     <table class="settlement-table">
                         <thead>
                             <tr>
-                                <th>专家</th>
-                                <th>会议时间（北京时间）</th>
-                                <th>计费状态</th>
-                                <th>应付金额</th>
-                                <th>备注</th>
+                                <th class="settlement-col-expert">专家</th>
+                                <th class="settlement-col-time">会议时间（北京时间）</th>
+                                <th class="settlement-col-tier">计费状态</th>
+                                <th class="settlement-col-money">应付金额</th>
+                                <th class="settlement-col-note">备注</th>
                             </tr>
                         </thead>
                         <tbody>${body}</tbody>
@@ -302,8 +302,9 @@
                 const matChips = (m.materialLabels || []).map((lbl) =>
                     `<span class="settlement-chip ${lbl === "护照" ? "passport" : ""}">${esc(lbl)}</span>`
                 ).join("");
+                const tierStateClass = m.confirmedTier && m.confirmedTier !== "NONE" ? "is-selected" : "is-unselected";
                 const tierCell = isDraft
-                    ? `<select class="settlement-inline-select" data-action="material-tier" data-contact-id="${m.expertContactId}" ${!m.included ? "disabled" : ""}>
+                    ? `<select class="settlement-inline-select ${tierStateClass}" data-action="material-tier" data-contact-id="${m.expertContactId}" ${!m.included ? "disabled" : ""}>
                         ${TIER_OPTIONS.map((opt) => `<option value="${opt.value}"${opt.value === m.confirmedTier ? " selected" : ""}>${esc(opt.label)}</option>`).join("")}
                        </select>`
                     : `<span>${esc(m.confirmedTierLabel)}</span>`;
@@ -313,27 +314,27 @@
                        </button>`
                     : `<span class="settlement-chip ${m.included ? "passport" : "rollover"}">${m.included ? "计入本期" : "已排除顺延"}</span>`;
                 const noteCell = isDraft
-                    ? `<input type="text" class="settlement-note-input" data-action="material-note" data-contact-id="${m.expertContactId}" value="${esc(m.note || "")}" placeholder="填写材料备注（如护照清晰度、缺项说明）" maxlength="500">`
+                    ? `<input type="text" class="settlement-note-input" data-action="material-note" data-contact-id="${m.expertContactId}" value="${esc(m.note || "")}" placeholder="填写材料备注（如护照清晰度、缺项）" maxlength="500">`
                     : `<span>${esc(m.note || "-")}</span>`;
                 const diffHint = m.previouslySettledAmount > 0 && m.included && m.payableAmount > 0
-                    ? `<div style="font-size:11px;color:#047857;">补差计算</div>`
+                    ? `<div class="settlement-diff-hint">补差计算</div>`
                     : "";
                 return `
                     <tr class="${excludedClass}">
-                        <td>
+                        <td class="settlement-col-expert">
                             <div class="settlement-expert-name">${esc(m.expertName)}</div>
                             <div class="settlement-expert-email">${esc(m.expertEmail)}</div>
                             <div class="settlement-tags" style="margin-top:4px;">${meetingBadge}${rolloverTag}</div>
                         </td>
-                        <td><div class="settlement-tags">${matChips || "-"}</div></td>
-                        <td>${tierCell}</td>
-                        <td class="settlement-money ${m.previouslySettledAmount === 0 ? "zero" : ""}">${formatMoney(m.previouslySettledAmount)}</td>
-                        <td>
+                        <td class="settlement-col-materials"><div class="settlement-tags">${matChips || "-"}</div></td>
+                        <td class="settlement-col-tier">${tierCell}</td>
+                        <td class="settlement-col-money settlement-money ${m.previouslySettledAmount === 0 ? "zero" : ""}">${formatMoney(m.previouslySettledAmount)}</td>
+                        <td class="settlement-col-money">
                             <div class="settlement-money ${m.payableAmount === 0 ? "zero" : ""}">${formatMoney(m.payableAmount)}</div>
                             ${diffHint}
                         </td>
-                        <td>${includeCell}</td>
-                        <td>${noteCell}</td>
+                        <td class="settlement-col-action">${includeCell}</td>
+                        <td class="settlement-col-note">${noteCell}</td>
                     </tr>
                 `;
             }).join("");
@@ -343,13 +344,13 @@
                     <table class="settlement-table">
                         <thead>
                             <tr>
-                                <th>专家</th>
-                                <th>已提交材料</th>
-                                <th>确认档位</th>
-                                <th>历史已结</th>
-                                <th>本期应付</th>
-                                <th>本期处理</th>
-                                <th>备注</th>
+                                <th class="settlement-col-expert">专家</th>
+                                <th class="settlement-col-materials">已提交材料</th>
+                                <th class="settlement-col-tier">确认档位</th>
+                                <th class="settlement-col-money">历史已结</th>
+                                <th class="settlement-col-money">本期应付</th>
+                                <th class="settlement-col-action">本期处理</th>
+                                <th class="settlement-col-note">备注</th>
                             </tr>
                         </thead>
                         <tbody>${body}</tbody>
@@ -421,7 +422,7 @@
                                 </button>
                             </div>
                             <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-                                <input type="text" class="settlement-note-input" style="width:240px;" data-action="statement-note" value="${esc(stmt.note || "")}" placeholder="账单总备注（回车或失焦保存）" maxlength="1000">
+                                <input type="text" class="settlement-note-input settlement-statement-note" data-action="statement-note" value="${esc(stmt.note || "")}" placeholder="账单总备注（回车或失焦保存）" maxlength="1000">
                             </div>
                         </div>
                         ${tableHtml}

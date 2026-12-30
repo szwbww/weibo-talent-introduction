@@ -47,7 +47,7 @@ enum class MeetingSettlementDecision(val label: String) {
 }
 
 enum class MaterialSettlementTier(val amount: Int, val label: String) {
-    NONE(0, "未达标 (¥0)"),
+    NONE(0, "未选择 (¥0)"),
     OTHER_ONLY(100, "除护照外材料 (¥100)"),
     PASSPORT_ONLY(300, "仅完整护照 (¥300)"),
     FULL_SET(500, "全套材料齐套 (¥500)");

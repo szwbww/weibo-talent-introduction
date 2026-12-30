@@ -130,20 +130,34 @@ class SettlementServiceTest {
         assertTrue(w51.meetings.first { it.meetingCalendarEventId == 101L }.hasMeetingMinutes)
         assertEquals(listOf(1L, 2L), w51.materials.map { it.expertContactId })
 
+        // Material commission must NOT be auto-selected by default
+        assertEquals(0, w51.materialCount)
+        assertEquals(0, w51.materialTotal)
+        val aliceInitial = w51.materials.first { it.expertContactId == 1L }
+        assertEquals("NONE", aliceInitial.confirmedTier)
+        assertEquals(0, aliceInitial.payableAmount)
+
         val bob = w51.materials.first { it.expertContactId == 2L }
         assertFalse(bob.hasMeeting)
-        assertEquals("OTHER_ONLY", bob.suggestedTier)
-        assertEquals(100, bob.payableAmount)
+        assertEquals("NONE", bob.confirmedTier)
+        assertEquals(0, bob.payableAmount)
 
         // Defer meeting 102 (rollover to next period), permanently exclude meeting 103 (no-show)
         service.updateMeetingItem(w51.id, 102L, UpdateSettlementMeetingRequest("DEFERRED", "顺延下周"), "admin")
         service.updateMeetingItem(w51.id, 103L, UpdateSettlementMeetingRequest("EXCLUDED", "专家爽约"), "admin")
 
+        // Operator explicitly selects Alice as PASSPORT_ONLY (300)
+        service.updateMaterialItem(
+            w51.id,
+            1L,
+            UpdateSettlementMaterialRequest("PASSPORT_ONLY", included = true, note = "护照清晰"),
+            "admin"
+        )
         // Exclude Bob's material in W51 so it rolls over to W52, with a note
         val w51AfterEdit = service.updateMaterialItem(
             w51.id,
             2L,
-            UpdateSettlementMaterialRequest("OTHER_ONLY", included = false, note = "下周再结"),
+            UpdateSettlementMaterialRequest("NONE", included = false, note = "下周再结"),
             "admin"
         )
         assertEquals(1, w51AfterEdit.meetingCount)
@@ -161,8 +175,8 @@ class SettlementServiceTest {
             service.updateMeetingItem(w51.id, 101L, UpdateSettlementMeetingRequest("EXCLUDED", null), "admin")
         }
 
-        // Now in W52: Alice adds CV -> FULL_SET (500), previouslySettled=300 -> diff=200
-        // Bob (excluded in W51) automatically rolls over to W52 with rolledOverFromPeriod=2026-W51
+        // Now in W52: Alice adds CV, starts unselected (NONE, payable=0), then operator selects FULL_SET (500) -> diff=200
+        // Bob (excluded in W51) automatically rolls over to W52 with rolledOverFromPeriod=2026-W51, starts unselected (NONE)
         // Meeting 102 (DEFERRED in W51) automatically rolls over to W52; Meeting 103 (EXCLUDED) does NOT
         Mockito.`when`(materialCoverageService.read("ANY")).thenReturn(
             MaterialCoverage(
@@ -174,10 +188,15 @@ class SettlementServiceTest {
             )
         )
 
-        val w52 = service.getOrSyncStatement("fyl", "WEEKLY", "2026-W52", "admin")
-        assertEquals(listOf(102L), w52.meetings.map { it.meetingCalendarEventId })
-        assertEquals("2026-W51", w52.meetings.single().rolledOverFromPeriod)
-        assertEquals(100, w52.meetingTotal)
+        val w52Initial = service.getOrSyncStatement("fyl", "WEEKLY", "2026-W52", "admin")
+        assertEquals(listOf(102L), w52Initial.meetings.map { it.meetingCalendarEventId })
+        assertEquals("2026-W51", w52Initial.meetings.single().rolledOverFromPeriod)
+        assertEquals(100, w52Initial.meetingTotal)
+        assertEquals(0, w52Initial.materialTotal)
+
+        // Operator selects tiers in W52
+        service.updateMaterialItem(w52Initial.id, 1L, UpdateSettlementMaterialRequest("FULL_SET", true, null), "admin")
+        val w52 = service.updateMaterialItem(w52Initial.id, 2L, UpdateSettlementMaterialRequest("OTHER_ONLY", true, null), "admin")
 
         val aliceW52 = w52.materials.first { it.expertContactId == 1L }
         assertEquals("FULL_SET", aliceW52.confirmedTier)

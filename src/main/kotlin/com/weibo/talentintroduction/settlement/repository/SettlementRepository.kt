@@ -384,7 +384,7 @@ class SettlementRepository(
             """
             SELECT * FROM settlement_material_item
              WHERE statement_id = :statementId
-             ORDER BY payable_amount DESC, expert_contact_id ASC
+             ORDER BY expert_contact_id ASC
             """.trimIndent(),
             MapSqlParameterSource("statementId", statementId),
             materialItemMapper

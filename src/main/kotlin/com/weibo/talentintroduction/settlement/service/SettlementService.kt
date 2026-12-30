@@ -414,7 +414,7 @@ class SettlementService internal constructor(
             val suggestedTier = MaterialSettlementTier.suggest(rawMats)
             val prevSettled = prevSettledMap[expert.expertContactId] ?: 0
             val existing = existingByContact[expert.expertContactId]
-            val confirmedTier = if (existing?.updatedBy != null) existing.confirmedTier else suggestedTier
+            val confirmedTier = if (existing?.updatedBy != null) existing.confirmedTier else MaterialSettlementTier.NONE
             val included = existing?.included ?: true
             val payable = if (included) maxOf(0, confirmedTier.amount - prevSettled) else 0
             val rolledFrom = excludedBeforeMap[expert.expertContactId]

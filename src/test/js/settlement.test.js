@@ -13,6 +13,14 @@ test("app.js loadSettlementView passes contextPath instead of undefined apiBaseP
     assert.ok(!snippet.includes("apiBasePath"));
 });
 
+test("TIER_OPTIONS starts with unselected NONE option and CSS fixes dark theme and row layout", () => {
+    assert.deepEqual(SettlementView.TIER_OPTIONS[0], { value: "NONE", label: "未选择 (¥0)" });
+    const css = fs.readFileSync(path.join(__dirname, "../../main/resources/static/settlement.css"), "utf8");
+    assert.ok(css.includes("flex-direction: row;"));
+    assert.ok(css.includes(':root[data-console-theme="dark"] .console-ui .settlement-kpi.accent'));
+    assert.ok(!css.includes("rgba(37, 99, 235, 0.06)"));
+});
+
 test("shiftPeriodKey shifts weekly and monthly keys accurately", () => {
     assert.equal(SettlementView.shiftPeriodKey("MONTHLY", "2026-12", 1), "2027-01");
     assert.equal(SettlementView.shiftPeriodKey("MONTHLY", "2026-01", -1), "2025-12");
