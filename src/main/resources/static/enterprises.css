@@ -573,47 +573,134 @@
     color: var(--primary, #1e40af);
 }
 
-/* Dark theme overrides */
+/* Dark console theme parity (matches console-theme.css graphite shell + light-grey panels) */
 :root[data-console-theme="dark"] .console-ui .ent-toolbar,
 :root[data-console-theme="dark"] .console-ui .ent-panel {
-    background: #161d2b;
-    border-color: #293548;
+    background: #e9ebee;
+    border-color: #d5d9df;
+    box-shadow: 0 2px 8px rgba(12, 16, 21, 0.14);
+}
+
+:root[data-console-theme="dark"] .console-ui .ent-panel-head {
+    background: #e9ebee;
+    border-color: #d4d9e1;
+}
+
+:root[data-console-theme="dark"] .console-ui .ent-footer {
+    background: #e3e6eb;
+    border-color: #d4d9e1;
+    color: #526174;
+}
+
+:root[data-console-theme="dark"] .console-ui .ent-table {
+    background: #eceef1;
 }
 
 :root[data-console-theme="dark"] .console-ui .ent-table th {
-    background: #1b2434;
-    color: #94a3b8;
+    background: #e0e4e9;
+    color: #475569;
+    border-color: #d4d9e1;
+}
+
+:root[data-console-theme="dark"] .console-ui .ent-table td {
+    background: #eceef1;
+    border-color: #d4d9e1;
+    color: #273446;
+}
+
+:root[data-console-theme="dark"] .console-ui .ent-table tbody tr:hover td {
+    background: #e5e9f0;
+}
+
+:root[data-console-theme="dark"] .console-ui .ent-field,
+:root[data-console-theme="dark"] .console-ui .ent-checkbox-inline,
+:root[data-console-theme="dark"] .console-ui .ent-meta,
+:root[data-console-theme="dark"] .console-ui .ent-legend,
+:root[data-console-theme="dark"] .console-ui .ent-loc-sub {
+    color: #526174;
+}
+
+:root[data-console-theme="dark"] .console-ui .ent-panel-title,
+:root[data-console-theme="dark"] .console-ui .ent-name-main,
+:root[data-console-theme="dark"] .console-ui .ent-loc-main {
+    color: #273446;
+}
+
+:root[data-console-theme="dark"] .console-ui .ent-remark-cell {
+    color: #475569;
 }
 
 :root[data-console-theme="dark"] .console-ui .ent-field select,
 :root[data-console-theme="dark"] .console-ui .ent-field input,
-:root[data-console-theme="dark"] .console-ui .ent-modal,
-:root[data-console-theme="dark"] .console-ui .ent-modal-head,
-:root[data-console-theme="dark"] .console-ui .ent-modal-body,
 :root[data-console-theme="dark"] .console-ui .ent-form-field input,
 :root[data-console-theme="dark"] .console-ui .ent-form-field select,
-:root[data-console-theme="dark"] .console-ui .ent-form-field textarea {
-    background: #161d2b;
-    border-color: #334155;
-    color: #e2e8f0;
+:root[data-console-theme="dark"] .console-ui .ent-form-field textarea,
+:root[data-console-theme="dark"] .console-ui .ent-inline-add input,
+:root[data-console-theme="dark"] .console-ui .ent-inline-add select {
+    background: #f3f4f6;
+    border-color: #c8cfd9;
+    color: #273446;
+}
+
+:root[data-console-theme="dark"] .console-ui .ent-modal,
+:root[data-console-theme="dark"] .console-ui .ent-modal-head,
+:root[data-console-theme="dark"] .console-ui .ent-modal-body {
+    background: #e9ebee;
+    border-color: #cbd1da;
+    color: #273446;
 }
 
 :root[data-console-theme="dark"] .console-ui .ent-modal-foot,
 :root[data-console-theme="dark"] .console-ui .ent-section-box {
-    background: #111827;
-    border-color: #293548;
+    background: #e3e6eb;
+    border-color: #cfd5df;
+}
+
+:root[data-console-theme="dark"] .console-ui .ent-tag-pill {
+    background: #dce7fa;
+    border-color: #b4c9ed;
+    color: #1d4ed8;
 }
 
 :root[data-console-theme="dark"] .console-ui .ent-wc-RD {
-    background: #1e293b;
-    color: #cbd5e1;
-    border-color: #334155;
+    background: #dfe4ec;
+    color: #334155;
+    border-color: #c8d0dc;
+}
+
+:root[data-console-theme="dark"] .console-ui .ent-wc-RD:hover {
+    background: #d5e2f8;
+    color: #1d4ed8;
+    border-color: #9eb9eb;
 }
 
 :root[data-console-theme="dark"] .console-ui .ent-wc-HIGHLIGHT {
-    background: rgba(217, 119, 6, 0.16);
-    color: #fcd34d;
-    border-color: rgba(245, 158, 11, 0.35);
+    background: #f5ebd1;
+    color: #8a4b08;
+    border-color: #dfc68a;
+}
+
+:root[data-console-theme="dark"] .console-ui .ent-wc-HIGHLIGHT:hover {
+    background: #efe0ba;
+}
+
+:root[data-console-theme="dark"] .console-ui .ent-chip-removable,
+:root[data-console-theme="dark"] .console-ui .ent-quick-tag-btn {
+    background: #f3f4f6;
+    border-color: #c8cfd9;
+    color: #273446;
+}
+
+:root[data-console-theme="dark"] .console-ui .ent-chip-removable.ent-chip-RD {
+    background: #dce7fa;
+    border-color: #9eb9eb;
+    color: #1d4ed8;
+}
+
+:root[data-console-theme="dark"] .console-ui .ent-chip-removable.ent-chip-HIGHLIGHT {
+    background: #f5ebd1;
+    border-color: #dfc68a;
+    color: #8a4b08;
 }
 
 @media (max-width: 760px) {

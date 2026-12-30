@@ -17,6 +17,10 @@ test("index.html registers enterprises view hidden by default with unified cache
     assert.ok(indexHtml.includes(`href="enterprises.css?v=${key}"`));
     assert.ok(indexHtml.includes(`src="enterprises.js?v=${key}"`));
     assert.match(indexHtml, /<button class="nav-tab" data-view="enterprises" hidden>/);
+    const contactsAt = indexHtml.indexOf('data-view="contacts"');
+    const enterprisesAt = indexHtml.indexOf('data-view="enterprises"');
+    const mailboxAt = indexHtml.indexOf('data-view="mailbox"');
+    assert.ok(contactsAt > -1 && enterprisesAt > contactsAt && enterprisesAt < mailboxAt, "enterprises tab must sit directly under contacts");
     assert.ok(indexHtml.includes('<section class="view" id="view-enterprises"><div id="enterprisesRoot" class="enterprises-root"></div></section>'));
 });
 
@@ -30,10 +34,13 @@ test("app.js enforces strictly admin-only visibility and navigation for enterpri
     assert.ok(loadFn.includes("basePath: contextPath"));
 });
 
-test("enterprises.css uses opaque modal surface and dark mode rules", () => {
+test("enterprises.css uses opaque modal surface and console light-grey dark theme parity", () => {
     assert.ok(enterprisesCss.includes(".ent-modal {"));
     assert.ok(enterprisesCss.includes("background: #ffffff;"));
     assert.ok(enterprisesCss.includes(':root[data-console-theme="dark"] .console-ui .ent-toolbar'));
+    assert.ok(enterprisesCss.includes("background: #e9ebee;"));
+    assert.ok(enterprisesCss.includes("background: #eceef1;"));
+    assert.ok(!enterprisesCss.includes("#161d2b"), "dark theme must follow console light-grey panels, not dark navy");
 });
 
 test("EnterpriseView defaults province to 江苏省 and builds filter/export URLs accurately", async () => {

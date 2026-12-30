@@ -197,7 +197,7 @@ describe("T4: 02 注册新资源与顶栏入口回归（I-7/I-8/S-5/S-6）", () 
     it("导航 data-view 集合与顺序：会议日历插入邮箱之后，其余不变（I-1/S-5）", () => {
         const views = [...html.matchAll(/data-view="([^"]+)"/g)].map((match) => match[1]);
         assert.deepStrictEqual(views, ["monitoring", "accounts", "mail-templates", "suppressions",
-            "contacts", "mailbox", "meeting-calendar", "settlement", "enterprises", "inbound-summary", "ai-training", "tasks"],
+            "contacts", "enterprises", "mailbox", "meeting-calendar", "settlement", "inbound-summary", "ai-training", "tasks"],
             "会议日历必须紧随 mailbox 之后插入，其余 data-view 的集合与顺序不得变化");
     });
 });
