@@ -79,7 +79,7 @@ class ExpertManualProfileControllerTest {
         version = 3,
         identity = ExpertManualProfileDto.Identity("G0007", "测试译名", "1980", "TEST001234", "法国", "法国籍", "储能, 材料"),
         education = ExpertManualProfileDto.Education(
-            "测试大学甲\n测试大学乙", "QS 100 / 学科前列", "测试历史单位", "世界500强",
+            "测试大学甲\n测试大学乙", "QS 100 / 学科前列", "测试历史单位", "曾赴北京访问", "世界500强",
             "测试博士后单位", "2018–2020", "副教授", "主任\n学会委员"
         ),
         technology = ExpertManualProfileDto.Technology("新能源", "储能材料\n测试技术", "QM/BS/工程师/RJ"),
@@ -93,7 +93,7 @@ class ExpertManualProfileControllerTest {
          "identity":{"talentCode":"G0007","chineseName":"测试译名","birthDateText":"1980",
                      "documentNumber":"TEST001234","sourceCountry":"法国","nationality":"法国籍","keyword":"储能, 材料"},
          "education":{"graduatedSchool":"测试大学甲\n测试大学乙","schoolRanking":"QS 100 / 学科前列",
-                      "preChinaOrganization":"测试历史单位","organizationRanking":"世界500强",
+                      "preChinaOrganization":"测试历史单位","chinaConnections":"曾赴北京访问","organizationRanking":"世界500强",
                       "postdocOrganization":"测试博士后单位","postdocPeriod":"2018–2020",
                       "professionalTitle":"副教授","administrativeTitles":"主任\n学会委员"},
          "technology":{"industry":"新能源","technicalExpertise":"储能材料\n测试技术",
@@ -142,7 +142,7 @@ class ExpertManualProfileControllerTest {
             ExpertManualProfileFields.ALL.map { it.apiName }.toSet(),
             actualByGroup.values.flatten().toSet()
         )
-        assertEquals(21, actualByGroup.values.flatten().size)
+        assertEquals(22, actualByGroup.values.flatten().size)
         assertEquals(
             setOf("expertId", "version", "identity", "education", "technology", "matching", "updatedBy", "updatedAt"),
             tree.fieldNames().asSequence().toSet()
@@ -192,7 +192,7 @@ class ExpertManualProfileControllerTest {
                 .contentType(MediaType.APPLICATION_JSON)
                 .content("""{"expertId":"0000-0001","group":"education","expectedVersion":2,
                     "values":{"graduatedSchool":null,"schoolRanking":null,"preChinaOrganization":null,
-                    "organizationRanking":null,"postdocOrganization":null,"postdocPeriod":null,
+                    "chinaConnections":null,"organizationRanking":null,"postdocOrganization":null,"postdocPeriod":null,
                     "professionalTitle":null,"administrativeTitles":null}}""")
         ).andExpect(status().isOk).andExpect(content().json(fullJson, true))
         Mockito.verify(service).patch(educationCommand, "admin")

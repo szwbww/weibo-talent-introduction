@@ -146,6 +146,10 @@
 #view-contacts .contacts-list-panel .layout-preset-group{display:none!important}
 #view-contacts .contact-list-toggle.fp-layout-icon-btn{width:30px;min-width:30px;height:28px;min-height:28px;padding:0;display:inline-flex;align-items:center;justify-content:center}
 #view-contacts .fp-wide-summary,#view-contacts .fp-wide-zh-name,#view-contacts .fp-wide-email{display:none}
+#view-contacts .fp-list-china{display:flex;align-items:baseline;gap:6px;margin-top:4px;font-size:11.5px;color:var(--text-secondary);min-width:0}
+#view-contacts .fp-list-china[hidden]{display:none!important}
+#view-contacts .fp-list-china>span:first-child{flex:none;color:#0369a1;background:#e0f2fe;padding:0 5px;border-radius:4px;font-size:10.5px;font-weight:600}
+#view-contacts .fp-list-china>span:last-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
 @media(min-width:1025px){
     .console-ui #view-contacts.active{overflow:hidden}
     #view-contacts .contacts-layout{--fp-split-left:500px;--fp-slide-dur:560ms;--fp-slide-ease:cubic-bezier(.22,1,.36,1);display:flex!important;flex-direction:row;flex-wrap:nowrap;align-items:stretch;gap:0;overflow:hidden;min-height:0}
@@ -174,9 +178,12 @@
     #view-contacts .contacts-layout.is-detail-hidden .fp-wide-email{display:block;margin-top:2px;font-size:11px;color:var(--text-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
     #view-contacts .contacts-layout.is-detail-hidden .fp-wide-summary{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px 16px;padding-left:16px;border-left:1px solid var(--line);min-width:0}
     #view-contacts .contacts-layout.is-detail-hidden .fp-wide-cell{display:flex;flex-direction:column;gap:2px;min-width:0}
+    #view-contacts .contacts-layout.is-detail-hidden .fp-wide-cell-span{grid-column:1 / -1}
     #view-contacts .contacts-layout.is-detail-hidden .fp-wide-cell-label{font-size:11px;color:var(--text-muted)}
     #view-contacts .contacts-layout.is-detail-hidden .fp-wide-cell-val{font-size:12px;color:var(--text-main);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
     #view-contacts .contacts-layout.is-detail-hidden .fp-wide-cell-val.is-missing{color:#b45309;font-weight:500}
+    #view-contacts .contacts-layout.is-detail-hidden .fp-wide-cell-val.is-empty{color:var(--text-muted)}
+    #view-contacts .contacts-layout.is-detail-hidden .fp-list-china{display:none!important}
 }
 @keyframes fp-detail-slide-in{from{opacity:.5;transform:translateX(22px)}to{opacity:1;transform:translateX(0)}}
 @media(max-width:1024px){#view-contacts .contact-list-toggle{display:none}}

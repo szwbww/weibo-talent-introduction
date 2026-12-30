@@ -582,7 +582,7 @@ function profileDto(overrides = {}) {
             talentCode: null, chineseName: null, birthDateText: null, documentNumber: null, sourceCountry: null
         },
         education: {
-            graduatedSchool: null, schoolRanking: null, preChinaOrganization: null, organizationRanking: null,
+            graduatedSchool: null, schoolRanking: null, preChinaOrganization: null, chinaConnections: null, organizationRanking: null,
             postdocOrganization: null, postdocPeriod: null, professionalTitle: null, administrativeTitles: null
         },
         technology: { industry: null, technicalExpertise: null, programCategories: null },

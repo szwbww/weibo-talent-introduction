@@ -342,7 +342,8 @@ class ExpertExportService(
                 technicalExpertise = manual?.technicalExpertise.orEmpty(),
                 keyword = manual?.keyword?.takeIf { it.isNotBlank() } ?: es?.keyword.orEmpty(),
                 expertLevel = researchAbilityLabel(manual?.researchAbility),
-                matchedCompanies = manual?.matchedCompanies.orEmpty()
+                matchedCompanies = manual?.matchedCompanies.orEmpty(),
+                chinaConnections = manual?.chinaConnections.orEmpty()
             )
         }.sortedWith(SERIAL_CODE_COMPARATOR)
 
@@ -569,7 +570,7 @@ class ExpertExportService(
             val rows = jdbcTemplate.query(
                 """
                 SELECT expert_key, chinese_name, birth_date_text, source_country, nationality, keyword,
-                       graduated_school, school_ranking, pre_china_organization, organization_ranking,
+                       graduated_school, school_ranking, pre_china_organization, china_connections, organization_ranking,
                        postdoc_organization, postdoc_period, professional_title, administrative_titles,
                        industry, technical_expertise, research_ability, matched_companies
                   FROM expert_manual_profile
@@ -587,6 +588,7 @@ class ExpertExportService(
                     graduatedSchool = rs.getString("graduated_school"),
                     schoolRanking = rs.getString("school_ranking"),
                     preChinaOrganization = rs.getString("pre_china_organization"),
+                    chinaConnections = rs.getString("china_connections"),
                     organizationRanking = rs.getString("organization_ranking"),
                     postdocOrganization = rs.getString("postdoc_organization"),
                     postdocPeriod = rs.getString("postdoc_period"),
@@ -827,7 +829,8 @@ class ExpertExportService(
                     row.technicalExpertise,
                     row.keyword,
                     row.expertLevel,
-                    row.matchedCompanies
+                    row.matchedCompanies,
+                    row.chinaConnections
                 )
                 values.forEachIndexed { colIdx, value ->
                     excelRow.createCell(colIdx).apply {
@@ -858,6 +861,7 @@ class ExpertExportService(
         val graduatedSchool: String?,
         val schoolRanking: String?,
         val preChinaOrganization: String?,
+        val chinaConnections: String? = null,
         val organizationRanking: String?,
         val postdocOrganization: String?,
         val postdocPeriod: String?,
@@ -904,7 +908,8 @@ class ExpertExportService(
         val technicalExpertise: String,
         val keyword: String,
         val expertLevel: String,
-        val matchedCompanies: String
+        val matchedCompanies: String,
+        val chinaConnections: String
     )
 
     private data class TaggedCvCandidate(
@@ -956,11 +961,12 @@ class ExpertExportService(
             "技术专长（写三个）",
             "关键字",
             "专家等级",
-            "推荐匹配企业"
+            "推荐匹配企业",
+            "与中国联系"
         )
 
         private val EXCEL_COLUMN_WIDTHS = listOf(
-            12, 22, 18, 14, 14, 34, 22, 34, 22, 32, 18, 22, 28, 16, 24, 34, 26, 14, 30
+            12, 22, 18, 14, 14, 34, 22, 34, 22, 32, 18, 22, 28, 16, 24, 34, 26, 14, 30, 38
         )
 
         private val SERIAL_CODE_COMPARATOR = Comparator<ExcelExpertRow> { a, b ->

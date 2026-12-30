@@ -43,6 +43,7 @@ enum class ExpertManualProfileGroup(val wire: String, val fields: List<ExpertMan
             ExpertManualProfileFields.GRADUATED_SCHOOL,
             ExpertManualProfileFields.SCHOOL_RANKING,
             ExpertManualProfileFields.PRE_CHINA_ORGANIZATION,
+            ExpertManualProfileFields.CHINA_CONNECTIONS,
             ExpertManualProfileFields.ORGANIZATION_RANKING,
             ExpertManualProfileFields.POSTDOC_ORGANIZATION,
             ExpertManualProfileFields.POSTDOC_PERIOD,
@@ -103,6 +104,8 @@ object ExpertManualProfileFields {
     val SCHOOL_RANKING = ExpertManualProfileField("schoolRanking", "school_ranking", 500, multiline = false)
     val PRE_CHINA_ORGANIZATION =
         ExpertManualProfileField("preChinaOrganization", "pre_china_organization", 2000, multiline = true)
+    val CHINA_CONNECTIONS =
+        ExpertManualProfileField("chinaConnections", "china_connections", 2000, multiline = true)
     val ORGANIZATION_RANKING =
         ExpertManualProfileField("organizationRanking", "organization_ranking", 500, multiline = false)
     val POSTDOC_ORGANIZATION =
@@ -123,7 +126,7 @@ object ExpertManualProfileFields {
     val ALL: List<ExpertManualProfileField> = listOf(
         TALENT_CODE, CHINESE_NAME, BIRTH_DATE_TEXT, DOCUMENT_NUMBER, SOURCE_COUNTRY,
         NATIONALITY, KEYWORD,
-        GRADUATED_SCHOOL, SCHOOL_RANKING, PRE_CHINA_ORGANIZATION, ORGANIZATION_RANKING,
+        GRADUATED_SCHOOL, SCHOOL_RANKING, PRE_CHINA_ORGANIZATION, CHINA_CONNECTIONS, ORGANIZATION_RANKING,
         POSTDOC_ORGANIZATION, POSTDOC_PERIOD, PROFESSIONAL_TITLE, ADMINISTRATIVE_TITLES,
         INDUSTRY, TECHNICAL_EXPERTISE, PROGRAM_CATEGORIES,
         RESEARCH_ABILITY, COMPANY_MATCH_STATUS, MATCHED_COMPANIES
@@ -188,6 +191,7 @@ data class ExpertManualProfileDto(
         val graduatedSchool: String?,
         val schoolRanking: String?,
         val preChinaOrganization: String?,
+        val chinaConnections: String? = null,
         val organizationRanking: String?,
         val postdocOrganization: String?,
         val postdocPeriod: String?,
@@ -225,6 +229,7 @@ data class ExpertManualProfileDto(
                 graduatedSchool = null,
                 schoolRanking = null,
                 preChinaOrganization = null,
+                chinaConnections = null,
                 organizationRanking = null,
                 postdocOrganization = null,
                 postdocPeriod = null,

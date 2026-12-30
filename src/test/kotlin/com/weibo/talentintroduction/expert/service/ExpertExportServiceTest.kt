@@ -158,7 +158,8 @@ class ExpertExportServiceTest {
                     "postdoc_organization" to "NUS",
                     "postdoc_period" to "2021年至今",
                     "research_ability" to "STRONG",
-                    "matched_companies" to "企业A\n企业B"
+                    "matched_companies" to "企业A\n企业B",
+                    "china_connections" to "曾赴上海交通大学访学；与华为开展研发合作"
                 ),
                 "0000-0003" to mapOf("chinese_name" to "查理", "source_country" to null)
             )
@@ -171,8 +172,9 @@ class ExpertExportServiceTest {
         val bytes = exportService.exportExcel(ids, ignoreMissingSerial = true, username = "admin")
         XSSFWorkbook(ByteArrayInputStream(bytes)).use { wb ->
             val sheet = wb.getSheetAt(0)
-            val headers = (0..18).map { sheet.getRow(2).getCell(it).stringCellValue }
+            val headers = (0..19).map { sheet.getRow(2).getCell(it).stringCellValue }
             assertEquals(ExpertExportService.EXCEL_HEADERS, headers)
+            assertEquals("与中国联系", headers.last())
 
             // A2012 排在 E2017 之前
             val row1 = sheet.getRow(3)
@@ -184,6 +186,7 @@ class ExpertExportServiceTest {
             assertEquals("光电材料（人工）", row1.getCell(16).stringCellValue)
             assertEquals("强", row1.getCell(17).stringCellValue)
             assertEquals("企业A\n企业B", row1.getCell(18).stringCellValue)
+            assertEquals("曾赴上海交通大学访学；与华为开展研发合作", row1.getCell(19).stringCellValue)
 
             val row2 = sheet.getRow(4)
             assertEquals("E2017", row2.getCell(0).stringCellValue)
@@ -193,6 +196,7 @@ class ExpertExportServiceTest {
             assertEquals("2022年至今", row2.getCell(10).stringCellValue)
             assertEquals("ES-Keyword", row2.getCell(16).stringCellValue)
             assertEquals("很强", row2.getCell(17).stringCellValue)
+            assertEquals("", row2.getCell(19).stringCellValue)
         }
     }
 

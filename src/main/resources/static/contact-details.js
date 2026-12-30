@@ -153,6 +153,27 @@ function initContactDetailsLayout() {
    compEl.textContent=txt;
    compEl.title=txt;
   }
+  const chinaRaw=(ed.chinaConnections||'').trim();
+  const chinaEl=row.querySelector('[data-wide-china]');
+  if(chinaEl){
+   const txt=chinaRaw||'未填写';
+   chinaEl.textContent=txt;
+   chinaEl.title=txt;
+   chinaEl.classList.toggle('is-empty',!chinaRaw);
+  }
+  const chinaCompact=row.querySelector('[data-list-china]');
+  if(chinaCompact){
+   const wrap=chinaCompact.closest('.fp-list-china');
+   if(chinaRaw){
+    chinaCompact.textContent=chinaRaw;
+    chinaCompact.title=chinaRaw;
+    if(wrap)wrap.hidden=false;
+   }else{
+    chinaCompact.textContent='';
+    chinaCompact.title='';
+    if(wrap)wrap.hidden=true;
+   }
+  }
  }
  function updateRowNote(row,text){const target=row.querySelector('[data-list-note]');if(target){target.textContent=text||'暂无备注';target.title=text||'暂无备注';}}
  const nativeRenderRows=renderContactListItems;
@@ -173,6 +194,7 @@ function initContactDetailsLayout() {
    row.querySelector('.expert-meta').innerHTML='<span>科研能力 <b data-list-research>加载中…</b></span><span>匹配进度 <b data-list-match>加载中…</b></span>';
    const sub=row.querySelector('.expert-row-sub');if(contact.employment&&sub?.firstElementChild?.textContent===contact.employment)sub.firstElementChild.remove();
    const note=document.createElement('div');note.className='fp-list-note';note.innerHTML='<span>备注</span><span data-list-note>加载中…</span>';row.querySelector('.expert-row-main').after(note);
+   const chinaLine=document.createElement('div');chinaLine.className='fp-list-china';chinaLine.hidden=true;chinaLine.innerHTML='<span>中国联系</span><span data-list-china></span>';note.after(chinaLine);
    const wrapper=row.querySelector('.expert-content-wrapper');
    if(wrapper&&!wrapper.querySelector('.fp-wide-summary')){
     const leftCol=document.createElement('div');leftCol.className='fp-row-left';
@@ -182,7 +204,8 @@ function initContactDetailsLayout() {
      '<div class="fp-wide-cell"><span class="fp-wide-cell-label">来源国家 / 国籍</span><span class="fp-wide-cell-val" data-wide-source>加载中…</span></div>'
      +'<div class="fp-wide-cell"><span class="fp-wide-cell-label">最新任职单位 / 职称</span><span class="fp-wide-cell-val" data-wide-org>加载中…</span></div>'
      +'<div class="fp-wide-cell"><span class="fp-wide-cell-label">专业领域</span><span class="fp-wide-cell-val" data-wide-industry>加载中…</span></div>'
-     +'<div class="fp-wide-cell"><span class="fp-wide-cell-label">推荐匹配企业</span><span class="fp-wide-cell-val" data-wide-companies>加载中…</span></div>';
+     +'<div class="fp-wide-cell"><span class="fp-wide-cell-label">推荐匹配企业</span><span class="fp-wide-cell-val" data-wide-companies>加载中…</span></div>'
+     +'<div class="fp-wide-cell fp-wide-cell-span"><span class="fp-wide-cell-label">与中国联系</span><span class="fp-wide-cell-val" data-wide-china>加载中…</span></div>';
     wrapper.append(leftCol,wide);
    }
    const rect=typeof row.getBoundingClientRect==='function'?row.getBoundingClientRect():null;

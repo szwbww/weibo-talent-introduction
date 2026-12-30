@@ -334,7 +334,7 @@ class ExpertManualProfileService(
         private val SELECT_SQL = """
             SELECT expert_key, talent_code, chinese_name, birth_date_text, document_number, source_country,
                    nationality, keyword,
-                   graduated_school, school_ranking, pre_china_organization, organization_ranking,
+                   graduated_school, school_ranking, pre_china_organization, china_connections, organization_ranking,
                    postdoc_organization, postdoc_period, professional_title, administrative_titles,
                    industry, technical_expertise, program_categories,
                    research_ability, company_match_status, matched_companies,
@@ -363,6 +363,7 @@ class ExpertManualProfileService(
                SET graduated_school=:graduatedSchool,
                    school_ranking=:schoolRanking,
                    pre_china_organization=:preChinaOrganization,
+                   china_connections=:chinaConnections,
                    organization_ranking=:organizationRanking,
                    postdoc_organization=:postdocOrganization,
                    postdoc_period=:postdocPeriod,
@@ -400,7 +401,7 @@ class ExpertManualProfileService(
             INSERT INTO expert_manual_profile (
                 expert_key, talent_code, chinese_name, birth_date_text, document_number, source_country,
                 nationality, keyword,
-                graduated_school, school_ranking, pre_china_organization, organization_ranking,
+                graduated_school, school_ranking, pre_china_organization, china_connections, organization_ranking,
                 postdoc_organization, postdoc_period, professional_title, administrative_titles,
                 industry, technical_expertise, program_categories,
                 research_ability, company_match_status, matched_companies,
@@ -408,7 +409,7 @@ class ExpertManualProfileService(
             ) VALUES (
                 :expertKey, :talentCode, :chineseName, :birthDateText, :documentNumber, :sourceCountry,
                 :nationality, :keyword,
-                :graduatedSchool, :schoolRanking, :preChinaOrganization, :organizationRanking,
+                :graduatedSchool, :schoolRanking, :preChinaOrganization, :chinaConnections, :organizationRanking,
                 :postdocOrganization, :postdocPeriod, :professionalTitle, :administrativeTitles,
                 :industry, :technicalExpertise, :programCategories,
                 :researchAbility, :companyMatchStatus, :matchedCompanies,
@@ -433,6 +434,7 @@ class ExpertManualProfileService(
                     graduatedSchool = rs.getString("graduated_school"),
                     schoolRanking = rs.getString("school_ranking"),
                     preChinaOrganization = rs.getString("pre_china_organization"),
+                    chinaConnections = rs.getString("china_connections"),
                     organizationRanking = rs.getString("organization_ranking"),
                     postdocOrganization = rs.getString("postdoc_organization"),
                     postdocPeriod = rs.getString("postdoc_period"),

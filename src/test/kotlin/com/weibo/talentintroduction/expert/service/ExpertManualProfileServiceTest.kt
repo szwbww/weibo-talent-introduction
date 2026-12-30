@@ -155,6 +155,7 @@ class ExpertManualProfileServiceTest {
             ExpertManualProfileFields.GRADUATED_SCHOOL.column to "学校甲\n学校乙",
             ExpertManualProfileFields.SCHOOL_RANKING.column to "QS 100",
             ExpertManualProfileFields.PRE_CHINA_ORGANIZATION.column to "历史单位",
+            ExpertManualProfileFields.CHINA_CONNECTIONS.column to "清华大学客座教授",
             ExpertManualProfileFields.ORGANIZATION_RANKING.column to "世界500强",
             ExpertManualProfileFields.POSTDOC_ORGANIZATION.column to "博士后单位",
             ExpertManualProfileFields.POSTDOC_PERIOD.column to "2018–2020",
@@ -179,6 +180,7 @@ class ExpertManualProfileServiceTest {
         assertEquals("00001234", dto.identity.documentNumber)
         assertEquals("法国", dto.identity.sourceCountry)
         assertEquals(listOf("学校甲", "学校乙"), dto.education.graduatedSchool!!.split("\n"))
+        assertEquals("清华大学客座教授", dto.education.chinaConnections)
         assertEquals("副教授", dto.education.professionalTitle)
         assertEquals(listOf("主任", "委员"), dto.education.administrativeTitles!!.split("\n"))
         assertEquals("新能源", dto.technology.industry)
@@ -208,6 +210,7 @@ class ExpertManualProfileServiceTest {
             ),
             ExpertManualProfileGroup.EDUCATION to mapOf(
                 "graduatedSchool" to "学校甲", "schoolRanking" to "QS 100", "preChinaOrganization" to "历史单位",
+                "chinaConnections" to "曾赴北京访问",
                 "organizationRanking" to "世界500强", "postdocOrganization" to "博士后单位",
                 "postdocPeriod" to "2018–2020", "professionalTitle" to "副教授", "administrativeTitles" to "主任"
             ),
@@ -259,7 +262,7 @@ class ExpertManualProfileServiceTest {
             requested.values.any { it.contains(field.column) }
         }
         assertEquals(ExpertManualProfileFields.ALL.size, covered.size)
-        assertEquals(21, covered.size)
+        assertEquals(22, covered.size)
     }
 
     @Test
@@ -280,7 +283,7 @@ class ExpertManualProfileServiceTest {
             listOf(
                 "expert_key", "talent_code", "chinese_name", "birth_date_text", "document_number", "source_country",
                 "nationality", "keyword",
-                "graduated_school", "school_ranking", "pre_china_organization", "organization_ranking",
+                "graduated_school", "school_ranking", "pre_china_organization", "china_connections", "organization_ranking",
                 "postdoc_organization", "postdoc_period", "professional_title", "administrative_titles",
                 "industry", "technical_expertise", "program_categories",
                 "research_ability", "company_match_status", "matched_companies",
@@ -372,6 +375,7 @@ class ExpertManualProfileServiceTest {
             "graduatedSchool" to (ExpertManualProfileGroup.EDUCATION to "学校甲\n学校乙"),
             "schoolRanking" to (ExpertManualProfileGroup.EDUCATION to "QS 100"),
             "preChinaOrganization" to (ExpertManualProfileGroup.EDUCATION to "历史单位"),
+            "chinaConnections" to (ExpertManualProfileGroup.EDUCATION to "清华大学访学\n与华为合作"),
             "organizationRanking" to (ExpertManualProfileGroup.EDUCATION to "世界500强"),
             "postdocOrganization" to (ExpertManualProfileGroup.EDUCATION to "博士后单位"),
             "postdocPeriod" to (ExpertManualProfileGroup.EDUCATION to "2018–2020"),
@@ -426,7 +430,7 @@ class ExpertManualProfileServiceTest {
                 it == ExpertManualProfileFields.COMPANY_MATCH_STATUS ||
                 it == ExpertManualProfileFields.MATCHED_COMPANIES
         }
-        assertEquals(17, textFields.size)
+        assertEquals(18, textFields.size)
         textFields.forEach { field ->
             val group = groupOf(field)
             val atLimit = "中".repeat(field.maxCodePoints)
@@ -491,6 +495,7 @@ class ExpertManualProfileServiceTest {
                 "graduatedSchool" to " \r\n学校甲\r学校乙\r\n ",
                 "schoolRanking" to " QS 100 ",
                 "preChinaOrganization" to "\r\n",
+                "chinaConnections" to " 来华访学\r\n企业合作 ",
                 "organizationRanking" to null,
                 "postdocOrganization" to null,
                 "postdocPeriod" to null,
@@ -502,6 +507,7 @@ class ExpertManualProfileServiceTest {
         assertEquals("学校甲\n学校乙", params.getValue("graduatedSchool"))
         assertEquals("QS 100", params.getValue("schoolRanking"))
         assertNull(params.getValue("preChinaOrganization"))
+        assertEquals("来华访学\n企业合作", params.getValue("chinaConnections"))
     }
 
     @Test

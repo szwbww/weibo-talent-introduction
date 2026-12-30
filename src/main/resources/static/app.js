@@ -12110,6 +12110,7 @@ const EXPERT_MANUAL_PROFILE_GROUPS = [
             { name: "graduatedSchool", label: "毕业学校", maxLength: 2000, multiline: true, spanAll: true },
             { name: "schoolRanking", label: "学校排名", maxLength: 500 },
             { name: "preChinaOrganization", label: "来华前单位", maxLength: 2000, multiline: true, spanAll: true },
+            { name: "chinaConnections", label: "与中国联系", maxLength: 2000, multiline: true, spanAll: true, placeholder: "如来华访问、在华任职/求学、与中国企业/高校合作或合著等" },
             { name: "organizationRanking", label: "单位排名", maxLength: 500 },
             { name: "postdocOrganization", label: "博士后单位", maxLength: 2000, multiline: true, spanAll: true },
             { name: "postdocPeriod", label: "博士后年限", maxLength: 200, placeholder: "如 2018–2020 或 2年" },

@@ -583,6 +583,8 @@ describe("expert serial number, cross-page select-all & batch export UI", () => 
     it("defaults contacts view to full-width list, expands detail on expert click, toggles split/single by icon, and hides width presets", () => {
         assert.ok(CONTACT_DETAILS_CSS.includes("#view-contacts .contacts-list-panel .layout-preset-group{display:none!important}"), "left preset buttons must be hidden");
         assert.ok(CONTACT_DETAILS_CSS.includes("#view-contacts .contacts-layout.is-detail-hidden .fp-wide-summary{display:grid"), "full-width list must show extra summary grid");
+        assert.ok(CONTACT_DETAILS_CSS.includes("#view-contacts .contacts-layout.is-detail-hidden .fp-wide-cell-span{grid-column:1 / -1}"), "wide summary china connections cell must span full width");
+        assert.ok(CONTACT_DETAILS_JS.includes("data-wide-china") && CONTACT_DETAILS_JS.includes("data-list-china"), "contact list must render chinaConnections in both wide and compact modes");
         assert.ok(CONTACT_DETAILS_CSS.includes("#view-contacts .fp-wide-summary,#view-contacts .fp-wide-zh-name,#view-contacts .fp-wide-email{display:none}"), "split mode must hide wide-only summary");
 
         const doc = makeDomNode("document", null);

@@ -47,7 +47,7 @@ const GROUP_FIELDS = {
     matching: ["researchAbility", "companyMatchStatus", "matchedCompanies"],
     identity: ["talentCode", "chineseName", "birthDateText", "documentNumber", "sourceCountry", "nationality", "keyword"],
     education: [
-        "graduatedSchool", "schoolRanking", "preChinaOrganization", "organizationRanking",
+        "graduatedSchool", "schoolRanking", "preChinaOrganization", "chinaConnections", "organizationRanking",
         "postdocOrganization", "postdocPeriod", "professionalTitle", "administrativeTitles"
     ],
     technology: ["industry", "technicalExpertise", "programCategories"]
@@ -62,13 +62,13 @@ const GROUP_LABELS = {
 const FIELD_LIMITS = {
     talentCode: 64, chineseName: 200, birthDateText: 10, documentNumber: 100, sourceCountry: 100,
     nationality: 200, keyword: 1000,
-    graduatedSchool: 2000, schoolRanking: 500, preChinaOrganization: 2000, organizationRanking: 500,
+    graduatedSchool: 2000, schoolRanking: 500, preChinaOrganization: 2000, chinaConnections: 2000, organizationRanking: 500,
     postdocOrganization: 2000, postdocPeriod: 200, professionalTitle: 200, administrativeTitles: 4000,
     industry: 500, technicalExpertise: 4000, programCategories: 500,
     researchAbility: 16, companyMatchStatus: 16, matchedCompanies: 2000
 };
 const MULTILINE_FIELDS = [
-    "graduatedSchool", "preChinaOrganization", "postdocOrganization", "administrativeTitles",
+    "graduatedSchool", "preChinaOrganization", "chinaConnections", "postdocOrganization", "administrativeTitles",
     "technicalExpertise", "matchedCompanies"
 ];
 const SELECT_OPTIONS = {
@@ -706,7 +706,7 @@ function profileDto(overrides = {}) {
             nationality: null, keyword: null
         },
         education: {
-            graduatedSchool: null, schoolRanking: null, preChinaOrganization: null, organizationRanking: null,
+            graduatedSchool: null, schoolRanking: null, preChinaOrganization: null, chinaConnections: null, organizationRanking: null,
             postdocOrganization: null, postdocPeriod: null, professionalTitle: null, administrativeTitles: null
         },
         technology: { industry: null, technicalExpertise: null, programCategories: null },
