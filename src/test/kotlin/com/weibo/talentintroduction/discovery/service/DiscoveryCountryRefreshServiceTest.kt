@@ -1,6 +1,7 @@
 package com.weibo.talentintroduction.discovery.service
 
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
+import com.weibo.talentintroduction.config.CandidateQualityGateProperties
 import com.weibo.talentintroduction.config.DiscoveryVerificationProperties
 import com.weibo.talentintroduction.discovery.domain.*
 import com.weibo.talentintroduction.discovery.repository.DiscoveryVerificationRepository
@@ -127,5 +128,38 @@ class DiscoveryCountryRefreshServiceTest {
         val item = AdmissionGateFixture().item(mode = VerificationMode.AUDIT)
         DiscoveryCountryRefreshService(countries, writer, repository, jdbc).refresh(item, VerificationWorkerEvidence())
         Mockito.verifyNoInteractions(writer, repository, jdbc)
+    }
+
+    @Test fun `quality gate revalidates pending Apollo-unavailable item after commit so already-enriched experts promote`() {
+        val f = AdmissionGateFixture()
+        val profile = f.profile.copy(country = "US", institution = "UC Berkeley", externalIds = """{"orcid":"0000-0002-1825-0097"}""")
+        val item = f.item(profile).copy(
+            outcome = VerificationOutcome.PENDING,
+            qualification = VerificationQualification.UNKNOWN,
+            route = VerificationRoute.NONE,
+            admissionRevision = null,
+            projectionState = VerificationProjection.NOT_REQUIRED,
+            reasonsJson = """["APOLLO_API_INACCESSIBLE"]"""
+        )
+        val repository = Mockito.mock(DiscoveryVerificationRepository::class.java)
+        Mockito.`when`(repository.findItem(item.id)).thenReturn(item)
+        Mockito.`when`(repository.findRun(item.ownerExecutionId)).thenReturn(VerificationRun(1, VerificationMode.ENFORCE,
+            VerificationMode.ENFORCE.policyVersion, true, "{}", createdAt = ruleClock.instant(), updatedAt = ruleClock.instant()))
+        val writer = Mockito.mock(ExpertIndexWriterService::class.java)
+        val raw = ExpertIndexWriterService.DiscoverySnapshot(mapOf("country" to "US"), 2, 1)
+        Mockito.`when`(writer.readDiscoveryDocument(ExpertIndexLevel.RAW, item.expertDocId)).thenReturn(raw)
+        Mockito.`when`(writer.discoveryProfile(item.expertDocId, raw.source)).thenReturn(profile)
+        val jdbc = Mockito.mock(JdbcTemplate::class.java)
+        val revalidation = Mockito.mock(com.weibo.talentintroduction.expert.service.ExpertRevalidationService::class.java)
+        Mockito.`when`(revalidation.revalidateDiscovery(item.expertDocId))
+            .thenReturn(com.weibo.talentintroduction.expert.service.PromotionOutcome.Promoted)
+        val countries = DiscoveryCountrySupplementService(DiscoveryVerificationProperties(countrySupplementEnabled = true), ruleClock)
+
+        DiscoveryCountryRefreshService(
+            countries, writer, repository, jdbc, revalidation, ruleClock,
+            CandidateQualityGateProperties(enabled = true)
+        ).refresh(item, VerificationWorkerEvidence(apolloAccessFailure = "APOLLO_API_INACCESSIBLE"))
+
+        Mockito.verify(revalidation).revalidateDiscovery(item.expertDocId)
     }
 }

@@ -1,6 +1,7 @@
 package com.weibo.talentintroduction.discovery.service
 
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
+import com.weibo.talentintroduction.config.CandidateQualityGateProperties
 import com.weibo.talentintroduction.discovery.domain.*
 import com.weibo.talentintroduction.discovery.repository.DiscoveryVerificationRepository
 import com.weibo.talentintroduction.expert.domain.DiscoveryIdentity
@@ -25,7 +26,8 @@ class DiscoveryCountryRefreshService(
     private val repository: DiscoveryVerificationRepository,
     private val jdbc: JdbcTemplate,
     private val revalidation: ExpertRevalidationService? = null,
-    private val clock: Clock = Clock.systemUTC()
+    private val clock: Clock = Clock.systemUTC(),
+    private val qualityGate: CandidateQualityGateProperties = CandidateQualityGateProperties()
 ) {
     private val mapper = jacksonObjectMapper().findAndRegisterModules()
         .disable(com.fasterxml.jackson.databind.DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
@@ -86,7 +88,17 @@ class DiscoveryCountryRefreshService(
             val retained = evidence.orcidCompleted.firstOrNull { it.endpoint == "employments" }?.document
                 ?.takeIf { it.body.findValues("country").isNotEmpty() }
             val result = countries.supplement(item.ownerExecutionId, item.expertDocId, profile, null, retained, allowHttp)
-            if (result.receipt == null) { report["status"] = "DISABLED"; save(item, report); return }
+            if (result.receipt == null) {
+                report["status"] = "DISABLED"
+                if (qualityGate.enabled && item.admissionRevision == null && item.outcome == VerificationOutcome.PENDING &&
+                    evidence.apolloAccessFailure != null && permitted(run) && !contacted(profile)
+                ) {
+                    val outcome = revalidation?.revalidateDiscovery(item.expertDocId)
+                    report["admission"] = outcome?.javaClass?.simpleName ?: "UNAVAILABLE"
+                }
+                save(item, report)
+                return
+            }
             val country = result.profile.country
             val priorReceipt = mapper.readTree(item.evidenceJson ?: "{}").path("countrySupplement").path("receipt")
             // A later layer retry sees an existing RAW country. Retain the observation that established it.
@@ -134,6 +146,14 @@ class DiscoveryCountryRefreshService(
                     report["admission"] = outcome?.javaClass?.simpleName ?: "UNAVAILABLE"
                     if (outcome == null || outcome == PromotionOutcome.WriteFailed || outcome == PromotionOutcome.ExistenceCheckFailed)
                         retry = "ADMISSION_WRITE_FAILED"
+                }
+            } else if (qualityGate.enabled && item.admissionRevision == null && item.outcome == VerificationOutcome.PENDING &&
+                (layers["RAW"] == "UPDATED" || evidence.apolloAccessFailure != null)
+            ) {
+                if (!permitted(run)) { report["status"] = "OWNER_STOPPED"; save(item, report); return }
+                if (!contacted(profile)) {
+                    val outcome = revalidation?.revalidateDiscovery(item.expertDocId)
+                    report["admission"] = outcome?.javaClass?.simpleName ?: "UNAVAILABLE"
                 }
             }
             save(item, report, retry)

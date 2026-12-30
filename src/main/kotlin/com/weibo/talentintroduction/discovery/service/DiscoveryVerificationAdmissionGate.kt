@@ -103,38 +103,82 @@ class DiscoveryVerificationAdmissionGate(
                 institutionNormalization = payload.institutionNormalization, ruleVersion = payload.ruleVersion,
                 evaluatedAt = payload.executionContext?.evaluationAt, apolloAccessFailure = payload.apolloAccessFailure,
                 resolvedAuthor = payload.resolvedAuthor).also {
-                require(it.outcome == item.outcome && it.qualification == item.qualification && it.route == item.route)
+                val exactMatch = it.outcome == item.outcome && it.qualification == item.qualification && it.route == item.route
+                val policyWithheldReplay = qualityGate.enabled &&
+                    item.outcome == VerificationOutcome.PENDING &&
+                    item.qualification == VerificationQualification.UNKNOWN &&
+                    item.route == VerificationRoute.NONE &&
+                    item.admissionRevision == null &&
+                    it.outcome in ADMITTED_OUTCOMES &&
+                    isPolicyWithheldReasons(item.reasonsJson)
+                require(exactMatch || policyWithheldReplay)
                 require(it.matchedPersonId == item.apolloPersonId)
             }
         } catch (_: Exception) {
             return result(listOf("VERIFICATION_EVIDENCE_INVALID"))
         }
-        val baseCodes = if (decision.outcome in ADMITTED_OUTCOMES) emptyList()
-            else decision.reasonCodes.ifEmpty { listOf("VERIFICATION_PENDING") }
-        val roleDisciplineCodes = if (verifiedRoles.isEmpty()) emptyList() else {
-            when (classificationService.classify(effectiveSnapshot.profile, verifiedRoles).type) {
+        if (!qualityGate.enabled || loadedPayload == null) {
+            val baseCodes = if (decision.outcome in ADMITTED_OUTCOMES) emptyList()
+                else decision.reasonCodes.ifEmpty { listOf("VERIFICATION_PENDING") }
+            val roleDisciplineCodes = if (verifiedRoles.isEmpty()) emptyList() else {
+                when (classificationService.classify(effectiveSnapshot.profile, verifiedRoles).type) {
+                    com.weibo.talentintroduction.expert.domain.ExpertType.SERVICE_ONLY -> listOf("RND_SERVICE_ONLY")
+                    com.weibo.talentintroduction.expert.domain.ExpertType.OUT_OF_SCOPE -> listOf("RND_OUT_OF_SCOPE")
+                    else -> emptyList()
+                }
+            }
+            return result(baseCodes + roleDisciplineCodes)
+        }
+        val strict = evaluateStrictVerificationGate(item, loadedPayload, decision, baseAutomatic.configSnapshot)
+        val profileForDiscipline = if (!OutreachTargetSafetyRules.hasValidOrganizationText(effectiveSnapshot.profile.institution) &&
+            strict.verifiedCurrentInstitutionText != null
+        ) {
+            effectiveSnapshot.profile.copy(institution = strict.verifiedCurrentInstitutionText)
+        } else {
+            effectiveSnapshot.profile
+        }
+        val roleDisciplineCodes = if (verifiedRoles.isEmpty() && profileForDiscipline === effectiveSnapshot.profile) emptyList() else {
+            when (classificationService.classify(profileForDiscipline, verifiedRoles).type) {
                 com.weibo.talentintroduction.expert.domain.ExpertType.SERVICE_ONLY -> listOf("RND_SERVICE_ONLY")
                 com.weibo.talentintroduction.expert.domain.ExpertType.OUT_OF_SCOPE -> listOf("RND_OUT_OF_SCOPE")
                 else -> emptyList()
             }
         }
-        if (!qualityGate.enabled || loadedPayload == null) {
-            return result(baseCodes + roleDisciplineCodes)
-        }
-        val strict = evaluateStrictVerificationGate(item, loadedPayload, decision)
         val hasBaselineUnmet = baseAutomatic.blockingReasons.any { it.code == "ACADEMIC_BASELINE_UNMET" }
+        val apolloUnavailableFallback = decision.outcome == VerificationOutcome.PENDING &&
+            decision.qualification == VerificationQualification.UNKNOWN &&
+            loadedPayload.apolloAccessFailure in APOLLO_UNAVAILABLE_CODES &&
+            decision.reasonCodes == listOf(loadedPayload.apolloAccessFailure) &&
+            strict.blockingCodes.isEmpty() &&
+            !hasBaselineUnmet
+        val baseCodes = if (decision.outcome in ADMITTED_OUTCOMES || apolloUnavailableFallback) emptyList()
+            else decision.reasonCodes.ifEmpty { listOf("VERIFICATION_PENDING") }
+        val institutionReplaced = if (strict.hasVerifiedCurrentInstitution) {
+            setOf(AdmissionReasonCodes.INSTITUTION_MISSING)
+        } else emptySet()
         val effectiveReplaced = when {
-            decision.outcome !in ADMITTED_OUTCOMES -> REPLACED_CODES
-            strict.strictlyVerifiedQualified -> REPLACED_CODES + "ACADEMIC_BASELINE_UNMET"
-            strict.blockingCodes.isEmpty() && !hasBaselineUnmet -> REPLACED_CODES
-            else -> emptySet()
+            decision.outcome in ADMITTED_OUTCOMES -> when {
+                strict.strictlyVerifiedQualified -> REPLACED_CODES + "ACADEMIC_BASELINE_UNMET" + institutionReplaced
+                strict.blockingCodes.isEmpty() && !hasBaselineUnmet -> REPLACED_CODES + institutionReplaced
+                else -> institutionReplaced
+            }
+            apolloUnavailableFallback -> REPLACED_CODES + institutionReplaced
+            else -> REPLACED_CODES + institutionReplaced
         }
         return buildResult(baseCodes + roleDisciplineCodes + strict.blockingCodes, effectiveReplaced)
     }
 
+    private fun isPolicyWithheldReasons(reasonsJson: String?): Boolean {
+        if (reasonsJson.isNullOrBlank()) return false
+        val codes = runCatching { mapper.readValue<List<String>>(reasonsJson) }.getOrNull().orEmpty()
+        return codes.isNotEmpty() && codes.all { it in POLICY_WITHHELD_REASON_CODES }
+    }
+
     private data class StrictGateOutcome(
         val blockingCodes: List<String>,
-        val strictlyVerifiedQualified: Boolean
+        val strictlyVerifiedQualified: Boolean,
+        val hasVerifiedCurrentInstitution: Boolean,
+        val verifiedCurrentInstitutionText: String?
     )
 
     private data class ParsedEdu(
@@ -146,19 +190,20 @@ class DiscoveryVerificationAdmissionGate(
 
     /**
      * Q16 后置严格复核：在不修改 `ruleVersion 0..4` 与 `factFingerprint` 的前提下，
-     * 复核现任单位是否位于排除地区、高校职称/学历是否达标，以及是否允许覆盖博士/学术底线门槛。
+     * 复核现任单位是否位于排除地区、高校职称/学历是否达标，以及是否允许覆盖博士/学术底线/机构缺失门槛。
      */
     private fun evaluateStrictVerificationGate(
         item: VerificationItem,
         payload: VerificationAdmissionEvidence,
-        decision: VerificationDecision
+        decision: VerificationDecision,
+        configSnapshot: AdmissionConfigSnapshot
     ): StrictGateOutcome {
         val blocking = LinkedHashSet<String>()
         val evalInstant = payload.executionContext?.evaluationAt ?: item.completedAt ?: clock.instant()
         val evalDate = evalInstant.atZone(ZoneOffset.UTC).toLocalDate()
         val evalYear = evalDate.year
 
-        // 1) 现任单位地区排除（回国/港澳台/制裁国/印度）
+        // 1) 现任单位地区排除（回国/港澳台/制裁国/印度）及有效现任机构确认
         val currentInstitutions = mutableListOf<String>()
         val currentRoles = mutableListOf<String>()
         payload.evidence.forEach { ev ->
@@ -179,14 +224,20 @@ class DiscoveryVerificationAdmissionGate(
             cand.title?.trim()?.takeIf { it.isNotEmpty() }?.let { currentRoles += it }
             cand.headline?.trim()?.takeIf { it.isNotEmpty() }?.let { currentRoles += it }
         }
+        var hasExcludedCurrentInstitution = false
         for (inst in currentInstitutions) {
             val excludedReason = OutreachTargetSafetyRules.excludedInstitutionReason(inst)
             if (excludedReason == OutreachTargetSafetyRules.MAINLAND_CHINA_TARGET) {
                 blocking += "MAINLAND_CHINA_TARGET"
+                hasExcludedCurrentInstitution = true
             } else if (excludedReason != null || INDIA_INSTITUTION_RE.containsMatchIn(inst)) {
                 blocking += "LOCATION_EXCLUDED"
+                hasExcludedCurrentInstitution = true
             }
         }
+        val validCurrentInstitutions = currentInstitutions.filter { OutreachTargetSafetyRules.hasValidOrganizationText(it) }
+        val hasVerifiedCurrentInstitution = !hasExcludedCurrentInstitution && validCurrentInstitutions.isNotEmpty()
+        val verifiedCurrentInstitutionText = validCurrentInstitutions.takeIf { it.isNotEmpty() }?.joinToString("; ")
 
         // 2) 解析教育记录与年龄估算
         val educations = payload.evidence.filter { it.field == "education" }.mapNotNull { ev ->
@@ -263,13 +314,19 @@ class DiscoveryVerificationAdmissionGate(
             }
         }
 
+        val nonAssistantMaxAge = configSnapshot.maxAgeExclusive
         val strictlyVerifiedQualified = blocking.isEmpty() &&
             decision.outcome in ADMITTED_OUTCOMES && (
                 hasSeniorAcademicTitle ||
-                    (hasCompletedPhd && !isAssistantProfessor && (estimatedAge == null || estimatedAge < 40)) ||
+                    (hasCompletedPhd && !isAssistantProfessor && (estimatedAge == null || estimatedAge < nonAssistantMaxAge)) ||
                     (isAssistantProfessor && assistantProfessorQualified)
                 )
-        return StrictGateOutcome(blocking.toList(), strictlyVerifiedQualified)
+        return StrictGateOutcome(
+            blockingCodes = blocking.toList(),
+            strictlyVerifiedQualified = strictlyVerifiedQualified,
+            hasVerifiedCurrentInstitution = hasVerifiedCurrentInstitution,
+            verifiedCurrentInstitutionText = verifiedCurrentInstitutionText
+        )
     }
 
     private fun isSeniorAcademicTitle(role: String): Boolean {
@@ -311,6 +368,16 @@ class DiscoveryVerificationAdmissionGate(
         const val POLICY_VERSION = "APV_20261111_V1"
         val REPLACED_CODES = setOf("NO_DOCTORAL_DEGREE", "AGE_EXCEEDED")
         private val ADMITTED_OUTCOMES = setOf(VerificationOutcome.DIRECT_CLEAR, VerificationOutcome.APOLLO_CLEAR, VerificationOutcome.APOLLO_UNCLEAR)
+        private val APOLLO_UNAVAILABLE_CODES = setOf("APOLLO_API_INACCESSIBLE", "APOLLO_AUTH_DENIED", "APOLLO_API_KEY_MISSING")
+        private val POLICY_WITHHELD_REASON_CODES: Set<String> = AdmissionReasonCodes.CANDIDATE_RULE_CODES + setOf(
+            AdmissionReasonCodes.INSTITUTION_MISSING,
+            AdmissionReasonCodes.COUNTRY_MISSING,
+            AdmissionReasonCodes.COUNTRY_UNMAPPED,
+            AdmissionReasonCodes.INSTITUTION_EVIDENCE_MISSING,
+            AdmissionReasonCodes.INSTITUTION_EVIDENCE_INVALID,
+            "LOCATION_EXCLUDED",
+            "JUNIOR_OR_INELIGIBLE_ACADEMIC_TITLE"
+        )
         private val YEAR_PREFIX_RE = Regex("^(\\d{4})")
         private val INDIA_INSTITUTION_RE = Regex(
             """\b(?:indian\s+institute\s+of\s+technology|indian\s+institute\s+of\s+science|iisc|iit\s+\w+|nit\s+\w+|india)\b""",

@@ -16,6 +16,8 @@ import com.weibo.talentintroduction.discovery.domain.VerificationItem
 import com.weibo.talentintroduction.discovery.domain.VerificationMode
 import com.weibo.talentintroduction.discovery.domain.VerificationOutcome
 import com.weibo.talentintroduction.discovery.domain.VerificationProjection
+import com.weibo.talentintroduction.discovery.domain.VerificationQualification
+import com.weibo.talentintroduction.discovery.domain.VerificationRoute
 import com.weibo.talentintroduction.discovery.domain.VerificationState
 import com.weibo.talentintroduction.discovery.repository.DiscoveryVerificationRepository
 import com.weibo.talentintroduction.expert.domain.DiscoveryIdentity
@@ -328,6 +330,219 @@ class CandidateQualityGateTest {
         assertEquals(VerificationOutcome.APOLLO_UNCLEAR, unclearHighItem.outcome)
         `when`(repo.findItemsByDocIds(setOf("D-UNC-HIGH"))).thenReturn(listOf(unclearHighItem))
         assertTrue(policy.evaluate("D-UNC-HIGH", unclearHigh).eligible)
+    }
+
+    @Test
+    fun `policy-withheld verified professor replays to AUTO_PASSED after academic enrichment while commit-guard blocks stay invalid`() {
+        val unenriched = discoveryProfile(
+            docId = "D-RACE-PROF",
+            researchFields = null,
+            hIndex = null,
+            citationCount = null,
+            lastPublicationYear = 2026
+        ).copy(researchFieldIds = null)
+        val clearItem = verifiedItem(unenriched, facts = listOf(jobFact("Professor", "University of Missouri")))
+        assertEquals(VerificationOutcome.DIRECT_CLEAR, clearItem.outcome)
+
+        // Simulate commit-time HARD_BLOCKED before academic enrichment finishes
+        val withheldByPolicy = clearItem.copy(
+            outcome = VerificationOutcome.PENDING,
+            qualification = VerificationQualification.UNKNOWN,
+            route = VerificationRoute.NONE,
+            reasonsJson = mapper.writeValueAsString(listOf("RND_SCOPE_UNCONFIRMED")),
+            admissionRevision = null
+        )
+        `when`(repo.findItemsByDocIds(setOf("D-RACE-PROF"))).thenReturn(listOf(withheldByPolicy))
+
+        // Still blocked before enrichment
+        val beforeEnrich = policy.evaluate("D-RACE-PROF", unenriched)
+        assertFalse(beforeEnrich.eligible)
+        assertTrue(beforeEnrich.blockingReasons.any { it.code == "RND_SCOPE_UNCONFIRMED" })
+        assertFalse(beforeEnrich.blockingReasons.any { it.code == "VERIFICATION_EVIDENCE_INVALID" })
+
+        // After OpenAlex enrichment populates discipline & impact, gate admits cleanly
+        val enriched = unenriched.copy(
+            researchFields = "Computer Vision, Machine Learning",
+            researchFieldIds = listOf("17"),
+            hIndex = 50,
+            citationCount = 10931
+        )
+        val afterEnrich = policy.evaluate("D-RACE-PROF", enriched)
+        assertTrue(afterEnrich.eligible, "Expected AUTO_PASSED after enrichment, got: ${afterEnrich.blockingReasons}")
+
+        // Commit-guard withheld reasons (e.g. ADMISSION_CHANGED / STALE_INPUT) must NOT bypass integrity check
+        for (guardCode in listOf("ADMISSION_CHANGED", "STALE_INPUT", "QUALIFICATION_EVIDENCE_MISSING")) {
+            val guarded = clearItem.copy(
+                outcome = VerificationOutcome.PENDING,
+                qualification = VerificationQualification.UNKNOWN,
+                route = VerificationRoute.NONE,
+                reasonsJson = mapper.writeValueAsString(listOf(guardCode)),
+                admissionRevision = null
+            )
+            `when`(repo.findItemsByDocIds(setOf("D-RACE-PROF"))).thenReturn(listOf(guarded))
+            val res = policy.evaluate("D-RACE-PROF", enriched)
+            assertFalse(res.eligible, "Commit-guard reason $guardCode must stay blocked")
+            assertTrue(res.blockingReasons.any { it.code == "VERIFICATION_EVIDENCE_INVALID" })
+        }
+    }
+
+    @Test
+    fun `verified ORCID current institution satisfies INSTITUTION_MISSING and still blocks clinical or mainland orgs`() {
+        val noRawInst = discoveryProfile(docId = "D-ORCID-INST", country = "FR", institution = null)
+        val clearItem = verifiedItem(noRawInst, facts = listOf(jobFact("Full Professor", "ISAE-SUPAERO")))
+        val withheldItem = clearItem.copy(
+            outcome = VerificationOutcome.PENDING,
+            qualification = VerificationQualification.UNKNOWN,
+            route = VerificationRoute.NONE,
+            reasonsJson = mapper.writeValueAsString(listOf("RND_SCOPE_UNCONFIRMED", "INSTITUTION_MISSING"))
+        )
+        `when`(repo.findItemsByDocIds(setOf("D-ORCID-INST"))).thenReturn(listOf(withheldItem))
+        val admitted = policy.evaluate("D-ORCID-INST", noRawInst)
+        assertTrue(admitted.eligible, "Verified ORCID current institution should satisfy INSTITUTION_MISSING, got: ${admitted.blockingReasons}")
+
+        // Mainland China ORCID institution must still block
+        val cnInstItem = verifiedItem(noRawInst, facts = listOf(jobFact("Full Professor", "Tsinghua University")))
+        `when`(repo.findItemsByDocIds(setOf("D-ORCID-INST"))).thenReturn(listOf(cnInstItem))
+        val cnBlocked = policy.evaluate("D-ORCID-INST", noRawInst)
+        assertFalse(cnBlocked.eligible)
+        assertTrue(cnBlocked.blockingReasons.any { it.code == "MAINLAND_CHINA_TARGET" })
+
+        // Clinical hospital ORCID institution must still block via discipline check
+        val hospitalItem = verifiedItem(noRawInst, facts = listOf(jobFact("Professor", "Children's Hospital")))
+        `when`(repo.findItemsByDocIds(setOf("D-ORCID-INST"))).thenReturn(listOf(hospitalItem))
+        val hospBlocked = policy.evaluate("D-ORCID-INST", noRawInst)
+        assertFalse(hospBlocked.eligible)
+        assertTrue(hospBlocked.blockingReasons.any { it.code == "RND_OUT_OF_SCOPE" })
+    }
+
+    @Test
+    fun `non-assistant completed PhD over 40 passes strictlyVerifiedQualified without requiring high hIndex`() {
+        val rpProfile = discoveryProfile(docId = "D-RP-PHD", hIndex = 8, citationCount = 172, lastPublicationYear = 2026)
+        val rpItem = verifiedItem(
+            rpProfile,
+            facts = listOf(
+                jobFact("Research Professor", "National University of Asuncion"),
+                eduFact("Doctor of Science", "2009-04-01", "2013-03-31", completed = true)
+            )
+        )
+        assertEquals(VerificationOutcome.DIRECT_CLEAR, rpItem.outcome)
+        `when`(repo.findItemsByDocIds(setOf("D-RP-PHD"))).thenReturn(listOf(rpItem))
+        val res = policy.evaluate("D-RP-PHD", rpProfile)
+        assertTrue(res.eligible, "Completed PhD Research Professor should pass strictlyVerifiedQualified, got: ${res.blockingReasons}")
+    }
+
+    @Test
+    fun `APOLLO_API_INACCESSIBLE auto-admits enriched high-impact RND experts while blocking unqualified or junior roles`() {
+        fun apolloUnavailableItem(
+            profile: ExpertProfile,
+            facts: List<VerificationEvidence> = emptyList(),
+            failureCode: String = "APOLLO_API_INACCESSIBLE"
+        ): VerificationItem {
+            val docId = profile.esDocId!!
+            val config = basePolicy.evaluate(profile).configSnapshot
+            val snapshot = DiscoveryVerificationAdmissionGate.snapshot(docId, profile, config)
+            val boundFacts = facts.map { it.copy(identityHash = snapshot.identityHash, factFingerprint = snapshot.factFingerprint) }
+            val decision = rules.evaluate(snapshot, boundFacts, null, apolloAccessFailure = failureCode)
+            val now = clock.instant()
+            return VerificationItem(
+                id = 10, ownerExecutionId = 1, expertDocId = docId, identityHash = snapshot.identityHash,
+                policyVersion = VerificationMode.ENFORCE.policyVersion, sourceName = "OPENALEX", sourceItemKey = docId,
+                batchNumber = 1, snapshotJson = mapper.writeValueAsString(snapshot), factFingerprint = snapshot.factFingerprint,
+                state = VerificationState.COMPLETED, outcome = decision.outcome, qualification = decision.qualification,
+                route = decision.route, apolloEnteredAt = now, searchCompletedAt = null, candidateFoundAt = null,
+                personMatchedAt = null, apolloPersonId = null,
+                evidenceJson = mapper.writeValueAsString(VerificationAdmissionEvidence(boundFacts, null, apolloAccessFailure = failureCode)),
+                reasonsJson = mapper.writeValueAsString(decision.reasonCodes),
+                requestCount = 1, transientAttempts = 0, generation = 1, leaseToken = null, leaseUntil = null,
+                nextAttemptAt = null, admissionRevision = null, projectionState = VerificationProjection.NOT_REQUIRED,
+                projectionError = null, activatedAt = now, completedAt = now, createdAt = now, updatedAt = now
+            )
+        }
+
+        // 1. Enriched high-impact ACADEMIC_RND with valid institution & country -> AUTO_PASSED
+        val strongNoOrcid = discoveryProfile(
+            docId = "D-AP-OK", email = "ada.lee@berkeley.edu", country = "US",
+            institution = "University of California, Berkeley",
+            researchFields = "Ferroelectric and Negative Capacitance Devices, Semiconductor Devices",
+            hIndex = 19, citationCount = 3626, lastPublicationYear = 2026
+        )
+        val okItem = apolloUnavailableItem(strongNoOrcid)
+        `when`(repo.findItemsByDocIds(setOf("D-AP-OK"))).thenReturn(listOf(okItem))
+        val okRes = policy.evaluate("D-AP-OK", strongNoOrcid)
+        assertTrue(okRes.eligible, "High-impact ACADEMIC_RND under APOLLO_API_INACCESSIBLE should pass, got: ${okRes.blockingReasons}")
+
+        // 1b. Coauthor email/name conflict still blocks even under APOLLO_API_INACCESSIBLE
+        val conflictEmail = discoveryProfile(
+            docId = "D-AP-CONFLICT", email = "s.cheema@berkeley.edu", country = "US",
+            institution = "University of California, Berkeley",
+            researchFields = "Ferroelectric and Negative Capacitance Devices, Semiconductor Devices",
+            hIndex = 19, citationCount = 3626, lastPublicationYear = 2026
+        )
+        val conflictItem = apolloUnavailableItem(conflictEmail)
+        `when`(repo.findItemsByDocIds(setOf("D-AP-CONFLICT"))).thenReturn(listOf(conflictItem))
+        val conflictRes = policy.evaluate("D-AP-CONFLICT", conflictEmail)
+        assertFalse(conflictRes.eligible)
+        assertTrue(conflictRes.blockingReasons.any { it.code == "COAUTHOR_EMAIL_NAME_CONFLICT" })
+
+        // 2. PRODUCTION_RND (company R&D + patents) exempted from hIndex -> AUTO_PASSED
+        val prodRnd = discoveryProfile(
+            docId = "D-AP-PROD", email = "eng@siemens.com", country = "DE",
+            institution = "Siemens GmbH", employment = "R&D Engineer, Siemens GmbH",
+            researchFields = "Power Electronics, Control Systems",
+            hIndex = null, citationCount = null, lastPublicationYear = null,
+            patentTitles = listOf("High efficiency inverter patent")
+        )
+        val prodItem = apolloUnavailableItem(prodRnd)
+        `when`(repo.findItemsByDocIds(setOf("D-AP-PROD"))).thenReturn(listOf(prodItem))
+        assertTrue(policy.evaluate("D-AP-PROD", prodRnd).eligible)
+
+        // 3. Low academic baseline -> stays blocked
+        val lowImpact = strongNoOrcid.copy(esDocId = "D-AP-LOW", hIndex = 4, citationCount = 80)
+        val lowItem = apolloUnavailableItem(lowImpact)
+        `when`(repo.findItemsByDocIds(setOf("D-AP-LOW"))).thenReturn(listOf(lowItem))
+        val lowRes = policy.evaluate("D-AP-LOW", lowImpact)
+        assertFalse(lowRes.eligible)
+        assertTrue(lowRes.blockingReasons.any { it.code == "ACADEMIC_BASELINE_UNMET" })
+
+        // 4. Unenriched (RND_SCOPE_UNCONFIRMED) -> stays blocked
+        val unenriched = strongNoOrcid.copy(esDocId = "D-AP-UNENR", researchFields = null, researchFieldIds = null)
+        val unenrichedItem = apolloUnavailableItem(unenriched)
+        `when`(repo.findItemsByDocIds(setOf("D-AP-UNENR"))).thenReturn(listOf(unenrichedItem))
+        assertFalse(policy.evaluate("D-AP-UNENR", unenriched).eligible)
+
+        // 5. Missing institution -> stays blocked
+        val noInst = strongNoOrcid.copy(esDocId = "D-AP-NOINST", institution = null, institutionEvidence = null)
+        val noInstItem = apolloUnavailableItem(noInst)
+        `when`(repo.findItemsByDocIds(setOf("D-AP-NOINST"))).thenReturn(listOf(noInstItem))
+        val noInstRes = policy.evaluate("D-AP-NOINST", noInst)
+        assertFalse(noInstRes.eligible)
+        assertTrue(noInstRes.blockingReasons.any { it.code == AdmissionReasonCodes.INSTITUTION_MISSING })
+
+        // 6. ORCID shows junior role (Postdoc) even with high hIndex -> stays blocked
+        val juniorWithHighH = strongNoOrcid.copy(esDocId = "D-AP-JUNIOR")
+        val juniorItem = apolloUnavailableItem(juniorWithHighH, facts = listOf(jobFact("Postdoctoral Fellow", "UC Berkeley")))
+        `when`(repo.findItemsByDocIds(setOf("D-AP-JUNIOR"))).thenReturn(listOf(juniorItem))
+        val juniorRes = policy.evaluate("D-AP-JUNIOR", juniorWithHighH)
+        assertFalse(juniorRes.eligible)
+        assertTrue(juniorRes.blockingReasons.any { it.code == "JUNIOR_OR_INELIGIBLE_ACADEMIC_TITLE" })
+
+        // 7. ORCID explicitly proves NOT_MET (PhD + age >= 40, not professor) -> stays blocked
+        val notMetProfile = strongNoOrcid.copy(esDocId = "D-AP-NOTMET")
+        val notMetItem = apolloUnavailableItem(
+            notMetProfile,
+            facts = listOf(
+                eduFact("PhD awarded", "2005-09-01", "2010-06-01", completed = true),
+                VerificationEvidence(
+                    "b".repeat(64), "c".repeat(64), "ORCID",
+                    "https://pub.orcid.org/v3.0/0000-0002-1825-0097/person",
+                    clock.instant(), "d".repeat(64), "birthDate", "1980-01-01",
+                    AssertionSource.ORGANIZATION, TemporalScope.UNKNOWN
+                )
+            )
+        )
+        assertEquals(VerificationQualification.NOT_MET, notMetItem.qualification)
+        `when`(repo.findItemsByDocIds(setOf("D-AP-NOTMET"))).thenReturn(listOf(notMetItem))
+        assertFalse(policy.evaluate("D-AP-NOTMET", notMetProfile).eligible)
     }
 
     @Test
