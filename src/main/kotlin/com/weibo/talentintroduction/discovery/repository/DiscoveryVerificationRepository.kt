@@ -403,8 +403,12 @@ class DiscoveryVerificationRepository(private val jdbc: JdbcTemplate) {
         fun sum(condition: String, alias: String) = "COALESCE(SUM(CASE WHEN $condition THEN 1 ELSE 0 END),0) AS $alias"
         val admitted = "i.activated_at IS NOT NULL AND r.mode='ENFORCE' AND i.admission_revision IS NOT NULL"
         val active = "i.activated_at IS NOT NULL"
+        val current = "$active AND r.mode='ENFORCE' AND adm.decision='AUTO_PASSED'"
         val columns = listOf(
             sum(active, "profiles"),
+            sum(current, "currentAutoAdmitted"),
+            // Count the subset directly. Revoked initial admissions make subtraction unreliable.
+            sum("$current AND i.admission_revision IS NULL AND adm.updated_at >= i.completed_at", "laterAutoAdmitted"),
             sum("$admitted AND i.outcome IN ('DIRECT_CLEAR','APOLLO_CLEAR','APOLLO_UNCLEAR')", "autoAdmitted"),
             sum("$admitted AND i.outcome='DIRECT_CLEAR'", "directAdmitted"),
             sum("$admitted AND i.outcome IN ('APOLLO_CLEAR','APOLLO_UNCLEAR')", "apolloAdmitted"),
@@ -429,7 +433,10 @@ class DiscoveryVerificationRepository(private val jdbc: JdbcTemplate) {
         val group = when { batches -> "i.batch_number"; executionIds != null -> "i.owner_execution_id"; else -> "0" }
         val grouping = if (batches || executionIds != null) "GROUP BY $group ORDER BY $group" else ""
         return jdbc.query("""SELECT $group AS batch,$columns FROM discovery_verification_item i
-            JOIN discovery_verification_run r ON r.execution_id=i.owner_execution_id WHERE $where
+            JOIN discovery_verification_run r ON r.execution_id=i.owner_execution_id
+            LEFT JOIN expert_discovery_admission adm
+                ON adm.expert_doc_id=i.expert_doc_id AND adm.identity_hash=i.identity_hash
+            WHERE $where
             ${if (batches) "AND i.activated_at IS NOT NULL" else ""} $grouping""",
             RowMapper { rs, _ -> rs.getLong("batch") to VerificationCounts(
                 rs.getLong("profiles"), rs.getLong("autoAdmitted"), rs.getLong("directAdmitted"),
@@ -437,7 +444,8 @@ class DiscoveryVerificationRepository(private val jdbc: JdbcTemplate) {
                 rs.getLong("errors"), rs.getLong("queued"), rs.getLong("protected"), rs.getLong("projectionPending"),
                 rs.getLong("projectionErrors"), rs.getLong("apolloEntered"), rs.getLong("apolloSearched"),
                 rs.getLong("apolloCandidates"), rs.getLong("apolloMatched"), rs.getLong("apolloHttpAttempts"),
-                rs.getLong("registrationErrors"), rs.getLong("cancelled"))
+                rs.getLong("registrationErrors"), rs.getLong("cancelled"),
+                rs.getLong("currentAutoAdmitted"), rs.getLong("laterAutoAdmitted"))
             }, *args.toTypedArray()).toMap()
     }
 

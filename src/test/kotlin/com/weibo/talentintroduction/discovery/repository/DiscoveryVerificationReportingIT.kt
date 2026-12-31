@@ -32,7 +32,8 @@ import java.util.concurrent.TimeUnit
 @DataJdbcTest
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
-@TestPropertySource(properties = ["spring.flyway.placeholder-replacement=false", "spring.flyway.target=173"])
+// Worker commit checks the active contact and alias columns introduced in V185.
+@TestPropertySource(properties = ["spring.flyway.placeholder-replacement=false", "spring.flyway.target=185"])
 @Import(DiscoveryVerificationRepository::class, DiscoveryReviewRepository::class, DiscoveryVerificationQueryService::class,
     DiscoveryVerificationReportingIT.Config::class)
 class DiscoveryVerificationReportingIT {
@@ -357,6 +358,39 @@ class DiscoveryVerificationReportingIT {
         assertEquals(before, databaseSnapshot())
     }
 
+    @Test fun `current approvals include later revalidation and exclude withdrawals and changed identities`() =
+        TransactionTemplate(manager).executeWithoutResult { tx ->
+            tx.setRollbackOnly()
+            // The first of 55 initially approved profiles is on hold.
+            assertEquals(54L, counts().currentAutoAdmitted)
+            jdbc.update("""INSERT INTO expert_discovery_admission
+                (expert_doc_id,identity_hash,decision,revision,updated_at)
+                SELECT expert_doc_id,identity_hash,'AUTO_PASSED',2,DATE_ADD(completed_at, INTERVAL 1 MINUTE)
+                FROM discovery_verification_item WHERE owner_execution_id=3001 AND expert_doc_id='APV-FIXTURE-021'""")
+            val summary = counts()
+            assertF123(summary)
+            assertEquals(55L, summary.currentAutoAdmitted)
+            assertEquals(1L, summary.laterAutoAdmitted)
+            val batches = query.batches(3001,0,20)
+            assertEquals(summary, batches.runCounts)
+            assertEquals(listOf(1L,0L,0L), batches.items.map { it.counts.laterAutoAdmitted })
+            assertEquals(55L, batches.items.sumOf { it.counts.currentAutoAdmitted })
+            val filter = VerificationReportFilter(3001, result="PENDING", q="APV-FIXTURE-021")
+            val page = query.records(filter,0,20)
+            assertEquals(1L, page.counts!!.currentAutoAdmitted)
+            assertEquals("AUTO_PASSED", page.items.single().currentAdmissionDecision)
+            jdbc.update("UPDATE expert_discovery_admission SET identity_hash=REPEAT('d',64) WHERE expert_doc_id='APV-FIXTURE-021'")
+            val changed = query.records(filter,0,20)
+            assertEquals(0L, changed.counts!!.currentAutoAdmitted)
+            assertNull(changed.items.single().currentAdmissionDecision)
+            assertNull(query.item(changed.items.single().itemId).record.currentAdmissionDecision)
+            assertEquals(54L, counts().currentAutoAdmitted)
+            assertEquals(0L, counts().laterAutoAdmitted)
+            jdbc.update("UPDATE expert_discovery_admission SET decision='MANUAL_APPROVED' WHERE expert_doc_id='APV-FIXTURE-002'")
+            assertEquals(53L, counts().currentAutoAdmitted)
+            assertF123(counts())
+        }
+
     @Test fun `actual admission history projection registration and audit remain independent`() {
         val first=query.records(VerificationReportFilter(3001),0,1).items.single()
         assertEquals("HOLD",first.currentAdmissionDecision); assertEquals(2L,first.currentAdmissionRevision)
@@ -365,11 +399,14 @@ class DiscoveryVerificationReportingIT {
         assertEquals(55L,counts().autoAdmitted); assertEquals(1L,counts().projectionErrors)
         val now=java.time.Instant.parse("2026-10-18T10:00:00Z")
         repository.createRun(4001,VerificationMode.AUDIT,true,"{}",now)
-        val audit=repository.reserveItem(VerificationReservation(4001,"APV-FIXTURE-AUDIT","d".repeat(64),VerificationMode.AUDIT.policyVersion,
+        val audit=repository.reserveItem(VerificationReservation(4001,"APV-FIXTURE-002","a".repeat(64),VerificationMode.AUDIT.policyVersion,
             "OPENALEX","audit",jdbc.queryForObject("SELECT snapshot_json FROM discovery_verification_item WHERE id=?",String::class.java,first.itemId)!!,"e".repeat(64)),now)
         repository.activateItem(audit.id,1,now)
         jdbc.update("UPDATE discovery_verification_item SET state='COMPLETED',outcome='DIRECT_CLEAR',route='DIRECT',qualification='MET',completed_at=updated_at WHERE id=?",audit.id)
         val summary=query.summary(listOf(4001L)).single()
+        // A live approval for the very same identity must not count as an audit admission.
+        assertEquals(0L,summary.counts!!.currentAutoAdmitted)
+        assertEquals(0L,summary.counts!!.laterAutoAdmitted)
         assertEquals(0L,summary.counts!!.autoAdmitted); assertEquals(0L,summary.counts!!.directAdmitted)
         assertEquals(VerificationSuggestions(1,1,0),summary.suggested)
         assertEquals(VerificationSuggestions(1,1,0),query.batches(4001,0,20).items.single().suggested)

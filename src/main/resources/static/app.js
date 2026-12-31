@@ -29756,7 +29756,7 @@ let apvOriginalHead = null;
 let apvLaunchSequence = 0;
 const APV_PATH = "/api/expert-discovery/verification";
 const APV_TABS = ["batches", "records", "collection"];
-const APV_COUNT_KEYS = ["profiles", "autoAdmitted", "directAdmitted", "apolloAdmitted", "clear", "unclear", "pending", "errors", "queued"];
+const APV_COUNT_KEYS = ["profiles", "currentAutoAdmitted", "directAdmitted", "apolloAdmitted", "clear", "unclear", "pending", "errors", "queued"];
 
 function apvEmpty(columns, message) {
     return `<tr><td class="apv-empty" colspan="${columns}">${escapeHtml(message)}</td></tr>`;
@@ -29832,7 +29832,7 @@ function apvInit(taskType, generation) {
     const head = $("#taskModalRunHead");
     if (!host || !head) return;
     if (apvOriginalHead == null) apvOriginalHead = head.innerHTML;
-    head.innerHTML = '<tr><th class="apv-arrow-cell"></th>' + ["开始时间", "触发", "状态", "档案数", "自动准入", "其中 Apollo", "已明确", "未明确", "下载量", "耗时"].map(label => `<th>${label}</th>`).join("") + '</tr>';
+    head.innerHTML = '<tr><th class="apv-arrow-cell"></th>' + ["开始时间", "触发", "状态", "档案数", "当前自动准入", "初核准入", "初核已明确", "初核未明确", "下载量", "耗时"].map(label => `<th>${label}</th>`).join("") + '</tr>';
     host.classList.add("apv-logs");
     head.closest("table").classList.add("apv-runs");
     apvState = { taskType, generation, executionId: null, filterSequence: 0, visible: true,
@@ -30067,7 +30067,7 @@ function apvRunHtml(run, summary) {
     return `<tr class="run-row apv-run" data-execution-id="${id}"><td class="apv-arrow-cell">${apvButton("toggle-run", expanded ? "▼" : "▶", false, ` aria-expanded="${expanded}" aria-controls="detail-row-${id}" aria-label="${expanded ? "收起" : "展开"}执行记录"`)}</td>
         <td>${escapeHtml(run.startedAt)}</td><td>${escapeHtml(run.triggerType === "SCHEDULED" ? "定时" : run.triggerType === "MANUAL" ? "手动" : run.triggerType)}</td>
         <td><span class="badge ${statusClass}">${escapeHtml(collection[run.status] || run.status)}</span><small class="apv-small apv-block">${summary?.mode === "AUDIT" ? "影子核验建议 · " : ""}${lifecycle}</small></td>
-        <td>${count("profiles")}</td><td class="apv-number">${count("autoAdmitted")}</td><td>${count("apolloAdmitted")}</td><td class="apv-green">${count("clear")}</td><td class="apv-amber">${count("unclear")}</td>
+        <td>${count("profiles")}</td><td class="apv-number">${count("currentAutoAdmitted")}</td><td>${count("autoAdmitted")}<small class="apv-small apv-block">其中 Apollo ${count("apolloAdmitted")}</small></td><td class="apv-green">${count("clear")}</td><td class="apv-amber">${count("unclear")}</td>
         <td>${run.traffic == null ? "未记录" : escapeHtml(formatFileSize(run.traffic.totalBytes))}</td><td>${run.durationSeconds == null ? "—" : escapeHtml(run.durationSeconds + "秒")}</td></tr>`;
 }
 
@@ -30123,15 +30123,15 @@ function apvDetailHtml(id) {
     return `<tr class="run-detail-row apv-run-detail" id="detail-row-${id}"><td colspan="11">
         <div class="apv-summary" aria-live="polite"></div><nav class="apv-subtabs" role="tablist" aria-label="核验日志">${tabs}</nav>
         <div class="dp-run-summary" data-dp="runSummary" hidden><span data-dp="runCounts"></span><button class="dp-link" type="button" data-dp-action="open-run-papers">查看本次原文</button></div>
-        <section class="apv-inner" role="tabpanel" id="apv-batches-${id}" aria-labelledby="apv-tab-batches-${id}"><p class="apv-inner-note">按本次激活档案每 100 条分批；与论文采集批次独立。理由可能一条档案多项命中。</p>
-        <div class="apv-scrollarea"><table class="data-table compact apv-batches"><thead><tr>${["批次", "本批档案", "自动准入", "直接", "Apollo", "已明确", "未明确", "待核验", "错误", "排队", "累计档案", "原因", "时间"].map(x => `<th>${x}</th>`).join("")}</tr></thead><tbody>${apvEmpty(13, "加载中…")}</tbody><tfoot></tfoot></table></div>${apvPaginationHtml("batch")}</section>
+        <section class="apv-inner" role="tabpanel" id="apv-batches-${id}" aria-labelledby="apv-tab-batches-${id}"><p class="apv-inner-note">按本次激活档案每 100 条分批；除当前自动准入外，核验路径、结果和原因均按初核记录展示。</p>
+        <div class="apv-scrollarea"><table class="data-table compact apv-batches"><thead><tr>${["批次", "本批档案", "当前自动准入", "初核直接", "初核 Apollo", "已明确", "未明确", "待核验", "错误", "排队", "累计档案", "原因", "时间"].map(x => `<th>${x}</th>`).join("")}</tr></thead><tbody>${apvEmpty(13, "加载中…")}</tbody><tfoot></tfoot></table></div>${apvPaginationHtml("batch")}</section>
         <section class="apv-inner" role="tabpanel" id="apv-records-${id}" aria-labelledby="apv-tab-records-${id}" hidden><div class="apv-toolbar">
         <label>路径<select data-filter="route" aria-label="核验路径">${[["ALL", "全部"], ["DIRECT", "直接准入"], ["APOLLO", "Apollo 辅助"]].map(([value, label]) => `<option value="${value}">${label}</option>`).join("")}</select></label>
         <label>结果<select data-filter="result" aria-label="核验结果">${[["ALL", "全部"], ["CLEAR", "已明确"], ["UNCLEAR", "未明确"], ["PENDING", "待核验"], ["ERROR", "错误"], ["QUEUED", "排队/核验中"], ["PROTECTED", "保护跳过"]].map(([value, label]) => `<option value="${value}">${label}</option>`).join("")}</select></label>
         <label>搜索<input type="search" data-filter="q" maxlength="100" placeholder="姓名 / 邮箱 / 机构" aria-label="搜索核验档案"></label><button class="button small secondary" type="button" data-action="clear-filters">清除筛选</button><span class="apv-count"></span></div>
         <div class="apv-scrollarea"><table class="data-table compact apv-records"><thead><tr>${["姓名 / 邮箱", "机构", "核验路径", "本次结论", "缺失信息 / 原因", "当前审核 / 同步", "更新时间", "证据"].map(x => `<th>${x}</th>`).join("")}</tr></thead><tbody>${apvEmpty(8, "加载中…")}</tbody></table></div>${apvPaginationHtml("record")}</section>
         <section class="apv-inner" role="tabpanel" id="apv-collection-${id}" aria-labelledby="apv-tab-collection-${id}" hidden><p class="apv-inner-note">原采集统计：论文/记录处理与 RAW 收录，不等于资格准入。</p><div class="apv-scrollarea"><table class="data-table compact"><thead><tr>${["批次", "本批处理", "收录", "未收录", "累计进度", "原因", "时间"].map(x => `<th>${x}</th>`).join("")}</tr></thead><tbody id="batch-body-${id}">${apvEmpty(7, "加载中…")}</tbody></table></div></section>
-        ${apvTrafficHtml(id)}<p class="apv-footnote">按本次核验结论统计；当前审核状态见逐条详情。自动准入不代表已发信。V2：当前／历史任职或教授职称匹配为已明确；专业辅助匹配为未明确准入；仅姓名或同名歧义仍待核验。旧记录按原资格口径展示，具体依据见逐条详情。采集取消/暂停后，已入队的学术补全与资格核验可继续。</p></td></tr>`;
+        ${apvTrafficHtml(id)}<p class="apv-footnote">当前自动准入按同一身份的最新自动审核结论统计，包含初核后通过的档案，排除人工批准和已撤回的准入。初核结果保留原记录，两项不能相加。准入不代表已同步候选池或已发信。V2：当前／历史任职或教授职称匹配为已明确；专业辅助匹配为未明确准入；仅姓名或同名歧义仍待核验。旧记录按原资格口径展示，具体依据见逐条详情。采集取消/暂停后，已入队的学术补全与资格核验可继续。</p></td></tr>`;
 }
 
 function apvPaginationHtml(prefix) {
@@ -30144,11 +30144,12 @@ function apvSummaryHtml(summary) {
     const absent = summary.coverage !== "RECORDED" || c == null;
     const n = key => apvNumber(c?.[key]);
     const link = (action, key, label = "") => apvButton("filter-" + action, label + n(key), absent);
-    return `${summary.mode === "AUDIT" ? `<p class="apv-small">影子核验建议：建议准入 ${apvNumber(summary.suggested?.autoAdmitted)}（直接 ${apvNumber(summary.suggested?.directAdmitted)} / Apollo ${apvNumber(summary.suggested?.apolloAdmitted)}）；以下自动准入为实际提交计数。</p>` : ""}
-        <div class="apv-line"><span>自动准入 <strong class="apv-number">${n("autoAdmitted")}</strong></span><span>直接准入 ${link("direct", "directAdmitted")}</span><span>Apollo 准入 ${link("apollo", "apolloAdmitted")}</span></div>
-        <div class="apv-line"><span>已明确 ${link("clear", "clear")}</span><span>未明确 ${link("unclear", "unclear")}</span></div>
+    return `${summary.mode === "AUDIT" ? `<p class="apv-small">影子核验建议：建议准入 ${apvNumber(summary.suggested?.autoAdmitted)}（直接 ${apvNumber(summary.suggested?.directAdmitted)} / Apollo ${apvNumber(summary.suggested?.apolloAdmitted)}）。影子核验不计入自动准入。</p>` : ""}
+        <div class="apv-line"><span>当前自动准入 <strong class="apv-number">${n("currentAutoAdmitted")}</strong></span><span>其中后续通过 ${n("laterAutoAdmitted")}</span>${apvButton("reload", "刷新统计")}</div>
+        <div class="apv-line"><span>初核准入 ${n("autoAdmitted")}</span><span>直接准入 ${link("direct", "directAdmitted")}</span><span>Apollo 准入 ${link("apollo", "apolloAdmitted")}</span></div>
+        <div class="apv-line"><span>初核已明确 ${link("clear", "clear")}</span><span>未明确 ${link("unclear", "unclear")}</span></div>
         <div class="apv-state-row">${link("pending", "pending", "待核验 ")}${link("errors", "errors", "错误 ")}${link("queued", "queued", "排队/核验中 ")}${link("protected", "protected", "保护跳过 ")}</div>
-        <p class="apv-small">已准入，候选同步待处理 ${c == null ? "未记录" : apvNumber(c.projectionPending + c.projectionErrors)}（同步错误 ${n("projectionErrors")}） · 收录登记异常 ${n("registrationErrors")} · 统计更新时间 ${apvTime(summary.asOf)}</p>
+        <p class="apv-small">初核准入后候选同步待处理 ${c == null ? "未记录" : apvNumber(c.projectionPending + c.projectionErrors)}（同步错误 ${n("projectionErrors")}） · 收录登记异常 ${n("registrationErrors")} · 统计更新时间 ${apvTime(summary.asOf)}</p>
         <div class="apv-flow">Apollo：进入辅助核验 ${n("apolloEntered")} → 已查询 ${n("apolloSearched")} → 返回候选 ${n("apolloCandidates")} → 满足匹配规则 ${n("apolloMatched")}；请求 ${n("apolloHttpAttempts")} 次</div>
         <div class="apc-run-config"><span data-apc="runConfig">${apcRunConfig(summary.apolloAccess)}</span><span data-apc="runAttempts">${apcRunAttempts(summary.apolloAttempts)}</span><span class="apc-run-note">以上为已登记请求尝试，不等于实际扣费次数或 credits。</span></div>`;
 }
@@ -30224,7 +30225,7 @@ function apvRenderBatches() {
         const open = s.openBatches.has(number);
         const control = ` data-batch="${number}" aria-expanded="${open}" aria-controls="apv-batch-detail-${s.executionId}-${number}"`;
         return `<tr><td>${apvButton("toggle-batch", number, false, control)}</td>${APV_COUNT_KEYS.map(key => `<td>${apvNumber(c[key])}</td>`).join("")}<td>${apvNumber(item.cumulativeProfiles)}</td><td>${apvButton("toggle-batch", `查看全部（${item.reasons.length} 类）`, false, control)}</td><td>${apvTime(item.updatedAt)}</td></tr>
-            <tr class="apv-batch-detail" id="apv-batch-detail-${s.executionId}-${number}"${open ? "" : " hidden"}><td colspan="13"><div class="apv-detail-grid"><div><strong>准入结果</strong><p>自动准入 ${apvNumber(c.autoAdmitted)} · 直接 ${apvNumber(c.directAdmitted)} · Apollo ${apvNumber(c.apolloAdmitted)}</p><p>保护跳过 ${apvNumber(c.protected)}</p></div><div><strong>待核验原因</strong>${apvReasonsHtml(item.reasons)}</div><div><strong>接口与同步异常</strong><p>核验错误 ${apvNumber(c.errors)} · 候选同步待处理 ${apvNumber(c.projectionPending + c.projectionErrors)}（同步错误 ${apvNumber(c.projectionErrors)}）</p>${apvButton("filter-batch", "查看本批档案", false, ` data-batch="${number}"`)}</div></div></td></tr>`;
+            <tr class="apv-batch-detail" id="apv-batch-detail-${s.executionId}-${number}"${open ? "" : " hidden"}><td colspan="13"><div class="apv-detail-grid"><div><strong>当前自动准入 ${apvNumber(c.currentAutoAdmitted)}</strong><p>其中后续通过 ${apvNumber(c.laterAutoAdmitted)}</p><p>初核准入 ${apvNumber(c.autoAdmitted)} · 直接 ${apvNumber(c.directAdmitted)} · Apollo ${apvNumber(c.apolloAdmitted)}</p><p>保护跳过 ${apvNumber(c.protected)}</p></div><div><strong>待核验原因</strong>${apvReasonsHtml(item.reasons)}</div><div><strong>接口与同步异常</strong><p>核验错误 ${apvNumber(c.errors)} · 候选同步待处理 ${apvNumber(c.projectionPending + c.projectionErrors)}（同步错误 ${apvNumber(c.projectionErrors)}）</p>${apvButton("filter-batch", "查看本批档案", false, ` data-batch="${number}"`)}</div></div></td></tr>`;
     }).join("");
     apvPatch(panel.querySelector("tbody"), rows || apvEmpty(13, absent ? "未记录" : !page ? (s.error ? "读取失败" : "加载中…") : "暂无记录"));
     const c = page?.runCounts;
@@ -30370,7 +30371,13 @@ async function apvRefresh() {
         }
         const previous = s.summaries.get(token.executionId);
         if (previous?.snapshotVersion !== selected?.snapshotVersion) s.evidence.clear();
-        summaries.forEach(row => s.summaries.set(Number(row.executionId), row));
+        // Current decisions can change without a new verification revision. Use the same
+        // read snapshot for the expanded run, its batch rows and the footer.
+        summaries.forEach(row => {
+            const totals = row === selected && s.tab === "batches" ? page?.runCounts : null;
+            s.summaries.set(Number(row.executionId), totals
+                ? { ...row, counts: totals, asOf: page.asOf ?? row.asOf } : row);
+        });
         if (page) { s[s.tab] = page; s.pageKey = key; }
         s.error = null;
         apvRenderRuns();

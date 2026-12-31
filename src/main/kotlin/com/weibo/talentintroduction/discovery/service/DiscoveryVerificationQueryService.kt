@@ -91,7 +91,7 @@ class DiscoveryVerificationQueryService(
         val items = repository.reportingRecords(filter, page, size)
         val current = admissions.findAdmissions(items.map { it.expertDocId }).associateBy { it.expertDocId }
         return VerificationRecords("RECORDED", total, items.map { item ->
-            val admission = current[item.expertDocId]
+            val admission = current[item.expertDocId]?.takeIf { it.identityHash == item.identityHash }
             record(item, admission?.decision, admission?.revision)
         }, counts, run.revision, asOf, run.mode, status ?: "EXPIRED", lifecycle(run, runCounts),
             reasons(filter), suggested(run, repository.reportingSuggestions(filter)[0L]))
@@ -104,7 +104,7 @@ class DiscoveryVerificationQueryService(
         require(itemId > 0)
         val item = repository.findItem(itemId) ?: throw ResponseStatusException(HttpStatus.NOT_FOUND, "Verification item not found")
         val run = repository.findRun(item.ownerExecutionId) ?: error("Verification run missing")
-        val admission = admissions.findAdmissions(listOf(item.expertDocId)).singleOrNull()
+        val admission = admissions.findAdmissions(listOf(item.expertDocId)).singleOrNull { it.identityHash == item.identityHash }
         val snapshot = mapper.readValue<VerificationSnapshot>(item.snapshotJson)
         val payload = workerPayload(item)
         return VerificationItemDetail(record(item, admission?.decision, admission?.revision, snapshot, payload), item.ownerExecutionId,

@@ -11,7 +11,7 @@ const css = fs.readFileSync(path.join(root, "styles.css"), "utf8");
 const section = app.slice(app.indexOf("// apollo-verification-ui:start"), app.indexOf("// apollo-verification-ui:end") + "// apollo-verification-ui:end".length);
 const extractFn = name => app.match(new RegExp("(?:async\\s+)?function\\s+" + name + "\\s*\\([^)]*\\)\\s*\\{[\\s\\S]*?\\n\\}"))[0];
 const flush = async () => { for (let i = 0; i < 8; i++) await Promise.resolve(); };
-const counts = { profiles: 123, autoAdmitted: 55, directAdmitted: 15, apolloAdmitted: 40, clear: 36, unclear: 19, pending: 45, errors: 5, queued: 18, protected: 0, projectionPending: 0, projectionErrors: 1, apolloEntered: 108, apolloSearched: 85, apolloCandidates: 66, apolloMatched: 40, apolloHttpAttempts: 108, registrationErrors: 0 };
+const counts = { profiles: 123, currentAutoAdmitted: 60, laterAutoAdmitted: 6, autoAdmitted: 55, directAdmitted: 15, apolloAdmitted: 40, clear: 36, unclear: 19, pending: 45, errors: 5, queued: 18, protected: 0, projectionPending: 0, projectionErrors: 1, apolloEntered: 108, apolloSearched: 85, apolloCandidates: 66, apolloMatched: 40, apolloHttpAttempts: 108, registrationErrors: 0 };
 const F123 = { executionId: 3001, coverage: "RECORDED", counts, lifecycle: "ACTIVE", snapshotVersion: 17, asOf: "2026-10-18T10:00:00Z", mode: "ENFORCE", collectionStatus: "SUCCESS", suggested: null };
 const run = { executionId: 3001, status: "SUCCESS", triggerType: "MANUAL", startedAt: "2026-10-18 18:00:00", durationSeconds: 5, totalProcessed: 9999, totalPassed: 9999 };
 function node() {
@@ -97,17 +97,35 @@ test("I1 F123 uses ledger counts, never original processed/passed", () => {
     const s = sandbox(); seed(s);
     const row = s.apvRunHtml(run, F123);
     assert.equal((row.match(/<td\b/g) || []).length, 11);
-    assert.match(row, /<td>123<\/td><td class="apv-number">55<\/td><td>40<\/td>/);
+    assert.match(row, /<td>123<\/td><td class="apv-number">60<\/td><td>55<small[^>]*>其中 Apollo 40<\/small><\/td>/);
     assert.match(row, /核验中/); assert.doesNotMatch(row, /9999/);
     const summary = s.apvSummaryHtml(F123);
+    assert.match(summary, /当前自动准入 .*?>60<.*其中后续通过 6/);
+    assert.match(summary, /初核准入 55/);
+    assert.match(summary, /data-action="reload">刷新统计/);
     for (const value of ["待核验 45", "错误 5", "排队/核验中 18", "进入辅助核验 108", "已查询 85", "返回候选 66", "满足匹配规则 40", "同步错误 1"]) assert.ok(summary.includes(value), value);
+});
+
+test("later approval and withdrawal use the current batch snapshot even at unchanged revision", async () => {
+    const updated = { ...counts, profiles: 188, currentAutoAdmitted: 53, laterAutoAdmitted: 51, autoAdmitted: 2 };
+    const batch = { ...page(), runCounts: updated, items: [{ batchNumber: 1, counts: updated, reasons: [] }] };
+    const s = sandbox(async url => url.includes("/summary?") ? [F123] : batch);
+    seed(s); isolateViews(s);
+    const panel = node(); s.elements.set("apv-batches-3001", panel);
+    await s.apvRefresh();
+    assert.match(s.apvRunHtml(run, s.state().summaries.get(3001)), /apv-number">53<.*<td>2<small/);
+    s.apvRenderBatches();
+    assert.match(panel.querySelector("tbody").innerHTML, /当前自动准入 53.*其中后续通过 51.*初核准入 2/);
+    assert.match(panel.querySelector("tfoot").innerHTML, /<td>188<\/td><td>53<\/td>/);
+    assert.match(s.apvRunHtml(run, { ...F123, counts: { ...updated, currentAutoAdmitted: 0 } }), /apv-number">0<.*<td>2<small/);
+    assert.match(s.apvRunHtml(run, { ...F123, counts: { autoAdmitted: 2 } }), /apv-number">未记录</);
 });
 
 test("I1 null, real zero, audit and missing statistics are distinct", () => {
     const s = sandbox(); seed(s);
     assert.match(s.apvRunHtml(run, { ...F123, coverage: "NOT_RECORDED", counts: null }), /未记录/);
-    assert.match(s.apvRunHtml(run, { ...F123, counts: { ...counts, profiles: 0, autoAdmitted: 0 } }), /<td>0<\/td><td class="apv-number">0<\/td>/);
-    assert.match(s.apvSummaryHtml({ ...F123, mode: "AUDIT", counts: { ...counts, autoAdmitted: 0 }, suggested: { autoAdmitted: 55, directAdmitted: 15, apolloAdmitted: 40 } }), /影子核验建议：建议准入 55/);
+    assert.match(s.apvRunHtml(run, { ...F123, counts: { ...counts, profiles: 0, currentAutoAdmitted: 0, laterAutoAdmitted: 0, autoAdmitted: 0 } }), /<td>0<\/td><td class="apv-number">0<\/td>/);
+    assert.match(s.apvSummaryHtml({ ...F123, mode: "AUDIT", counts: { ...counts, currentAutoAdmitted: 0, laterAutoAdmitted: 0, autoAdmitted: 0 }, suggested: { autoAdmitted: 55, directAdmitted: 15, apolloAdmitted: 40 } }), /影子核验建议：建议准入 55/);
     s.state().error = "503 unavailable";
     assert.match(s.apvRunHtml(run, null), /读取失败/);
     assert.match(s.apvSummaryHtml({ ...F123, coverage: "NOT_RECORDED", counts: null }), /data-action="filter-direct" disabled/);

@@ -164,7 +164,9 @@ data class VerificationCounts(
     val errors: Long = 0, val queued: Long = 0, val protected: Long = 0,
     val projectionPending: Long = 0, val projectionErrors: Long = 0, val apolloEntered: Long = 0,
     val apolloSearched: Long = 0, val apolloCandidates: Long = 0, val apolloMatched: Long = 0,
-    val apolloHttpAttempts: Long = 0, val registrationErrors: Long = 0, val cancelled: Long = 0
+    val apolloHttpAttempts: Long = 0, val registrationErrors: Long = 0, val cancelled: Long = 0,
+    // Current decisions can change without a new verification event. Keep autoAdmitted historical.
+    val currentAutoAdmitted: Long = 0, val laterAutoAdmitted: Long = 0
 )
 
 enum class RecheckEvidenceMode { REUSE, REFRESH }
