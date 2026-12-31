@@ -12,11 +12,11 @@
     };
 
     const GRADE_OPTIONS = [
-        { value: "S", label: "S级 (≥72)" },
-        { value: "A", label: "A级 (59-71)" },
-        { value: "B", label: "B级 (48-58)" },
-        { value: "C", label: "C级 (36-47)" },
-        { value: "D", label: "D级 (≤35/预警)" }
+        { value: "S", label: "高优 (≥72)" },
+        { value: "A", label: "重点 (59-71)" },
+        { value: "B", label: "常规 (48-58)" },
+        { value: "C", label: "偏低 (36-47)" },
+        { value: "D", label: "低优/预警 (≤35)" }
     ];
 
     function esc(value) {
@@ -52,13 +52,12 @@
     }
 
     function buildBadgeTitle(summary) {
-        const grade = String(summary.grade || "").toUpperCase();
         const score = Number(summary.totalScore);
         const entNames = Array.isArray(summary.matchedEnterprises)
             ? summary.matchedEnterprises.map((e) => e.shortName || e.name).filter(Boolean).join("、")
             : "";
         return [
-            `优先评分 ${grade}级 · ${score}分`,
+            `优先评分 ${score}分`,
             groupLabel(summary.priorityGroup),
             entNames ? `适配：${entNames}` : "",
             summary.capped && Array.isArray(summary.capReasons) && summary.capReasons.length
@@ -67,17 +66,17 @@
         ].filter(Boolean).join(" | ");
     }
 
-    /** 极简列表评分徽章：只显示圆点 + 档位 + 分数，不额外堆砌标签 */
+    /** 极简列表评分徽章：去掉 S/A/B/C/D 字母，仅保留色阶圆点与分值 */
     function renderBadge(summary) {
         if (!summary || summary.totalScore == null || !summary.grade) return "";
         const grade = String(summary.grade).toUpperCase();
         if (!["S", "A", "B", "C", "D"].includes(grade)) return "";
         const score = Number(summary.totalScore);
         const capCls = summary.capped ? " eps-capped" : "";
-        return `<span class="eps-badge eps-grade-${esc(grade)}${capCls}" data-role="eps-badge" data-grade="${esc(grade)}" data-score="${esc(score)}" title="${esc(buildBadgeTitle(summary))}"><span class="eps-badge-dot" aria-hidden="true"></span>${esc(grade)} ${esc(score)}</span>`;
+        return `<span class="eps-badge eps-grade-${esc(grade)}${capCls}" data-role="eps-badge" data-grade="${esc(grade)}" data-score="${esc(score)}" title="${esc(buildBadgeTitle(summary))}"><span class="eps-badge-dot" aria-hidden="true"></span>${esc(score)}</span>`;
     }
 
-    /** 详情姓名旁内联点击徽标（零额外行） */
+    /** 详情姓名旁内联点击徽标（零额外行，无字母仅色阶+分值） */
     function renderInlineTrigger(summary, opts) {
         const expanded = opts && opts.expanded ? "true" : "false";
         if (!summary || summary.totalScore == null || !summary.grade) {
@@ -87,7 +86,7 @@
         if (!["S", "A", "B", "C", "D"].includes(grade)) return "";
         const score = Number(summary.totalScore);
         const capCls = summary.capped ? " eps-capped" : "";
-        return `<button type="button" class="eps-trigger eps-grade-${esc(grade)}${capCls}" data-role="eps-trigger" data-grade="${esc(grade)}" data-score="${esc(score)}" aria-haspopup="dialog" aria-expanded="${expanded}" title="${esc(buildBadgeTitle(summary))}（点击展开明细）"><span class="eps-badge-dot" aria-hidden="true"></span><span>${esc(grade)} ${esc(score)}</span><span class="eps-trigger-caret" aria-hidden="true">▾</span></button>`;
+        return `<button type="button" class="eps-trigger eps-grade-${esc(grade)}${capCls}" data-role="eps-trigger" data-grade="${esc(grade)}" data-score="${esc(score)}" aria-haspopup="dialog" aria-expanded="${expanded}" title="${esc(buildBadgeTitle(summary))}（点击展开明细）"><span class="eps-badge-dot" aria-hidden="true"></span><span>${esc(score)}</span><span class="eps-trigger-caret" aria-hidden="true">▾</span></button>`;
     }
 
     function renderPopoverHtml(detail, canEdit) {

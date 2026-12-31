@@ -119,11 +119,7 @@ function initContactDetailsLayout() {
           const oldBadge=titleEl.querySelector('[data-role="eps-badge"]');
           const html=ExpertPriorityScore.renderBadge(summary);
           if(oldBadge)oldBadge.outerHTML=html;
-          else{
-           const serial=titleEl.querySelector('[data-list-serial]');
-           if(serial)serial.insertAdjacentHTML('afterend',html);
-           else titleEl.insertAdjacentHTML('afterbegin',html);
-          }
+          else titleEl.insertAdjacentHTML('afterbegin',html);
          }
         }
        }
@@ -160,7 +156,18 @@ function initContactDetailsLayout() {
   if(zhEl){
    const zh=(idg.chineseName||'').trim();
    const dn=(contact?.displayName||'').trim();
-   zhEl.textContent=(zh&&zh!==dn)?zh:'';
+   const showZh=(zh&&zh!==dn)?zh:'';
+   zhEl.textContent=showZh;
+   zhEl.title=showZh;
+   zhEl.hidden=!showZh;
+   const subId=typeof zhEl.closest==='function'?zhEl.closest('.fp-sub-identity'):null;
+   if(subId){
+    const sep=subId.querySelector('[data-sub-identity-sep]');
+    const emEl=subId.querySelector('.fp-wide-email');
+    const hasEmail=Boolean(emEl&&String(emEl.textContent||'').trim());
+    if(sep)sep.hidden=!(showZh&&hasEmail);
+    subId.hidden=!(showZh||hasEmail);
+   }
   }
   const srcEl=row.querySelector('[data-wide-source]');
   if(srcEl){
@@ -220,7 +227,7 @@ function initContactDetailsLayout() {
    }
   }
  }
- function updateRowNote(row,text){const target=row.querySelector('[data-list-note]');if(target){target.textContent=text||'暂无备注';target.title=text||'暂无备注';}}
+ function updateRowNote(row,text){const target=row.querySelector('[data-list-note]');if(target){const val=String(text||'').trim();target.textContent=val||'暂无备注';target.title=val||'暂无备注';if(target.classList&&typeof target.classList.toggle==='function')target.classList.toggle('has-note',Boolean(val&&val!=='尚无收发件箱备注'&&val!=='备注加载失败'));}}
  const nativeRenderRows=renderContactListItems;
  renderContactListItems=function(){
   nativeRenderRows();
@@ -228,19 +235,37 @@ function initContactDetailsLayout() {
   const listRect=listEl&&typeof listEl.getBoundingClientRect==='function'?listEl.getBoundingClientRect():null;
   const entries=[...document.querySelectorAll('#contactList .expert-list-item')].map((row,index)=>{
    const contact=state.contacts.find(c=>String(c.orcidId)===row.dataset.orcid);if(!contact)return null;
-   const titleEl=row.querySelector('.expert-title');
-   if(titleEl&&!titleEl.querySelector('[data-wide-zh-name]')){
-    const zhSpan=document.createElement('span');zhSpan.className='fp-wide-zh-name';zhSpan.setAttribute('data-wide-zh-name','');titleEl.appendChild(zhSpan);
-   }
-   const nameBlock=row.querySelector('.expert-name-block');
-   if(nameBlock&&contact.email&&!nameBlock.querySelector('.fp-wide-email')){
-    const em=document.createElement('div');em.className='fp-wide-email';em.textContent=contact.email;em.title=contact.email;nameBlock.appendChild(em);
-   }
-   row.querySelector('.expert-meta').innerHTML='<span>科研能力 <b data-list-research>加载中…</b></span><span>匹配进度 <b data-list-match>加载中…</b></span>';
+   const rowMain=row.querySelector('.expert-row-main');
+   const subIdentity=document.createElement('div');
+   subIdentity.className='fp-sub-identity';
+   const zhSpan=document.createElement('span');
+   zhSpan.className='fp-wide-zh-name';
+   zhSpan.setAttribute('data-wide-zh-name','');
+   zhSpan.hidden=true;
+   const dotSep=document.createElement('span');
+   dotSep.className='fp-sub-identity-sep';
+   dotSep.setAttribute('data-sub-identity-sep','');
+   dotSep.textContent='·';
+   dotSep.hidden=true;
+   const em=document.createElement('span');
+   em.className='fp-wide-email';
+   em.textContent=contact.email||'';
+   em.title=contact.email||'';
+   em.hidden=!contact.email;
+   subIdentity.appendChild(zhSpan);
+   subIdentity.appendChild(dotSep);
+   subIdentity.appendChild(em);
+   subIdentity.hidden=!contact.email;
+   const metaEl=row.querySelector('.expert-meta');
+   if(metaEl)metaEl.innerHTML='<span>科研 <b data-list-research>加载中…</b></span><span>匹配 <b data-list-match>加载中…</b></span>';
    const sub=row.querySelector('.expert-row-sub');if(contact.employment&&sub?.firstElementChild?.textContent===contact.employment)sub.firstElementChild.remove();
    const initialTitle=String(contact.employment||'').trim();
    const titleLine=document.createElement('div');titleLine.className='fp-list-title';titleLine.innerHTML=`<span>职位</span><span data-list-title class="${initialTitle?'':'is-missing'}" title="${escapeHtml(initialTitle||'加载中…')}">${escapeHtml(initialTitle||'加载中…')}</span>`;
-   const note=document.createElement('div');note.className='fp-list-note';note.innerHTML='<span>备注</span><span data-list-note>加载中…</span>';row.querySelector('.expert-row-main').after(titleLine,note);
+   const attrsRow=document.createElement('div');attrsRow.className='fp-list-attrs';
+   if(metaEl)attrsRow.appendChild(metaEl);
+   attrsRow.appendChild(titleLine);
+   const note=document.createElement('div');note.className='fp-list-note';note.innerHTML='<span>备注</span><span data-list-note>加载中…</span>';
+   if(rowMain){rowMain.after(subIdentity);subIdentity.after(attrsRow);attrsRow.after(note);}
    const chinaLine=document.createElement('div');chinaLine.className='fp-list-china';chinaLine.hidden=true;chinaLine.innerHTML='<span>中国联系</span><span data-list-china></span>';note.after(chinaLine);
    const wrapper=row.querySelector('.expert-content-wrapper');
    if(wrapper&&!wrapper.querySelector('.fp-wide-summary')){
@@ -502,7 +527,9 @@ function initContactDetailsLayout() {
    badge=document.createElement('span');
    badge.className='fp-serial-badge';
    badge.setAttribute('data-list-serial','');
-   title.prepend(badge);
+   const scoreBadge=title.querySelector('[data-role="eps-badge"]');
+   if(scoreBadge&&typeof scoreBadge.after==='function')scoreBadge.after(badge);
+   else title.prepend(badge);
   }
   badge.textContent=serialCode;
  }

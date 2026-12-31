@@ -2284,11 +2284,11 @@
             if (!fieldsRoot.querySelector("#mailboxFilterScoreGrade")) {
                 const label = docRoot().createElement("label");
                 label.setAttribute("class", "mc-field");
-                label.appendChild(docRoot().createTextNode("优先评级"));
+                label.appendChild(docRoot().createTextNode("优先评分"));
                 const select = docRoot().createElement("select");
                 select.setAttribute("id", "mailboxFilterScoreGrade");
-                select.setAttribute("aria-label", "优先评级");
-                select.innerHTML = '<option value="ALL">全部评级</option><option value="S">S级 (≥72)</option><option value="A">A级 (59-71)</option><option value="B">B级 (48-58)</option><option value="C">C级 (36-47)</option><option value="D">D级 (≤35/预警)</option>';
+                select.setAttribute("aria-label", "优先评分");
+                select.innerHTML = '<option value="ALL">全部评分</option><option value="S">高优 (≥72)</option><option value="A">重点 (59-71)</option><option value="B">常规 (48-58)</option><option value="C">偏低 (36-47)</option><option value="D">低优/预警 (≤35)</option>';
                 select.value = instance.filters.scoreGrade || "ALL";
                 label.appendChild(select);
                 fieldsRoot.insertBefore(label, insertAnchor);

@@ -650,7 +650,8 @@ describe("expert serial number, cross-page select-all & batch export UI", () => 
         assert.ok(CONTACT_DETAILS_CSS.includes("#view-contacts .contacts-layout.is-detail-hidden .fp-wide-summary{display:grid"), "full-width list must show extra summary grid");
         assert.ok(CONTACT_DETAILS_CSS.includes("#view-contacts .contacts-layout.is-detail-hidden .fp-wide-cell-span{grid-column:1 / -1}"), "wide summary china connections cell must span full width");
         assert.ok(CONTACT_DETAILS_JS.includes("data-wide-china") && CONTACT_DETAILS_JS.includes("data-list-china"), "contact list must render chinaConnections in both wide and compact modes");
-        assert.ok(CONTACT_DETAILS_CSS.includes("#view-contacts .fp-wide-summary,#view-contacts .fp-wide-zh-name,#view-contacts .fp-wide-email{display:none}"), "split mode must hide wide-only summary");
+        assert.ok(CONTACT_DETAILS_CSS.includes("#view-contacts .fp-wide-summary{display:none}"), "split mode must hide wide-only summary");
+        assert.ok(CONTACT_DETAILS_CSS.includes(".fp-serial-badge{") && CONTACT_DETAILS_CSS.includes("white-space:nowrap"), "serial badge must never wrap across lines");
 
         const doc = makeDomNode("document", null);
         doc.body = makeDomNode("body", doc);

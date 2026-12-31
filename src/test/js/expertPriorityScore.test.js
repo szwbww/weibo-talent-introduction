@@ -20,7 +20,7 @@ function loadEpsModule() {
     return sandbox.window.ExpertPriorityScore;
 }
 
-test("ExpertPriorityScore.renderBadge stays minimal without overseas-Chinese or cap text clutter", () => {
+test("ExpertPriorityScore.renderBadge stays minimal with color+score only (no S/A/B/C/D letters, no 华人/封顶)", () => {
     const eps = loadEpsModule();
     assert.equal(eps.renderBadge(null), "");
     const html = eps.renderBadge({
@@ -32,7 +32,8 @@ test("ExpertPriorityScore.renderBadge stays minimal without overseas-Chinese or 
         matchedEnterprises: [{ shortName: "核数聚", name: "核数聚" }]
     });
     assert.ok(html.includes("eps-grade-S"));
-    assert.ok(html.includes("S 89"));
+    assert.ok(html.includes("></span>89</span>"), "badge should render numeric score without S/A/B/C/D letter");
+    assert.ok(!html.includes("S 89"), "badge must omit S/A/B/C/D letter");
     assert.ok(!html.includes("华人"), "badge must stay minimal without 华人 text");
     assert.ok(html.includes("核数聚"), "matched enterprise should remain in title tooltip");
 
@@ -45,6 +46,8 @@ test("ExpertPriorityScore.renderBadge stays minimal without overseas-Chinese or 
     });
     assert.ok(cappedHtml.includes("eps-grade-D"));
     assert.ok(cappedHtml.includes("eps-capped"));
+    assert.ok(cappedHtml.includes("></span>30</span>"));
+    assert.ok(!cappedHtml.includes("D 30"));
     assert.ok(!cappedHtml.includes(">封顶<"));
 
     const triggerHtml = eps.renderInlineTrigger({
@@ -54,7 +57,8 @@ test("ExpertPriorityScore.renderBadge stays minimal without overseas-Chinese or 
         isOverseasChinese: true
     });
     assert.ok(triggerHtml.includes("eps-trigger"));
-    assert.ok(triggerHtml.includes("S 77"));
+    assert.ok(triggerHtml.includes("<span>77</span>"));
+    assert.ok(!triggerHtml.includes("S 77"));
     assert.ok(!triggerHtml.includes("华人"));
 });
 
@@ -104,7 +108,10 @@ test("mailbox-chat.js uses default score sort, left-aligned badges, draft badges
     assert.ok(!mailboxChatCss.includes("mc-eps-slot"));
 
     assert.ok(appJs.includes('params.set("scoreGrade", scoreGrade)'));
-    assert.ok(appJs.includes('<div class="list-item-title expert-title">${typeof ExpertPriorityScore !== "undefined" ? ExpertPriorityScore.renderBadge(contact.priorityScore) : ""}${escapeHtml(contact.displayName || contact.email || contact.orcidId)}</div>'));
+    assert.ok(appJs.includes('<div class="list-item-title expert-title">${typeof ExpertPriorityScore !== "undefined" ? ExpertPriorityScore.renderBadge(contact.priorityScore) : ""}<span class="expert-name-text" title="${escapeHtml(contact.displayName || contact.email || contact.orcidId)}">${escapeHtml(contact.displayName || contact.email || contact.orcidId)}</span></div>'));
     assert.ok(appJs.includes("expertScoreGradeFilter"));
     assert.ok(contactDetailsJs.includes("默认排序（按优先评分降序）"));
+    assert.ok(contactDetailsJs.includes("fp-sub-identity"), "Chinese name and email should live on dedicated sub-identity line");
+    assert.ok(contactDetailsJs.includes("fp-list-attrs"), "research/match/title attributes should share compact row");
+    assert.ok(contactDetailsJs.includes("scoreBadge.after(badge)"), "serial badge must sit after score badge");
 });

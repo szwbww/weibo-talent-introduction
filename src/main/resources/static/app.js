@@ -10033,7 +10033,7 @@ function renderContactListItems() {
             <div class="expert-content-wrapper">
                 <div class="expert-row-main">
                     <div class="expert-name-block">
-                        <div class="list-item-title expert-title">${typeof ExpertPriorityScore !== "undefined" ? ExpertPriorityScore.renderBadge(contact.priorityScore) : ""}${escapeHtml(contact.displayName || contact.email || contact.orcidId)}</div>
+                        <div class="list-item-title expert-title">${typeof ExpertPriorityScore !== "undefined" ? ExpertPriorityScore.renderBadge(contact.priorityScore) : ""}<span class="expert-name-text" title="${escapeHtml(contact.displayName || contact.email || contact.orcidId)}">${escapeHtml(contact.displayName || contact.email || contact.orcidId)}</span></div>
                         <div class="list-item-meta expert-meta">
                             <span>${escapeHtml(indexLevelLabels[contact.indexLevel] || contact.indexLevelName || contact.indexLevel)}</span>
                             <span>${escapeHtml(contact.country || "国家未知")}</span>
