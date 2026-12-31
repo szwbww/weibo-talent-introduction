@@ -104,7 +104,7 @@ class DelayedManualReplyControllerTest {
             .andExpect(jsonPath("$.canCancel").value(true)).andReturn().response.contentAsString
         val node = com.fasterxml.jackson.module.kotlin.jacksonObjectMapper().readTree(json)
         assertEquals(setOf("id", "revision", "status", "createdAtMs", "dueAtMs", "serverNowMs", "originKind", "originId", "originVersion",
-            "canCancel", "canRetry", "publicErrorCode", "publicErrorMessage", "sentMailRecordId"), node.fieldNames().asSequence().toSet())
+            "canCancel", "canRetry", "publicErrorCode", "publicErrorMessage", "sentMailRecordId", "scheduled"), node.fieldNames().asSequence().toSet())
         assertFalse(json.contains("Original")); assertFalse(json.contains("snapshot")); assertFalse(json.contains("secret"))
     }
 
@@ -196,7 +196,8 @@ class DelayedManualReplyControllerTest {
     @Test fun `ten public errors contain fixed wording not raw diagnostics`() {
         val messages = listOf("发送暂时失败，可安全重试", "邮件被拒收，请修改内容或联系管理员", "发送结果待确认，请勿重复发送",
             "来信内容已更新，请先重新确认审核上下文", "权限已变更，邮件未发送", "回复目标已变更，邮件未发送", "附件不可用，邮件未发送",
-            "发件账号不可用，邮件未发送", "当前收件人不可发送", "发送内容无法恢复，请联系管理员")
+            "发件账号不可用，邮件未发送", "当前收件人不可发送", "发送内容无法恢复，请联系管理员",
+            "定时到达前收到专家新来信，已自动取消定时发送，请核对新来信后重新发送")
         assertEquals(messages.toSet(), DelayedReplyPublicError.values().map { it.message }.toSet())
         for (error in DelayedReplyPublicError.values()) {
             row(DelayedWorkerFixture.row(status = DelayedManualReplyStatus.FAILED).copy(publicErrorCode = error.code))

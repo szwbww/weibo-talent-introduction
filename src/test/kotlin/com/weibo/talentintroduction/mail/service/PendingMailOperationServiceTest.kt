@@ -1816,7 +1816,7 @@ class PendingMailOperationServiceTest {
         Mockito.`when`(manualReplySendAttemptService.findExistingByPayload(anyValue(sendPayload())))
             .thenReturn(reservedAttempt())
         Mockito.`when`(delayService.enqueue(
-            anyValue(DelayedWorkerFixture.snapshot(null)), eqValue("admin"), Mockito.eq(revision)))
+            anyValue(DelayedWorkerFixture.snapshot(null)), eqValue("admin"), Mockito.eq(revision), Mockito.isNull()))
             .thenReturn(DelayedEnqueueOutcome.Queued(waitingView()))
     }
 
