@@ -74,7 +74,7 @@ class OperatorStatusWriteSeamGuardTest {
         // 该文件只有 findById/findAllById 读取，无 save（53ea83f 新增本投影时未登记，导致守卫误报；
         // 收发信箱性能优化新增 contactIds/chipCounts 投影参数与分支使 :308 平移至 :333；
         // AI 入站预审摘要只读投影新增构造参数与 aiTriageSummaries 批量读取使 :333 平移至 :338）
-        NoiseSite("com/weibo/talentintroduction/mail/service/MailboxConversationService.kt", 341, "operatorStatus = sharedContacts[row.expertContactId]?.operatorStatus"),
+        NoiseSite("com/weibo/talentintroduction/mail/service/MailboxConversationService.kt", 349, "operatorStatus = sharedContacts[row.expertContactId]?.operatorStatus"),
         // 专家联系人列表响应 DTO 构造：查询参数回显到 DTO
         // （plan 01 新增 materials GET/PUT 端点与 UpdateExpertMaterialStatusRequest DTO 使 :549 偏移至 :564）
         // （repair R-11 行号钉随授权改动平移：listContacts 的人物核验分组分支新增核验/回退说明与
@@ -82,12 +82,12 @@ class OperatorStatusWriteSeamGuardTest {
         NoiseSite("com/weibo/talentintroduction/campaign/controller/ExpertContactManagementController.kt", 686, "operatorStatus = operatorStatus"),
         // ES 专家列表响应 DTO 构造：contact/ES 文档字段合并到响应 DTO
         // （repair R-9/R-10：索引/分页说明与完整性校验改动使钉死点 :91 平移至 :80，context 不变）
-        NoiseSite("com/weibo/talentintroduction/expert/controller/ExpertIndexController.kt", 114, "operatorStatus = operatorStatus"),
+        NoiseSite("com/weibo/talentintroduction/expert/controller/ExpertIndexController.kt", 134, "operatorStatus = operatorStatus"),
         // ES 专家详情响应 DTO 构造：同上
         // （repair R-9/R-10 行号钉随授权改动平移 +42：读投影/说明行变化使 :435 平移至 :477，context 不变）
-        NoiseSite("com/weibo/talentintroduction/expert/controller/ExpertIndexController.kt", 543, "operatorStatus = operatorStatus ?: expert.operatorStatus"),
+        NoiseSite("com/weibo/talentintroduction/expert/controller/ExpertIndexController.kt", 592, "operatorStatus = operatorStatus ?: expert.operatorStatus"),
         // ES 专家列表响应 DTO 构造：同一响应 DTO 的另一处只读投影（读 contact/ES 字段写入 DTO，非 DB 写入）
-        NoiseSite("com/weibo/talentintroduction/expert/controller/ExpertIndexController.kt", 147, "operatorStatus = contact?.operatorStatus ?: expert.operatorStatus"),
+        NoiseSite("com/weibo/talentintroduction/expert/controller/ExpertIndexController.kt", 193, "operatorStatus = contact?.operatorStatus ?: expert.operatorStatus"),
         // 人物详情响应 DTO 构造：只读投影（读 contact/档案字段写入 DTO，非 DB 写入）
         // （repair R-12：逐邮箱真值投影改动使该投影落在 :282）
         // （revised repair R-9：失效关系不得投影为可发送，新增 1 行注释 + 1 行 stale 局部变量，
@@ -129,7 +129,9 @@ class OperatorStatusWriteSeamGuardTest {
         // 会议日历事件只读查询/DTO 映射（仅 SELECT 读取 expert_contact.operator_status 并原样回显到排期出参，无写入）
         NoiseSite("com/weibo/talentintroduction/campaign/controller/MeetingCalendarController.kt", 119, "operatorStatus = row.operatorStatus"),
         NoiseSite("com/weibo/talentintroduction/campaign/repository/MeetingCalendarEventRepository.kt", 58, "operatorStatus = rs.getString(\"operator_status\")"),
-        NoiseSite("com/weibo/talentintroduction/campaign/repository/MeetingCalendarEventRepository.kt", 297, "c.operator_status,")
+        NoiseSite("com/weibo/talentintroduction/campaign/repository/MeetingCalendarEventRepository.kt", 297, "c.operator_status,"),
+        // 专家优先评分跟进池只读查询 WHERE 过滤（无写入）
+        NoiseSite("com/weibo/talentintroduction/expert/service/ExpertPriorityScoreService.kt", 498, "ec.operator_status IN ('REPLIED', 'MATERIALS_RECEIVED', 'INVITED', 'COMPLETED')")
     )
 
     /**

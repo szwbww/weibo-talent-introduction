@@ -182,9 +182,9 @@ class ExpertExportServiceTest {
         val bytes = exportService.exportExcel(ids, ignoreMissingSerial = true, username = "admin")
         XSSFWorkbook(ByteArrayInputStream(bytes)).use { wb ->
             val sheet = wb.getSheetAt(0)
-            val headers = (0..19).map { sheet.getRow(2).getCell(it).stringCellValue }
+            val headers = (0..22).map { sheet.getRow(2).getCell(it).stringCellValue }
             assertEquals(ExpertExportService.EXCEL_HEADERS, headers)
-            assertEquals("与中国联系", headers.last())
+            assertEquals("适配配合企业", headers.last())
 
             // A2012 排在 E2017 之前
             val row1 = sheet.getRow(3)

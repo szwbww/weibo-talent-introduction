@@ -2273,7 +2273,7 @@
                 const select = docRoot().createElement("select");
                 select.setAttribute("id", "mailboxFilterSort");
                 select.setAttribute("aria-label", "排序方式");
-                select.innerHTML = '<option value="DEFAULT">默认排序</option><option value="MEETING_TIME_DESC">会议时间降序</option><option value="MEETING_TIME_ASC">会议时间升序</option>';
+                select.innerHTML = '<option value="DEFAULT">默认排序</option><option value="SCORE_DESC">按优先评分降序</option><option value="MEETING_TIME_DESC">会议时间降序</option><option value="MEETING_TIME_ASC">会议时间升序</option>';
                 select.value = instance.filters.sortBy || "DEFAULT";
                 label.appendChild(select);
                 fieldsRoot.insertBefore(label, insertAnchor);
@@ -2281,6 +2281,21 @@
             const sortSelect = fieldsRoot.querySelector("#mailboxFilterSort");
             const sortLabel = sortSelect ? sortSelect.parentNode : null;
             insertAnchor = sortLabel ? sortLabel.nextSibling : insertAnchor;
+            if (!fieldsRoot.querySelector("#mailboxFilterScoreGrade")) {
+                const label = docRoot().createElement("label");
+                label.setAttribute("class", "mc-field");
+                label.appendChild(docRoot().createTextNode("优先评级"));
+                const select = docRoot().createElement("select");
+                select.setAttribute("id", "mailboxFilterScoreGrade");
+                select.setAttribute("aria-label", "优先评级");
+                select.innerHTML = '<option value="ALL">全部评级</option><option value="S">S级 (≥72)</option><option value="A">A级 (59-71)</option><option value="B">B级 (48-58)</option><option value="C">C级 (36-47)</option><option value="D">D级 (≤35/预警)</option>';
+                select.value = instance.filters.scoreGrade || "ALL";
+                label.appendChild(select);
+                fieldsRoot.insertBefore(label, insertAnchor);
+            }
+            const scoreGradeSelect = fieldsRoot.querySelector("#mailboxFilterScoreGrade");
+            const scoreGradeLabel = scoreGradeSelect ? scoreGradeSelect.parentNode : null;
+            insertAnchor = scoreGradeLabel ? scoreGradeLabel.nextSibling : insertAnchor;
             if (!delegated && !fieldsRoot.querySelector("#mailboxFilterBoundRole")) {
                 const label = docRoot().createElement("label");
                 label.setAttribute("class", "mc-field");
@@ -2573,7 +2588,8 @@
                 + (filters.expertScope ? 1 : 0)
                 + (filters.boundRole && filters.boundRole !== "ALL" ? 1 : 0)
                 + (filters.meetingFilter && filters.meetingFilter !== "ALL" ? 1 : 0)
-                + (filters.sortBy && filters.sortBy !== "DEFAULT" ? 1 : 0);
+                + (filters.sortBy && filters.sortBy !== "DEFAULT" ? 1 : 0)
+                + (filters.scoreGrade && filters.scoreGrade !== "ALL" ? 1 : 0);
         }
 
         function syncDirectionTagControl() {
@@ -2668,6 +2684,8 @@
             values.meetingFilter = meeting && meeting.value !== "ALL" ? String(meeting.value || "") : "";
             const sort = filterControl("mailboxFilterSort");
             values.sortBy = sort && sort.value !== "DEFAULT" ? String(sort.value || "") : "";
+            const scoreGrade = filterControl("mailboxFilterScoreGrade");
+            values.scoreGrade = scoreGrade && scoreGrade.value !== "ALL" ? String(scoreGrade.value || "") : "";
             return values;
         }
 
@@ -2685,6 +2703,8 @@
             if (meeting) meeting.value = instance.filters.meetingFilter || "ALL";
             const sort = filterControl("mailboxFilterSort");
             if (sort) sort.value = instance.filters.sortBy || "DEFAULT";
+            const scoreGrade = filterControl("mailboxFilterScoreGrade");
+            if (scoreGrade) scoreGrade.value = instance.filters.scoreGrade || "ALL";
             syncDirectionTagControl();
         }
 
@@ -2770,6 +2790,7 @@
             if (values.boundRole) next.boundRole = values.boundRole;
             if (values.meetingFilter) next.meetingFilter = values.meetingFilter;
             if (values.sortBy) next.sortBy = values.sortBy;
+            if (values.scoreGrade) next.scoreGrade = values.scoreGrade;
             const prevAccount = String(instance.filters.accountCode || "");
             saveBeforeScopeChange(prevAccount, next.accountCode);
             instance.filters = next;
@@ -3027,6 +3048,7 @@
             if (filters.boundRole && filters.boundRole !== "ALL") params.set("boundRole", filters.boundRole);
             if (filters.meetingFilter && filters.meetingFilter !== "ALL") params.set("meetingFilter", filters.meetingFilter);
             if (filters.sortBy && filters.sortBy !== "DEFAULT") params.set("sortBy", filters.sortBy);
+            if (filters.scoreGrade && filters.scoreGrade !== "ALL") params.set("scoreGrade", filters.scoreGrade);
             if (filters.accountCode) params.set("accountCode", filters.accountCode);
             if (filters.direction) params.set("direction", filters.direction);
             if (filters.startDate) params.set("startDate", filters.startDate);
@@ -3293,6 +3315,9 @@
             }
             if (changes.calendarFilename) {
                 chips.push(`<span class="mc-ai-chip">日历：${escapeText(changes.calendarFilename)}</span>`);
+            }
+            if (triage.priorityScore && triage.priorityScore.grade && triage.priorityScore.totalScore != null) {
+                chips.push(`<span class="mc-ai-chip">优先评分：${escapeText(triage.priorityScore.grade)}级 ${escapeText(triage.priorityScore.totalScore)}分</span>`);
             }
             if (Number(triage.contactId) === Number(instance.selectedContactId) ? isAiDraftModifiedLocally(triage) : triage.draftModifiedByHuman === true) {
                 chips.push('<span class="mc-ai-chip" data-kind="human">人工已微调</span>');
@@ -3617,7 +3642,7 @@
             return `
                 <div class="mc-person mailbox-progress-card" data-replied="${instance.chip === CHIP_REPLIED ? "true" : "false"}" data-active="${active ? "true" : "false"}" data-has-pending="${hasPending ? "true" : "false"}" data-contact-id="${escapeText(item.contactId)}">
                     <button class="mc-person-main" type="button" data-action="mc-select-expert" data-contact-id="${escapeText(item.contactId)}" aria-label="${escapeText(ariaLabel)}"${errorIcon ? ` aria-describedby="${errorId}"` : ""}${active ? ' aria-current="true"' : ""}>
-                        <span class="mc-person-heading"><strong title="${escapeText(cardName)}">${escapeText(cardName)}</strong>${errorIcon}${scheduledBadgeHtml(item)}${aiTriageBadgeHtml(item)}${Number(item.reviewPendingCount) > 0 ? `<span class="mc-badge" data-tone="pending" data-role="review-pending-count">待审核 ${Number(item.reviewPendingCount)}</span>` : ""}</span>
+                        <span class="mc-person-heading"><strong title="${escapeText(cardName)}">${escapeText(cardName)}</strong>${typeof ExpertPriorityScore !== "undefined" ? ExpertPriorityScore.renderBadge(item.priorityScore) : ""}${errorIcon}${scheduledBadgeHtml(item)}${aiTriageBadgeHtml(item)}${Number(item.reviewPendingCount) > 0 ? `<span class="mc-badge" data-tone="pending" data-role="review-pending-count">待审核 ${Number(item.reviewPendingCount)}</span>` : ""}</span>
                         ${typeof window !== "undefined" && window.ExpertMailSettings ? window.ExpertMailSettings.emailMarkup(item) : ""}
                         ${item.accessLevel === "FULL" ? '<span class="mc-badge mc-grant-badge">user1: 写</span>' : ""}
                         ${!delegated && item.boundRoleCode ? `<span class="mc-badge mc-role-badge" data-role="mc-role-badge">角色: ${escapeText(item.boundRoleName || item.boundRoleCode)}</span>` : ""}
@@ -5445,6 +5470,27 @@
             if (meta) {
                 renderHeaderMeta(meta);
             }
+            const epsSlot = head.querySelector('[data-role="eps-detail-slot"]');
+            if (epsSlot && typeof ExpertPriorityScore !== "undefined" && contactId > 0) {
+                ExpertPriorityScore.mountDetailCard(epsSlot, {
+                    expertKey: summary.orcid || "",
+                    contactId,
+                    canEdit: !delegated && !isRestrictedAdmin(),
+                    onUpdated: (detail) => {
+                        const updatedScore = detail && detail.summary;
+                        if (!updatedScore) return;
+                        if (selectedRow) selectedRow.priorityScore = updatedScore;
+                        if (instance.selectedSummary) instance.selectedSummary.priorityScore = updatedScore;
+                        const listCard = host.querySelector ? host.querySelector(`.mc-person[data-contact-id="${contactId}"] .mc-person-heading`) : null;
+                        if (listCard) {
+                            const oldBadge = listCard.querySelector('[data-role="eps-badge"]');
+                            const badgeHtml = ExpertPriorityScore.renderBadge(updatedScore);
+                            if (oldBadge) oldBadge.outerHTML = badgeHtml;
+                            else listCard.insertAdjacentHTML("beforeend", badgeHtml);
+                        }
+                    }
+                });
+            }
         }
 
         // --------------------------------------------------------------
@@ -7051,6 +7097,7 @@
                 <header class="mc-header">
                     <div class="mc-header-main"><div class="mc-identity"></div><div class="mc-actions"></div></div>
                     <div class="mc-header-meta mc-inline-info" aria-label="专家信息"></div>
+                    <div class="mc-eps-slot" data-role="eps-detail-slot"></div>
                 </header>
             `;
             const timelineHead = `

@@ -63,7 +63,7 @@ class McpController(private val grants: McpGrants, private val tools: McpTools, 
 
     private val optionalFields = setOf(
         "page", "attachQiming", "meeting", "recommendedSendTime",
-        "limit", "unprocessedOnly", "addTags", "markFollowing", "location", "draft"
+        "limit", "unprocessedOnly", "addTags", "markFollowing", "location", "draft", "profileSnapshot"
     )
 
     private fun tool(name: String, description: String, vararg fields: String) = mapOf(
@@ -102,6 +102,21 @@ class McpController(private val grants: McpGrants, private val tools: McpTools, 
                             "recommendedSendTime" to recommendedSendTimeSchema
                         )
                     )
+                    "profileSnapshot" -> mapOf(
+                        "type" to "object", "additionalProperties" to false,
+                        "description" to "Optional structured profile snapshot to non-destructively backfill empty expert_manual_profile fields (title, researchAbility, location, nationality, overseasChinese) and trigger V4 priority scoring.",
+                        "properties" to mapOf(
+                            "sourceCountry" to mapOf("type" to "string"),
+                            "nationality" to mapOf("type" to "string"),
+                            "professionalTitle" to mapOf("type" to "string"),
+                            "researchAbility" to mapOf("type" to "string", "enum" to listOf("VERY_STRONG", "STRONG", "ABOVE_AVERAGE", "AVERAGE", "FAIR", "LOW")),
+                            "chinaConnections" to mapOf("type" to "string"),
+                            "industry" to mapOf("type" to "string"),
+                            "technicalExpertise" to mapOf("type" to "string"),
+                            "overseasChinese" to mapOf("type" to "boolean"),
+                            "fullTimeIntent" to mapOf("type" to "string", "enum" to listOf("FULL_TIME", "PERIODIC_VISITS", "FLEXIBLE", "REJECTED"))
+                        )
+                    )
                     "aiReport" -> aiReportSchema
                     else -> mapOf("type" to "string")
                 }
@@ -115,7 +130,7 @@ class McpController(private val grants: McpGrants, private val tools: McpTools, 
         tool("get_reply_context", "用选中专家的 handle 查看完整历史、当前标签/跟进状态、附件名称和草稿。", "handle"),
         tool("get_knowledge", "拟稿与核验前分别读取 profile_rules（专家简介七项核验与资格分流）、rules、qa、examples。", "section"),
         tool("preview_draft", "用最新 contextId 生成英文预览，向用户展示 reviewUrl，未保存。需要启明 PDF 时传 attachQiming=true；需附 Zoom 会议日历邀请（.ics）时传 meeting；可根据历史对话和专家所在地假期传 recommendedSendTime；其他附件由本人在审核页上传。", "contextId", "subject", "body", "attachQiming", "meeting", "recommendedSendTime"),
-        tool("apply_ai_triage", "批量或单人 AI 预审写入：基于最新 contextId 为待处理专家打标签（国家+专业 / 专业不合适 / 职称不合适）、设置跟进中与时区、可选写入英文回复草稿（含启明 PDF/日历/推荐发送时间），并强制记录 AI 改动项与中英文对照说明。严禁发信，不会晋升有效层级。", "contextId", "addTags", "markFollowing", "location", "draft", "aiReport")
+        tool("apply_ai_triage", "批量或单人 AI 预审写入：基于最新 contextId 为待处理专家打标签（国家+专业 / 专业不合适 / 职称不合适）、设置跟进中与时区、非覆盖补全职位/科研能力等 profileSnapshot 并自动计算优先评分、可选写入英文回复草稿（含启明 PDF/日历/推荐发送时间），并强制记录 AI 改动项与中英文对照说明。严禁发信，不会晋升有效层级。", "contextId", "addTags", "markFollowing", "location", "draft", "aiReport", "profileSnapshot")
     )
     private val versions = listOf("2025-11-25", "2025-06-18", "2025-03-26")
 

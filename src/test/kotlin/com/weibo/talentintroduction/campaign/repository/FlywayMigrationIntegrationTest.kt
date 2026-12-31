@@ -204,7 +204,7 @@ class FlywayMigrationIntegrationTest {
         val flyway = flyway()
         flyway.clean()
         val result = flyway.migrate()
-        assertEquals("192", result.targetSchemaVersion)
+        assertEquals("193", result.targetSchemaVersion)
         connection().use { c ->
             assertTrue(c.tableExists("enterprise"))
             assertTrue(c.columnExists("enterprise", "province"))

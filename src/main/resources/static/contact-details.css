@@ -146,6 +146,10 @@
 #view-contacts .contacts-list-panel .layout-preset-group{display:none!important}
 #view-contacts .contact-list-toggle.fp-layout-icon-btn{width:30px;min-width:30px;height:28px;min-height:28px;padding:0;display:inline-flex;align-items:center;justify-content:center}
 #view-contacts .fp-wide-summary,#view-contacts .fp-wide-zh-name,#view-contacts .fp-wide-email{display:none}
+#view-contacts .fp-list-title{display:flex;align-items:baseline;gap:6px;margin-top:4px;font-size:11.5px;color:var(--text-secondary);min-width:0}
+#view-contacts .fp-list-title>span:first-child{flex:none;color:#334155;background:#e2e8f0;padding:0 5px;border-radius:4px;font-size:10.5px;font-weight:600}
+#view-contacts .fp-list-title>span:last-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+#view-contacts .fp-list-title>span:last-child.is-missing{color:#94a3b8}
 #view-contacts .fp-list-china{display:flex;align-items:baseline;gap:6px;margin-top:4px;font-size:11.5px;color:var(--text-secondary);min-width:0}
 #view-contacts .fp-list-china[hidden]{display:none!important}
 #view-contacts .fp-list-china>span:first-child{flex:none;color:#0369a1;background:#e0f2fe;padding:0 5px;border-radius:4px;font-size:10.5px;font-weight:600}

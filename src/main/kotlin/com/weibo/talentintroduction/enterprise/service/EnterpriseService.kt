@@ -17,6 +17,8 @@ import com.weibo.talentintroduction.enterprise.domain.TagCountItem
 import com.weibo.talentintroduction.enterprise.domain.WordCloudCategory
 import com.weibo.talentintroduction.enterprise.domain.WordCloudItem
 import com.weibo.talentintroduction.enterprise.repository.EnterpriseRepository
+import com.weibo.talentintroduction.expert.domain.WillingEnterprisesChangedEvent
+import org.springframework.context.ApplicationEventPublisher
 import org.springframework.stereotype.Service
 import java.io.InputStream
 import java.time.LocalDate
@@ -28,7 +30,8 @@ class EnterpriseService(
     private val repository: EnterpriseRepository,
     private val objectMapper: ObjectMapper,
     private val wordCloudGenerator: EnterpriseWordCloudGenerator,
-    private val excelService: EnterpriseExcelService
+    private val excelService: EnterpriseExcelService,
+    private val eventPublisher: ApplicationEventPublisher? = null
 ) {
 
     companion object {
@@ -119,6 +122,7 @@ class EnterpriseService(
                 updatedAt = now
             )
         )
+        eventPublisher?.publishEvent(WillingEnterprisesChangedEvent("enterprise.created:${saved.id}"))
         return toView(saved)
     }
 
@@ -153,6 +157,7 @@ class EnterpriseService(
                 updatedAt = LocalDateTime.now()
             )
         )
+        eventPublisher?.publishEvent(WillingEnterprisesChangedEvent("enterprise.updated:${updated.id}"))
         return toView(updated)
     }
 
@@ -161,6 +166,7 @@ class EnterpriseService(
             throw IllegalArgumentException("企业不存在: $id")
         }
         repository.deleteById(id)
+        eventPublisher?.publishEvent(WillingEnterprisesChangedEvent("enterprise.deleted:$id"))
     }
 
     fun batchUpdateTags(request: EnterpriseBatchTagsRequest): EnterpriseBatchTagsResponse {
@@ -192,6 +198,9 @@ class EnterpriseService(
                 )
             )
             updatedCount++
+        }
+        if (updatedCount > 0) {
+            eventPublisher?.publishEvent(WillingEnterprisesChangedEvent("enterprise.batchTags:$updatedCount"))
         }
         return EnterpriseBatchTagsResponse(updatedCount = updatedCount)
     }
@@ -319,6 +328,9 @@ class EnterpriseService(
             } catch (ex: Exception) {
                 errors.add("第 ${idx + 2} 行（${row.name}）：${ex.message}")
             }
+        }
+        if (inserted > 0 || updated > 0) {
+            eventPublisher?.publishEvent(WillingEnterprisesChangedEvent("enterprise.imported:${inserted + updated}"))
         }
         return EnterpriseImportResult(
             totalRows = rows.size,

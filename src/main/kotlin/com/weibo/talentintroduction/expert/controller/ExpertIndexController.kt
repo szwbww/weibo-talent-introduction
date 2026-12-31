@@ -25,6 +25,8 @@ import com.weibo.talentintroduction.expert.service.TagCount
 import com.weibo.talentintroduction.expert.service.ExpertIdNormalizer
 import com.weibo.talentintroduction.expert.service.ExpertRoleBindingService
 import com.weibo.talentintroduction.expert.service.ExpertSearchService
+import com.weibo.talentintroduction.expert.domain.ExpertPriorityScoreSummary
+import com.weibo.talentintroduction.expert.repository.ExpertPriorityScoreRepository
 import com.weibo.talentintroduction.mail.service.IntroductionMailComposer
 import com.weibo.talentintroduction.mail.service.TemplateVariableItem
 import com.weibo.talentintroduction.task.service.TaskExecutionService
@@ -62,7 +64,8 @@ class ExpertIndexController(
     // 06：人物口径只读查询服务（列表/计数/聚合与人物详情）。尾部可空默认，端点内 requireNotNull 兜底。
     private val personQueryService: DiscoveryPersonQueryService? = null,
     private val expertRoleBindingService: ExpertRoleBindingService? = null,
-    private val coverageService: com.weibo.talentintroduction.campaign.service.MaterialCoverageService? = null
+    private val coverageService: com.weibo.talentintroduction.campaign.service.MaterialCoverageService? = null,
+    private val priorityScoreRepository: ExpertPriorityScoreRepository? = null
 ) {
     @GetMapping
     fun listExperts(
@@ -81,10 +84,15 @@ class ExpertIndexController(
         @RequestParam(required = false) discipline: String? = null,
         @RequestParam(required = false) expertType: List<String>? = null,
         @RequestParam(required = false) boundRole: String? = null,
-        @RequestParam(required = false) materialFilter: String? = null
+        @RequestParam(required = false) materialFilter: String? = null,
+        @RequestParam(required = false) scoreGrade: String? = null
     ): ExpertListResponse {
         val roleFilter = ExpertRoleBindingService.parseFilter(boundRole)
         val coverage = materialFilter?.let { requireNotNull(coverageService).read(it) }
+        val normalizedScoreGrade = scoreGrade?.trim()?.uppercase()?.takeIf { it.isNotEmpty() && it != "ALL" }
+        if (normalizedScoreGrade != null) {
+            require(normalizedScoreGrade in setOf("S", "A", "B", "C", "D")) { "非法 scoreGrade" }
+        }
         var includeOrcidIds = when (roleFilter) {
             is BoundRoleFilter.Role -> {
                 val keys = expertRoleBindingService?.findExpertKeysByRole(roleFilter.roleCode).orEmpty()
@@ -105,12 +113,24 @@ class ExpertIndexController(
             if (coverage.exclude) excludeOrcidIds = excludeOrcidIds.orEmpty() + keys
             else includeOrcidIds = includeOrcidIds?.intersect(keys.toSet())?.toList() ?: keys
         } else if (coverage?.exclude == false) return ExpertListResponse(emptyList(), 0L)
-        val result = requirePersonQuery().searchPersons(
+        if (normalizedScoreGrade != null) {
+            val gradeKeys = priorityScoreRepository?.findExpertKeysByGrade(normalizedScoreGrade).orEmpty()
+            if (gradeKeys.isEmpty()) return ExpertListResponse(emptyList(), 0L)
+            val expanded = ExpertRoleBindingService.expandEsOrcidVariants(gradeKeys)
+            includeOrcidIds = includeOrcidIds?.intersect(expanded.toSet())?.toList() ?: expanded
+            if (includeOrcidIds.isEmpty()) return ExpertListResponse(emptyList(), 0L)
+        }
+        fun runSearch(
+            queryFrom: Int,
+            querySize: Int,
+            querySortBy: String?,
+            queryInclude: List<String>?
+        ) = requirePersonQuery().searchPersons(
             level = level,
-            size = size,
+            size = querySize,
             tag = tag,
-            sortBy = sortBy,
-            from = from,
+            sortBy = querySortBy,
+            from = queryFrom,
             operatorStatus = operatorStatus,
             emailDomain = emailDomain,
             region = region,
@@ -120,17 +140,43 @@ class ExpertIndexController(
             hasField = hasField,
             discipline = discipline,
             expertTypes = expertType.orEmpty(),
-            includeOrcidIds = includeOrcidIds,
+            includeOrcidIds = queryInclude,
             excludeOrcidIds = excludeOrcidIds
         )
-        val orcidIds = result.experts.map { it.profile.orcidId }.filter { it.isNotBlank() }
+        val sortByPriority = sortBy?.trim() == "priorityScore" && priorityScoreRepository != null
+        val (result, pagedEntries) = if (sortByPriority) {
+            val orderedEntries = priorityScoreRepository!!.findOrderedScoreEntries(normalizedScoreGrade)
+            val scoreRank = orderedEntries.withIndex().associate { (idx, pair) -> pair.first to idx }
+            val narrowing = level == ExpertIndexLevel.APPLICATION || normalizedScoreGrade != null ||
+                !operatorStatus.isNullOrBlank() || !boundRole.isNullOrBlank() || coverage != null || !tag.isNullOrBlank()
+            val effectiveInclude = if (!narrowing && orderedEntries.isNotEmpty()) {
+                val scoredExpanded = ExpertRoleBindingService.expandEsOrcidVariants(orderedEntries.map { it.first })
+                includeOrcidIds?.intersect(scoredExpanded.toSet())?.toList() ?: scoredExpanded
+            } else {
+                includeOrcidIds
+            }
+            val safeFrom = from.coerceAtLeast(0)
+            val safeSize = size.coerceAtLeast(1)
+            val windowSize = minOf(maxOf(500, safeFrom + safeSize), 1000)
+            val searchRes = runSearch(0, windowSize, null, effectiveInclude)
+            val sorted = searchRes.experts.sortedWith(compareBy { entry ->
+                scoreRank[ExpertIdNormalizer.normalize(entry.profile.orcidId)] ?: Int.MAX_VALUE
+            })
+            val sliced = if (safeFrom < sorted.size) sorted.subList(safeFrom, minOf(safeFrom + safeSize, sorted.size)) else emptyList()
+            searchRes to sliced
+        } else {
+            val searchRes = runSearch(from, size, sortBy, includeOrcidIds)
+            searchRes to searchRes.experts
+        }
+        val orcidIds = pagedEntries.map { it.profile.orcidId }.filter { it.isNotBlank() }
         val contactMap = if (orcidIds.isEmpty()) emptyMap() else expertContactRepository
             .findByOrcidIdIn(orcidIds)
             .groupBy { ExpertIdNormalizer.normalize(it.orcidId) }
             .mapValues { (_, contacts) -> contacts.maxByOrNull { it.updatedAt ?: java.time.LocalDateTime.MIN } }
         val roleMap = if (orcidIds.isEmpty()) emptyMap() else expertRoleBindingService?.findByExpertKeys(orcidIds).orEmpty()
+        val scoreMap = if (orcidIds.isEmpty()) emptyMap() else priorityScoreRepository?.findSummariesByExpertKeys(orcidIds).orEmpty()
 
-        val experts = result.experts.map { entry ->
+        val experts = pagedEntries.map { entry ->
             val expert = entry.profile
             val normalizedKey = ExpertIdNormalizer.normalize(expert.orcidId)
             val contact = contactMap[normalizedKey]
@@ -147,7 +193,8 @@ class ExpertIndexController(
                 operatorStatus = contact?.operatorStatus ?: expert.operatorStatus ?: "NOT_CONTACTED",
                 memberCount = entry.memberCount,
                 boundRoleCode = roleBinding?.roleCode,
-                boundRoleName = roleBinding?.roleDisplayName
+                boundRoleName = roleBinding?.roleDisplayName,
+                priorityScore = scoreMap[normalizedKey]
             )
         }
         return ExpertListResponse(experts = experts, totalHits = result.totalHits,
@@ -507,7 +554,8 @@ data class ExpertIndexResponse(
     val expertProductionScore: Int? = null,
     val expertResearchScore: Int? = null,
     val boundRoleCode: String? = null,
-    val boundRoleName: String? = null
+    val boundRoleName: String? = null,
+    val priorityScore: ExpertPriorityScoreSummary? = null
 ) {
     companion object {
         fun from(
@@ -522,7 +570,8 @@ data class ExpertIndexResponse(
             operatorStatus: String? = null,
             memberCount: Int = 1,
             boundRoleCode: String? = null,
-            boundRoleName: String? = null
+            boundRoleName: String? = null,
+            priorityScore: ExpertPriorityScoreSummary? = null
         ): ExpertIndexResponse =
             ExpertIndexResponse(
                 indexLevel = level.name,
@@ -562,7 +611,8 @@ data class ExpertIndexResponse(
                 expertProductionScore = expert.expertClassification?.productionScore,
                 expertResearchScore = expert.expertClassification?.researchScore,
                 boundRoleCode = boundRoleCode,
-                boundRoleName = boundRoleName
+                boundRoleName = boundRoleName,
+                priorityScore = priorityScore
             )
     }
 }

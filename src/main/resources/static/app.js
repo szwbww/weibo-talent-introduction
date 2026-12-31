@@ -9867,6 +9867,8 @@ async function loadContacts() {
         expertTypes.forEach((v) => params.append("expertType", v));
         const sortBy = $("#expertSortBy")?.value || "";
         if (sortBy) params.set("sortBy", sortBy);
+        const scoreGrade = $("#expertScoreGradeFilter")?.value || "";
+        if (scoreGrade) params.set("scoreGrade", scoreGrade);
         const hIndexMin = $("#expertHIndexMinFilter")?.value || "";
         const citationMin = $("#expertCitationMinFilter")?.value || "";
         const recentYears = $("#expertRecentYearsFilter")?.value || "";
@@ -9902,6 +9904,7 @@ async function loadContacts() {
             senderAccountChanged: e.senderAccountChanged === true,
             boundRoleCode: e.boundRoleCode || null,
             boundRoleName: e.boundRoleName || null,
+            priorityScore: e.priorityScore || null,
             updatedAt: e.updatedAt || null,
             hIndex: e.hIndex ?? null,
             citationCount: e.citationCount ?? null,
@@ -10038,6 +10041,7 @@ function renderContactListItems() {
                         </div>
                     </div>
                     <div class="expert-row-actions">
+                        ${typeof ExpertPriorityScore !== "undefined" ? ExpertPriorityScore.renderBadge(contact.priorityScore) : ""}
                         ${typeof MaterialCoverage !== "undefined" ? MaterialCoverage.badge(contact.coverage) : ""}
                         ${badge(status, statusType)}
                         ${typeof canArchiveExperts === "function" && canArchiveExperts() && contact.contactId
@@ -20889,6 +20893,7 @@ function bindEvents() {
     const updateFilterBadge = () => {
         const active = [
             $("#expertSortBy").value !== "",
+            ($("#expertScoreGradeFilter")?.value || "") !== "",
             $("#expertIndexLevel").value !== "CANDIDATE",
             ($("#coverageFilter")?.dataset?.filter || "ALL") !== "ALL",
             $("#contactStatusFilter").value !== "",
@@ -20936,10 +20941,11 @@ function bindEvents() {
     });
     bindContactQuickSearch(updateFilterBadge);
     ["expertIndexLevel", "expertIndexSize", "contactNeedsAttentionFilter", "contactReplyModeFilter",
-        "expertBoundRoleFilter", "contactStatusFilter", "expertTagFilter", "expertSortBy", "expertEmailDomainFilter",
+        "expertBoundRoleFilter", "contactStatusFilter", "expertTagFilter", "expertSortBy", "expertScoreGradeFilter", "expertEmailDomainFilter",
         "expertRegionFilter", "expertDisciplineFilter", "expertHIndexMinFilter", "expertCitationMinFilter",
         "expertRecentYearsFilter"].forEach((id) => {
-        $(`#${id}`).addEventListener("change", reloadContactsFromStart);
+        const el = $(`#${id}`);
+        if (el) el.addEventListener("change", reloadContactsFromStart);
     });
     ["expertHIndexMinFilter", "expertCitationMinFilter"].forEach((id) => {
         const el = $(`#${id}`);
@@ -21222,6 +21228,8 @@ function initExpertGateFilter(reloadContactsFromStart) {
         (typeof expertTypeActiveValues === "function" ? expertTypeActiveValues() : []).forEach((v) => params.append("expertType", v));
         const sortBy = $("#expertSortBy")?.value || "";
         if (sortBy) params.set("sortBy", sortBy);
+        const scoreGrade = $("#expertScoreGradeFilter")?.value || "";
+        if (scoreGrade) params.set("scoreGrade", scoreGrade);
         const hIndexMin = $("#expertHIndexMinFilter")?.value || "";
         if (hIndexMin) params.set("hIndexMin", hIndexMin);
         const citationMin = $("#expertCitationMinFilter")?.value || "";
@@ -23873,6 +23881,7 @@ function resetAllContactFilters() {
     if (coverageButton) MaterialCoverage.set(coverageButton, "ALL");
     const defaults = {
         expertSortBy: "",
+        expertScoreGradeFilter: "",
         expertIndexLevel: "CANDIDATE",
         contactStatusFilter: "",
         contactNeedsAttentionFilter: "",

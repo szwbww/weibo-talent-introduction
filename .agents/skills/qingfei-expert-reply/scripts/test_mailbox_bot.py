@@ -818,6 +818,88 @@ class MailboxBotUnitTest(unittest.TestCase):
         self.assertFalse(unsuitable["markFollowing"])
         self.assertEqual(unsuitable["aiReport"]["qualificationVerdict"], "UNSUITABLE_MAJOR")
 
+    def test_apply_ai_triage_forwards_profile_snapshot_from_cli_and_file(self) -> None:
+        direct = self.bot.build_ai_triage_payload(
+            processing_id=1701,
+            add_tags=["美国", "人工智能"],
+            mark_following=True,
+            verdict="QUALIFIED",
+            qualification_summary="美国华人专家",
+            inbound_intent_summary="愿意进一步沟通",
+            profile_snapshot={
+                "sourceCountry": "美国",
+                "professionalTitle": "Full Professor",
+                "researchAbility": "STRONG",
+                "overseasChinese": True,
+            },
+        )
+        self.assertEqual(
+            direct["profileSnapshot"],
+            {
+                "sourceCountry": "美国",
+                "professionalTitle": "Full Professor",
+                "researchAbility": "STRONG",
+                "overseasChinese": True,
+            },
+        )
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            snap_path = pathlib.Path(tmpdir) / "snap.json"
+            snap_path.write_text(
+                json.dumps({"industry": "半导体", "nationality": "美国", "chinaConnections": "中科大本科"}, ensure_ascii=False),
+                encoding="utf-8",
+            )
+            parser = self.bot.build_parser()
+            args = parser.parse_args(
+                [
+                    "apply-ai-triage",
+                    "--contact-id",
+                    "77",
+                    "--processing-id",
+                    "1702",
+                    "--verdict",
+                    "QUALIFIED",
+                    "--qualification-summary",
+                    "符合要求",
+                    "--inbound-intent-summary",
+                    "愿沟通",
+                    "--profile-snapshot-file",
+                    str(snap_path),
+                    "--professional-title",
+                    "Associate Professor",
+                    "--research-ability",
+                    "ABOVE_AVERAGE",
+                    "--overseas-chinese",
+                ]
+            )
+            captured = {}
+
+            class FakeClient:
+                def request_json(self, method, path, body=None):
+                    captured["method"] = method
+                    captured["path"] = path
+                    captured["body"] = body
+                    return {"id": 1}
+
+            buf = io.StringIO()
+            with patch.object(self.bot, "_require_client", return_value=FakeClient()):
+                with redirect_stdout(buf):
+                    self.bot.cmd_apply_ai_triage(args)
+
+            self.assertEqual(captured["method"], "POST")
+            self.assertEqual(captured["path"], "/api/mail/mailbox/conversations/77/ai-triage")
+            self.assertEqual(
+                captured["body"]["profileSnapshot"],
+                {
+                    "industry": "半导体",
+                    "nationality": "美国",
+                    "chinaConnections": "中科大本科",
+                    "professionalTitle": "Associate Professor",
+                    "researchAbility": "ABOVE_AVERAGE",
+                    "overseasChinese": True,
+                },
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

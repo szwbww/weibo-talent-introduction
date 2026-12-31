@@ -112,7 +112,8 @@ class MailboxConversationRepository(
         val sortBy: String = "DEFAULT",
         val boundRole: String = ExpertRoleBindingService.FILTER_ALL,
         val materialIds: Set<Long> = emptySet(),
-        val materialExclude: Boolean = true
+        val materialExclude: Boolean = true,
+        val scoreGrade: String? = null
     )
 
     data class ConversationSummarySqlRow(
@@ -459,6 +460,19 @@ class MailboxConversationRepository(
      * 聚合先 GROUP BY 再排序 LIMIT；count 不受排序影响。
      */
     private fun orderByClause(filter: ConversationFilter): String {
+        if (filter.sortBy == "SCORE_DESC") {
+            val scoreExpr = "(SELECT eps_sort.total_score FROM expert_priority_score eps_sort " +
+                "WHERE eps_sort.expert_contact_id = u.expert_contact_id " +
+                "ORDER BY eps_sort.total_score DESC, eps_sort.id DESC LIMIT 1)"
+            val latestReply = "MAX(CASE WHEN u.source = 'INBOUND_PROCESSING' THEN u.event_at END)"
+            return listOf(
+                "CASE WHEN $scoreExpr IS NULL THEN 1 ELSE 0 END ASC",
+                "$scoreExpr DESC",
+                "CASE WHEN $latestReply IS NULL THEN 1 ELSE 0 END ASC",
+                "$latestReply DESC",
+                "u.expert_contact_id DESC"
+            ).joinToString(", ")
+        }
         if (filter.sortBy == "MEETING_TIME_DESC" || filter.sortBy == "MEETING_TIME_ASC") {
             val aggregate = if (filter.sortBy == "MEETING_TIME_ASC") "MIN" else "MAX"
             val direction = if (filter.sortBy == "MEETING_TIME_ASC") "ASC" else "DESC"
@@ -1164,6 +1178,14 @@ class MailboxConversationRepository(
                        AND rb_filter.role_code = :boundRole)
             """.trimIndent()
         }
+        if (!filter.scoreGrade.isNullOrBlank()) {
+            clauses += """
+                EXISTS (
+                    SELECT 1 FROM expert_priority_score eps_filter
+                     WHERE eps_filter.expert_contact_id = ec.id
+                       AND eps_filter.grade = :scoreGrade)
+            """.trimIndent()
+        }
         if (filter.draftsOnly) {
             clauses += "EXISTS (SELECT 1 FROM (${ownDraftRows()}) own_draft WHERE own_draft.expert_contact_id=ec.id)"
         }
@@ -1353,6 +1375,7 @@ class MailboxConversationRepository(
             .addValue("username", username)
             .addValue("accessLevel", filter.accessLevel)
             .addValue("boundRole", filter.boundRole)
+            .addValue("scoreGrade", filter.scoreGrade?.trim()?.uppercase()?.takeIf { it.isNotEmpty() })
             .addValue("materialIds", filter.materialIds)
             .addValue("accountCodes", filter.accountCodes)
             .addValue("accountCode", filter.accountCode)

@@ -481,4 +481,125 @@ class AiInboundTriageServiceTest {
         assertTrue(loaded!!.draftModifiedByHuman)
         assertEquals(listOf("经费能否拨付至本国高校"), loaded.unconfirmedGaps)
     }
+
+    @Test
+    fun `applyTriage backfills profileSnapshot non-destructively, adds overseas Chinese tag, and returns priorityScore`() {
+        val contactId = 91L
+        val processingId = 1801L
+        val orcid = "0000-0009-0001-0001"
+        seedContactRow(contactId)
+        val contact = ExpertContact(
+            id = contactId,
+            campaignId = 1L,
+            orcidId = orcid,
+            expertName = "Fengqiao Test",
+            expertEmail = "ft@example.edu",
+            country = "US",
+            currentStatus = "WAITING_REPLY",
+            currentIndexLevel = "CANDIDATE",
+            operatorStatus = "REPLIED"
+        )
+        Mockito.doReturn(Optional.of(contact)).`when`(contacts).findById(contactId)
+        seedInbound(processingId, contactId, "WuWei_QF")
+        val target = MailReplyDraftTarget(contactId, MailReplyDraftKind.INBOUND, processingId, "WuWei_QF")
+        Mockito.doReturn(MailReplyDraftDetail(version = 0L, target = target))
+            .`when`(drafts).getTarget(MailReadOnlyPolicy.ADMIN_USERNAME, target)
+        Mockito.doReturn(
+            ExpertProfile(
+                orcidId = orcid,
+                esDocId = orcid,
+                email = "ft@example.edu",
+                givenNames = "Fengqiao",
+                familyNames = "Test",
+                country = "US",
+                keyword = null,
+                employment = null,
+                tags = listOf("discovered")
+            )
+        ).`when`(expertSearch).findByOrcidId(orcid, ExpertIndexLevel.CANDIDATE)
+        Mockito.doReturn(true).`when`(expertWriter).addTag(eqObj(orcid), anyObj(), eqObj(ExpertIndexLevel.CANDIDATE))
+
+        val manualSvc = Mockito.mock(com.weibo.talentintroduction.expert.service.ExpertManualProfileService::class.java)
+        val scoreSvc = Mockito.mock(com.weibo.talentintroduction.expert.service.ExpertPriorityScoreService::class.java)
+        Mockito.doReturn(listOf("professionalTitle", "researchAbility"))
+            .`when`(manualSvc)
+            .backfillEmptyFields(eqObj(orcid), anyObj(), eqObj(MailReadOnlyPolicy.ADMIN_USERNAME))
+
+        val expectedScore = com.weibo.talentintroduction.expert.domain.ExpertPriorityScoreSummary(
+            totalScore = 88,
+            rawScore = 88,
+            grade = "S",
+            priorityGroup = "P1_OC_T1",
+            isOverseasChinese = true,
+            anchorScore = 58,
+            fulltimeScore = 8,
+            chinaScore = 7,
+            hightechScore = 10,
+            researchScore = 5,
+            enterpriseScore = 0,
+            computedAt = "2026-12-31T10:00:00"
+        )
+        Mockito.doReturn(
+            com.weibo.talentintroduction.expert.domain.ExpertPriorityScoreDetail(
+                expertKey = orcid,
+                contactId = contactId,
+                summary = expectedScore,
+                breakdown = emptyList(),
+                updatedBy = "admin",
+                updatedAt = "2026-12-31T10:00:00"
+            )
+        ).`when`(scoreSvc).recalculateByContactId(contactId, "AI_TRIAGE", MailReadOnlyPolicy.ADMIN_USERNAME, true)
+
+        val triageWithScore = AiInboundTriageService(
+            repository = repository,
+            conversations = conversations,
+            contacts = contacts,
+            inboundRepository = inboundRepo,
+            drafts = drafts,
+            builtins = BuiltinAttachmentService(
+                OutboundAttachmentService(MailAttachmentStorageProperties(tempDir.toString()), outboundRepo, contacts),
+                contacts
+            ),
+            meetings = Mockito.mock(MeetingConfirmationService::class.java),
+            followService = followService,
+            locationService = locationService,
+            expertSearchService = expertSearch,
+            expertIndexWriterService = expertWriter,
+            manualProfileService = manualSvc,
+            priorityScoreService = scoreSvc
+        )
+
+        val view = triageWithScore.applyTriage(
+            owner = MailReadOnlyPolicy.ADMIN_USERNAME,
+            source = "MCP",
+            contactId = contactId,
+            request = ApplyAiInboundTriageRequest(
+                processingId = processingId,
+                addTags = listOf("美国", "人工智能"),
+                markFollowing = true,
+                location = null,
+                draft = null,
+                aiReport = AiInboundTriageReportInput(
+                    qualificationVerdict = AiQualificationVerdict.QUALIFIED,
+                    qualificationSummary = "美国华人学者，愿意全职",
+                    inboundIntentSummary = "明确表达全职合作意向"
+                ),
+                profileSnapshot = AiTriageProfileSnapshotInput(
+                    sourceCountry = "美国",
+                    nationality = "美国",
+                    professionalTitle = "Senior ML Engineer",
+                    researchAbility = "STRONG",
+                    overseasChinese = true,
+                    fullTimeIntent = "FULL_TIME"
+                )
+            )
+        )
+
+        assertTrue(view.changes.addedTags.contains("海外华人"))
+        assertTrue(view.changes.addedTags.contains("愿意全职"))
+        assertEquals(listOf("professionalTitle", "researchAbility"), view.changes.backfilledProfileFields)
+        assertEquals(expectedScore, view.priorityScore)
+        assertEquals("CANDIDATE", contact.currentIndexLevel)
+        Mockito.verify(scoreSvc).recalculateByContactId(contactId, "AI_TRIAGE", MailReadOnlyPolicy.ADMIN_USERNAME, true)
+    }
 }

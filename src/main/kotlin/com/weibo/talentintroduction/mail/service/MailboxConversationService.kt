@@ -68,7 +68,8 @@ class MailboxConversationService(
     private val emailAliases: com.weibo.talentintroduction.campaign.repository.ExpertEmailAliasRepository? = null,
     private val expertRoleBindingService: ExpertRoleBindingService? = null,
     private val coverageService: com.weibo.talentintroduction.campaign.service.MaterialCoverageService? = null,
-    private val aiInboundTriageRepository: com.weibo.talentintroduction.mail.repository.AiInboundTriageRepository? = null
+    private val aiInboundTriageRepository: com.weibo.talentintroduction.mail.repository.AiInboundTriageRepository? = null,
+    private val priorityScoreRepository: com.weibo.talentintroduction.expert.repository.ExpertPriorityScoreRepository? = null
 ) {
     fun currentAccess(contactId: Long, username: String?): ExpertMailAccessLevel {
         require(contactId > 0)
@@ -146,7 +147,8 @@ class MailboxConversationService(
         sortBy: String = "DEFAULT",
         boundRole: String? = null,
         materialFilter: String? = null,
-        contactIds: List<Long>? = null
+        contactIds: List<Long>? = null,
+        scoreGrade: String? = null
     ): ConversationListResponse {
         val reader = MailReadOnlyPolicy.isReader(username)
         require(accessLevel in setOf("ALL", "READ", "FULL")) { "非法 accessLevel" }
@@ -154,7 +156,11 @@ class MailboxConversationService(
         val normalizedMeetingFilter = meetingFilter.trim().uppercase().ifEmpty { "ALL" }
         require(normalizedMeetingFilter in setOf("ALL", "HAS_MEETING", "NO_MEETING")) { "非法 meetingFilter" }
         val normalizedSortBy = sortBy.trim().uppercase().ifEmpty { "DEFAULT" }
-        require(normalizedSortBy in setOf("DEFAULT", "MEETING_TIME_DESC", "MEETING_TIME_ASC")) { "非法 sortBy" }
+        require(normalizedSortBy in setOf("DEFAULT", "MEETING_TIME_DESC", "MEETING_TIME_ASC", "SCORE_DESC")) { "非法 sortBy" }
+        val normalizedScoreGrade = scoreGrade?.trim()?.uppercase()?.takeIf { it.isNotEmpty() && it != "ALL" }
+        if (normalizedScoreGrade != null) {
+            require(normalizedScoreGrade in setOf("S", "A", "B", "C", "D")) { "非法 scoreGrade" }
+        }
         val normalizedBoundRole = when (val parsedRole = ExpertRoleBindingService.parseFilter(boundRole)) {
             BoundRoleFilter.All -> ExpertRoleBindingService.FILTER_ALL
             BoundRoleFilter.Unassigned -> ExpertRoleBindingService.FILTER_UNASSIGNED
@@ -221,7 +227,8 @@ class MailboxConversationService(
             meetingFilter = normalizedMeetingFilter,
             sortBy = normalizedSortBy,
             boundRole = normalizedBoundRole,
-            materialIds = coverage?.ids.orEmpty(), materialExclude = coverage?.exclude ?: true
+            materialIds = coverage?.ids.orEmpty(), materialExclude = coverage?.exclude ?: true,
+            scoreGrade = normalizedScoreGrade
         )
         val sessionUser = MailReadOnlyPolicy.workspaceOwnerOf(username)
         // Toolbar counts ignore mutually exclusive chips, including an empty chip result/page.
@@ -286,6 +293,7 @@ class MailboxConversationService(
         val scheduledSummaries = delayedRepository?.findScheduledSummariesByContacts(
             contactIds, activeCodes, accountCode
         ).orEmpty()
+        val priorityScoresByContact = priorityScoreRepository?.findSummariesByContactIds(contactIds).orEmpty()
 
         val sharedContacts = if (reader) expertContactRepository.findAllById(contactIds).associateBy { it.id } else emptyMap()
         val adminStates = if (reader) repository.suspensionStatesByContacts("admin", contactIds) else emptyMap()
@@ -351,9 +359,10 @@ class MailboxConversationService(
                 awaitingReply = suspensionStates[row.expertContactId]?.awaitingReply ?: false,
                 boundRoleCode = boundRolesByKey[ExpertIdNormalizer.normalize(row.orcidId)]?.roleCode,
                 boundRoleName = boundRolesByKey[ExpertIdNormalizer.normalize(row.orcidId)]?.roleDisplayName,
-                aiTriageSummary = aiTriageSummaries[row.expertContactId],
+                aiTriageSummary = aiTriageSummaries[row.expertContactId]?.copy(priorityScore = priorityScoresByContact[row.expertContactId]),
                 nextScheduledSendAtMs = scheduledSummaries[row.expertContactId]?.nextScheduledSendAtMs,
-                scheduledInterceptedAtMs = scheduledSummaries[row.expertContactId]?.scheduledInterceptedAtMs
+                scheduledInterceptedAtMs = scheduledSummaries[row.expertContactId]?.scheduledInterceptedAtMs,
+                priorityScore = priorityScoresByContact[row.expertContactId]
             )
         }
         return ConversationListResponse(items, total, pageIndex, pageSize, reviewPendingTotal, filterCounts,

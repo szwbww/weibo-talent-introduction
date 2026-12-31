@@ -114,7 +114,8 @@ data class ConversationItemResponse(
     val boundRoleName: String? = null,
     val aiTriageSummary: com.weibo.talentintroduction.mail.service.ConversationAiTriageSummary? = null,
     val nextScheduledSendAtMs: Long? = null,
-    val scheduledInterceptedAtMs: Long? = null
+    val scheduledInterceptedAtMs: Long? = null,
+    val priorityScore: com.weibo.talentintroduction.expert.domain.ExpertPriorityScoreSummary? = null
 )
 
 /** Owner-scoped navigation only; bodies are loaded through the existing guarded draft endpoints. */
@@ -380,7 +381,8 @@ class MailboxConversationController(
         @RequestParam(defaultValue = "DEFAULT") sortBy: String = "DEFAULT",
         @RequestParam(required = false) boundRole: String? = null,
         @RequestParam(required = false) materialFilter: String? = null,
-        @RequestParam(required = false) contactIds: List<Long>? = null
+        @RequestParam(required = false) contactIds: List<Long>? = null,
+        @RequestParam(required = false) scoreGrade: String? = null
     ): ConversationListResponse = conversationService.listConversations(
         username = sessionUsername(request),
         q = q,
@@ -411,7 +413,8 @@ class MailboxConversationController(
         sortBy = sortBy,
         boundRole = boundRole,
         materialFilter = materialFilter,
-        contactIds = contactIds
+        contactIds = contactIds,
+        scoreGrade = scoreGrade
     )
 
     @GetMapping("/{contactId}/messages")

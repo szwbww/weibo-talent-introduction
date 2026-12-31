@@ -9,12 +9,14 @@ import com.weibo.talentintroduction.expert.domain.ExpertManualProfileFields
 import com.weibo.talentintroduction.expert.domain.ExpertManualProfileGroup
 import com.weibo.talentintroduction.expert.domain.ExpertManualProfileInvalidRequestException
 import com.weibo.talentintroduction.expert.domain.ExpertManualProfilePatch
+import com.weibo.talentintroduction.expert.domain.ExpertPriorityScoreDirtyEvent
 import com.weibo.talentintroduction.expert.domain.ExpertProfileConflictException
 import com.weibo.talentintroduction.expert.domain.ExpertProfileStoreException
 import com.weibo.talentintroduction.expert.domain.ResearchAbility
 import com.weibo.talentintroduction.expert.domain.ExpertProfileNameOverride
 import com.weibo.talentintroduction.mail.service.ExpertTemplateOverrideService
 import com.weibo.talentintroduction.auth.config.MailReadOnlyPolicy
+import org.springframework.context.ApplicationEventPublisher
 import org.springframework.web.server.ResponseStatusException
 import org.springframework.http.HttpStatus
 import org.springframework.dao.DataAccessException
@@ -48,7 +50,8 @@ class ExpertManualProfileService(
     private val jdbcTemplate: NamedParameterJdbcTemplate,
     private val identityResolver: ExpertProfileIdentityResolver,
     private val transactionTemplate: TransactionTemplate,
-    private val templateOverrides: ExpertTemplateOverrideService? = null
+    private val templateOverrides: ExpertTemplateOverrideService? = null,
+    private val eventPublisher: ApplicationEventPublisher? = null
 ) {
     /** GET：无行返回默认 DTO（version=0）且不插入（I-3）。 */
     fun get(expertId: String?, level: ExpertIndexLevel): ExpertManualProfileDto {
@@ -111,8 +114,135 @@ class ExpertManualProfileService(
         } catch (ex: DataAccessException) {
             throw ExpertProfileStoreException(STORE_FAILED_MESSAGE, ex)
         }
-        return result ?: throw ExpertProfileStoreException(STORE_FAILED_MESSAGE)
+        val saved = result ?: throw ExpertProfileStoreException(STORE_FAILED_MESSAGE)
+        eventPublisher?.publishEvent(
+            ExpertPriorityScoreDirtyEvent(
+                expertKey = expertKey,
+                source = "MANUAL_PROFILE",
+                actor = username
+            )
+        )
+        return saved
     }
+
+    /** 直接按规范化 expertKey 读取人工档案快照（不触发 ES 核验，供评分/预审内部复用）。 */
+    fun findByExpertKey(expertKey: String): ExpertManualProfileDto? {
+        val normalized = ExpertIdNormalizer.normalize(expertKey)
+        if (normalized.isBlank()) return null
+        return read(normalized)
+    }
+
+    /**
+     * 非覆盖式补全：仅当行不存在或对应列当前为 NULL / 空白字符串时写入；绝不覆盖人工已填值。
+     * 返回本次实际写入的字段 apiName 列表。
+     */
+    fun backfillEmptyFields(
+        expertKey: String,
+        updates: Map<ExpertManualProfileField, String>,
+        username: String
+    ): List<String> {
+        val normalizedKey = ExpertIdNormalizer.normalize(expertKey)
+        if (normalizedKey.isBlank() || updates.isEmpty()) return emptyList()
+        requireActor(username)
+
+        val cleaned = LinkedHashMap<ExpertManualProfileField, String>()
+        for ((field, rawValue) in updates) {
+            if (field !in ExpertManualProfileFields.ALL) continue
+            var text = rawValue.replace("\r\n", "\n").replace('\r', '\n').trim()
+            if (text.isEmpty()) continue
+            if (!field.multiline) {
+                text = text.replace('\n', ' ').trim()
+            }
+            if (field == ExpertManualProfileFields.RESEARCH_ABILITY) {
+                val valid = ResearchAbility.values().firstOrNull { it.name.equals(text, ignoreCase = true) }
+                    ?: throw ExpertManualProfileInvalidRequestException("科研能力枚举无效: $text")
+                text = valid.name
+            }
+            if (text.codePointCount(0, text.length) > field.maxCodePoints) {
+                text = text.substring(0, text.offsetByCodePoints(0, field.maxCodePoints)).trim()
+            }
+            if (text.isNotEmpty()) {
+                cleaned[field] = text
+            }
+        }
+        if (cleaned.isEmpty()) return emptyList()
+
+        val now = LocalDateTime.now(BEIJING).truncatedTo(ChronoUnit.MILLIS)
+        val written = transactionTemplate.execute {
+            val existing = read(normalizedKey)
+            if (existing == null) {
+                val insertMap = LinkedHashMap<String, Any?>(ExpertManualProfileFields.INSERT_DEFAULTS)
+                cleaned.forEach { (field, value) -> insertMap[field.apiName] = value }
+                try {
+                    jdbcTemplate.update(INSERT_SQL, insertParams(normalizedKey, insertMap, username, now))
+                    return@execute cleaned.keys.map { it.apiName }
+                } catch (ex: DuplicateKeyException) {
+                    // 并发插入时回退到下面的空值更新逻辑
+                } catch (ex: PessimisticLockingFailureException) {
+                    // 并发锁冲突时回退到下面的空值更新逻辑
+                }
+            }
+            val current = read(normalizedKey) ?: return@execute emptyList<String>()
+            val toWrite = cleaned.filter { (field, _) -> currentValueOf(current, field).isNullOrBlank() }
+            if (toWrite.isEmpty()) return@execute emptyList<String>()
+
+            // 只使用编译期常量列名（来自 ExpertManualProfileFields 白名单），并带 SQL 空值守卫防并发覆盖。
+            val setClauses = toWrite.keys.joinToString(", ") { field ->
+                "${field.column} = COALESCE(NULLIF(TRIM(${field.column}), ''), :${field.apiName})"
+            }
+            val sql = """
+                UPDATE expert_manual_profile
+                   SET $setClauses,
+                       version = version + 1,
+                       updated_by = :updatedBy,
+                       updated_at = :updatedAt
+                 WHERE expert_key = :expertKey
+            """.trimIndent()
+            val params = MapSqlParameterSource()
+                .addValue("expertKey", normalizedKey)
+                .addValue("updatedBy", username)
+                .addValue("updatedAt", now)
+            toWrite.forEach { (field, value) -> params.addValue(field.apiName, value) }
+            val updated = jdbcTemplate.update(sql, params)
+            if (updated > 0) toWrite.keys.map { it.apiName } else emptyList()
+        }
+        return written.orEmpty()
+    }
+
+    /** 仅当 `research_ability` 为空时非覆盖写入六档科研能力；返回是否实际写入。 */
+    fun backfillResearchAbilityIfEmpty(expertKey: String, ability: ResearchAbility, username: String): Boolean =
+        backfillEmptyFields(
+            expertKey = expertKey,
+            updates = mapOf(ExpertManualProfileFields.RESEARCH_ABILITY to ability.name),
+            username = username
+        ).isNotEmpty()
+
+    private fun currentValueOf(dto: ExpertManualProfileDto, field: ExpertManualProfileField): String? =
+        when (field) {
+            ExpertManualProfileFields.TALENT_CODE -> dto.identity.talentCode
+            ExpertManualProfileFields.CHINESE_NAME -> dto.identity.chineseName
+            ExpertManualProfileFields.BIRTH_DATE_TEXT -> dto.identity.birthDateText
+            ExpertManualProfileFields.DOCUMENT_NUMBER -> dto.identity.documentNumber
+            ExpertManualProfileFields.SOURCE_COUNTRY -> dto.identity.sourceCountry
+            ExpertManualProfileFields.NATIONALITY -> dto.identity.nationality
+            ExpertManualProfileFields.KEYWORD -> dto.identity.keyword
+            ExpertManualProfileFields.GRADUATED_SCHOOL -> dto.education.graduatedSchool
+            ExpertManualProfileFields.SCHOOL_RANKING -> dto.education.schoolRanking
+            ExpertManualProfileFields.PRE_CHINA_ORGANIZATION -> dto.education.preChinaOrganization
+            ExpertManualProfileFields.CHINA_CONNECTIONS -> dto.education.chinaConnections
+            ExpertManualProfileFields.ORGANIZATION_RANKING -> dto.education.organizationRanking
+            ExpertManualProfileFields.POSTDOC_ORGANIZATION -> dto.education.postdocOrganization
+            ExpertManualProfileFields.POSTDOC_PERIOD -> dto.education.postdocPeriod
+            ExpertManualProfileFields.PROFESSIONAL_TITLE -> dto.education.professionalTitle
+            ExpertManualProfileFields.ADMINISTRATIVE_TITLES -> dto.education.administrativeTitles
+            ExpertManualProfileFields.INDUSTRY -> dto.technology.industry
+            ExpertManualProfileFields.TECHNICAL_EXPERTISE -> dto.technology.technicalExpertise
+            ExpertManualProfileFields.PROGRAM_CATEGORIES -> dto.technology.programCategories
+            ExpertManualProfileFields.RESEARCH_ABILITY -> dto.matching.researchAbility
+            ExpertManualProfileFields.COMPANY_MATCH_STATUS -> dto.matching.companyMatchStatus
+            ExpertManualProfileFields.MATCHED_COMPANIES -> dto.matching.matchedCompanies.joinToString("\n").ifBlank { null }
+            else -> null
+        }
 
     private fun withName(dto: ExpertManualProfileDto): ExpertManualProfileDto {
         val overrides = templateOverrides ?: return dto

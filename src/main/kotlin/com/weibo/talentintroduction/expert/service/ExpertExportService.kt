@@ -98,7 +98,8 @@ class ExpertExportService(
     private val expertMaterialService: ExpertMaterialService,
     private val objectMapper: ObjectMapper,
     private val templateOverrideService: ExpertTemplateOverrideService? = null,
-    private val expertRoleBindingService: ExpertRoleBindingService? = null
+    private val expertRoleBindingService: ExpertRoleBindingService? = null,
+    private val priorityScoreRepository: com.weibo.talentintroduction.expert.repository.ExpertPriorityScoreRepository? = null
 ) {
     private val log = LoggerFactory.getLogger(ExpertExportService::class.java)
 
@@ -322,6 +323,7 @@ class ExpertExportService(
 
         val resolvedSerials = allocateMissingSerials(exportable, actor)
         val overrides = loadNameOverrides(exportable.map { it.expertKey })
+        val priorityScores = priorityScoreRepository?.findSummariesByExpertKeys(exportable.map { it.expertKey }).orEmpty()
         val total = exportable.size
         progressListener?.onProgress("PROCESSING", 0, total, null)
         val esProfiles = loadEsProfiles(exportable) { idx, ctx ->
@@ -335,6 +337,7 @@ class ExpertExportService(
             val manual = ctx.manualProfile
             val contact = ctx.representativeContact
             val es = esProfiles[ctx.expertKey]
+            val score = priorityScores[ExpertIdNormalizer.normalize(ctx.expertKey)]
             val name = overrides[ctx.expertKey]?.takeIf { it.isNotBlank() }
                 ?: es?.displayName?.takeIf { it.isNotBlank() }
                 ?: contact?.expertName?.takeIf { it.isNotBlank() }
@@ -359,7 +362,10 @@ class ExpertExportService(
                 keyword = manual?.keyword?.takeIf { it.isNotBlank() } ?: es?.keyword.orEmpty(),
                 expertLevel = researchAbilityLabel(manual?.researchAbility),
                 matchedCompanies = manual?.matchedCompanies.orEmpty(),
-                chinaConnections = manual?.chinaConnections.orEmpty()
+                chinaConnections = manual?.chinaConnections.orEmpty(),
+                priorityGrade = score?.grade?.let { "${it}级" }.orEmpty(),
+                priorityScore = score?.totalScore?.toString().orEmpty(),
+                matchedWillingEnterprises = score?.matchedEnterprises?.joinToString("、") { it.shortName }.orEmpty()
             )
         }.sortedWith(SERIAL_CODE_COMPARATOR)
 
@@ -910,7 +916,10 @@ class ExpertExportService(
                     row.keyword,
                     row.expertLevel,
                     row.matchedCompanies,
-                    row.chinaConnections
+                    row.chinaConnections,
+                    row.priorityGrade,
+                    row.priorityScore,
+                    row.matchedWillingEnterprises
                 )
                 values.forEachIndexed { colIdx, value ->
                     excelRow.createCell(colIdx).apply {
@@ -989,7 +998,10 @@ class ExpertExportService(
         val keyword: String,
         val expertLevel: String,
         val matchedCompanies: String,
-        val chinaConnections: String
+        val chinaConnections: String,
+        val priorityGrade: String = "",
+        val priorityScore: String = "",
+        val matchedWillingEnterprises: String = ""
     )
 
     private data class TaggedCvCandidate(
@@ -1043,11 +1055,14 @@ class ExpertExportService(
             "关键字",
             "专家等级",
             "推荐匹配企业",
-            "与中国联系"
+            "与中国联系",
+            "优先评级",
+            "综合评分",
+            "适配配合企业"
         )
 
         private val EXCEL_COLUMN_WIDTHS = listOf(
-            12, 22, 18, 14, 14, 34, 22, 34, 22, 32, 18, 22, 28, 16, 24, 34, 26, 14, 30, 38
+            12, 22, 18, 14, 14, 34, 22, 34, 22, 32, 18, 22, 28, 16, 24, 34, 26, 14, 30, 38, 12, 12, 34
         )
 
         private val SERIAL_CODE_COMPARATOR = Comparator<ExcelExpertRow> { a, b ->

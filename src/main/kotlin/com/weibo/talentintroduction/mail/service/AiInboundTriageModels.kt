@@ -1,5 +1,6 @@
 package com.weibo.talentintroduction.mail.service
 
+import com.weibo.talentintroduction.expert.domain.ExpertPriorityScoreSummary
 import org.springframework.http.HttpStatus
 import java.time.LocalDateTime
 
@@ -45,13 +46,26 @@ data class AiInboundTriageReportInput(
     val replyStrategyNote: String? = null
 )
 
+data class AiTriageProfileSnapshotInput(
+    val sourceCountry: String? = null,
+    val nationality: String? = null,
+    val professionalTitle: String? = null,
+    val researchAbility: String? = null,
+    val chinaConnections: String? = null,
+    val industry: String? = null,
+    val technicalExpertise: String? = null,
+    val overseasChinese: Boolean? = null,
+    val fullTimeIntent: String? = null
+)
+
 data class ApplyAiInboundTriageRequest(
     val processingId: Long,
     val addTags: List<String> = emptyList(),
     val markFollowing: Boolean = false,
     val location: AiTriageLocationInput? = null,
     val draft: AiTriageDraftInput? = null,
-    val aiReport: AiInboundTriageReportInput
+    val aiReport: AiInboundTriageReportInput,
+    val profileSnapshot: AiTriageProfileSnapshotInput? = null
 )
 
 data class AiTriageChangesSnapshot(
@@ -64,7 +78,8 @@ data class AiTriageChangesSnapshot(
     val draftAction: String = "NONE",
     val attachedFiles: List<String> = emptyList(),
     val calendarFilename: String? = null,
-    val recommendedSendTime: MailReplyDraftRecommendedSendTime? = null
+    val recommendedSendTime: MailReplyDraftRecommendedSendTime? = null,
+    val backfilledProfileFields: List<String> = emptyList()
 )
 
 data class AiInboundTriageUpsert(
@@ -122,7 +137,8 @@ data class AiInboundTriageView(
     val draftModifiedByHuman: Boolean,
     val createdBy: String,
     val createdAt: String,
-    val updatedAt: String
+    val updatedAt: String,
+    val priorityScore: ExpertPriorityScoreSummary? = null
 )
 
 data class ConversationAiTriageSummary(
@@ -132,7 +148,8 @@ data class ConversationAiTriageSummary(
     val hasDraft: Boolean,
     val addedTags: List<String> = emptyList(),
     val hasUnconfirmedGaps: Boolean = false,
-    val updatedAt: String
+    val updatedAt: String,
+    val priorityScore: ExpertPriorityScoreSummary? = null
 )
 
 data class PendingAiTriageExpertItem(

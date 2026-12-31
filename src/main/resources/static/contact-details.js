@@ -88,12 +88,41 @@ function initContactDetailsLayout() {
  activateDetailSubTab=function(button){nativeActivate(button);if(button?.dataset.subTab==='followup')ContactHistory.activate(button.closest('.detail').querySelector('[data-panel="followup"]'));};
  // Meeting records own video uploads; the retired standalone video panel is not mounted.
  mountExpertMeetingVideos=function(){return null;};
- const nativeMount=mountExpertManualProfile;
- mountExpertManualProfile=function(root,context){
-  const session=nativeMount(root,context);if(!session)return session;
-  if(session.delegated)return session;
-  reorganizeContactPanel(root,session);
-  ExpertMeetingRecords.mount(session);
+  const nativeMount=mountExpertManualProfile;
+  mountExpertManualProfile=function(root,context){
+   const session=nativeMount(root,context);if(!session)return session;
+   if(session.delegated)return session;
+   reorganizeContactPanel(root,session);
+   if(typeof ExpertPriorityScore!=='undefined'&&session.host&&!session.host.querySelector('[data-role="eps-host"]')){
+    const epsHost=document.createElement('div');epsHost.setAttribute('data-role','eps-host');
+    const firstSection=session.host.querySelector('.ec-section');
+    if(firstSection&&firstSection.parentNode)firstSection.parentNode.insertBefore(epsHost,firstSection);
+    else session.host.prepend(epsHost);
+    const contact=(state.contacts||[]).find(c=>String(c.orcidId)===String(session.expertId));
+    const canEdit=!(typeof window!=='undefined'&&typeof window.isRestrictedAdminMode==='function'&&window.isRestrictedAdminMode());
+    ExpertPriorityScore.mountDetailCard(epsHost,{
+     expertKey:session.expertId,
+     contactId:contact?.contactId||context?.contactId||0,
+     canEdit,
+     onUpdated:detail=>{
+      const summary=detail?.summary;
+      if(!summary)return;
+      if(contact)contact.priorityScore=summary;
+      for(const row of document.querySelectorAll('#contactList .expert-list-item')){
+       if(row.dataset.orcid===String(session.expertId)){
+        const actions=row.querySelector('.expert-row-actions');
+        if(actions){
+         const oldBadge=actions.querySelector('[data-role="eps-badge"]');
+         const html=ExpertPriorityScore.renderBadge(summary);
+         if(oldBadge)oldBadge.outerHTML=html;
+         else actions.insertAdjacentHTML('afterbegin',html);
+        }
+       }
+      }
+     }
+    });
+   }
+   ExpertMeetingRecords.mount(session);
   session.host.querySelector('[data-meeting-jump]')?.addEventListener('click',()=>session.host.querySelector('[data-meeting-records]').scrollIntoView({block:'start',behavior:'smooth'}));
   session.host.querySelector('[data-fp-nav-edit]')?.addEventListener('click',()=>{
    const activeEdit=session.host.querySelector('.fp-profile>.ec-section:not([hidden]) [data-ec-edit]');
@@ -111,6 +140,13 @@ function initContactDetailsLayout() {
   row.querySelector('[data-list-research]').textContent=matchingText(profile,'researchAbility');
   row.querySelector('[data-list-match]').textContent=matchingText(profile,'companyMatchStatus');
   const idg=profile?.identity||{},ed=profile?.education||{},tech=profile?.technology||{},mat=profile?.matching||{};
+  const titleBadge=row.querySelector('[data-list-title]');
+  if(titleBadge){
+   const roleText=(ed.professionalTitle||contact?.employment||'').trim();
+   titleBadge.textContent=roleText||'未填职位';
+   titleBadge.title=roleText||'未填职位';
+   titleBadge.classList.toggle('is-missing',!roleText);
+  }
   const zhEl=row.querySelector('[data-wide-zh-name]');
   if(zhEl){
    const zh=(idg.chineseName||'').trim();
@@ -193,7 +229,9 @@ function initContactDetailsLayout() {
    }
    row.querySelector('.expert-meta').innerHTML='<span>科研能力 <b data-list-research>加载中…</b></span><span>匹配进度 <b data-list-match>加载中…</b></span>';
    const sub=row.querySelector('.expert-row-sub');if(contact.employment&&sub?.firstElementChild?.textContent===contact.employment)sub.firstElementChild.remove();
-   const note=document.createElement('div');note.className='fp-list-note';note.innerHTML='<span>备注</span><span data-list-note>加载中…</span>';row.querySelector('.expert-row-main').after(note);
+   const initialTitle=String(contact.employment||'').trim();
+   const titleLine=document.createElement('div');titleLine.className='fp-list-title';titleLine.innerHTML=`<span>职位</span><span data-list-title class="${initialTitle?'':'is-missing'}" title="${escapeHtml(initialTitle||'加载中…')}">${escapeHtml(initialTitle||'加载中…')}</span>`;
+   const note=document.createElement('div');note.className='fp-list-note';note.innerHTML='<span>备注</span><span data-list-note>加载中…</span>';row.querySelector('.expert-row-main').after(titleLine,note);
    const chinaLine=document.createElement('div');chinaLine.className='fp-list-china';chinaLine.hidden=true;chinaLine.innerHTML='<span>中国联系</span><span data-list-china></span>';note.after(chinaLine);
    const wrapper=row.querySelector('.expert-content-wrapper');
    if(wrapper&&!wrapper.querySelector('.fp-wide-summary')){
@@ -271,6 +309,7 @@ function initContactDetailsLayout() {
    +'<button type="button" class="button small" id="fpClearSelectionBtn" hidden>清空</button>'
    +'</div>'
    +'<div class="fp-export-action-group">'
+   +'<button type="button" class="button small" id="fpRecalcScoresBtn" title="重算跟进池优先评分并自动回填空白科研能力">重算评分</button>'
    +'<div class="fp-export-dropdown" id="fpExportDropdown">'
    +'<button type="button" class="button small primary fp-export-menu-btn" id="fpExportMenuBtn" aria-haspopup="menu" aria-expanded="false">导出 ▾</button>'
    +'<div class="fp-export-menu" id="fpExportMenu" role="menu" hidden>'
@@ -287,6 +326,25 @@ function initContactDetailsLayout() {
 
   const menuBtn=document.getElementById('fpExportMenuBtn');
   const menuEl=document.getElementById('fpExportMenu');
+  const recalcBtn=document.getElementById('fpRecalcScoresBtn');
+  if(recalcBtn){
+   recalcBtn.addEventListener('click',async()=>{
+    recalcBtn.disabled=true;
+    const orig=recalcBtn.textContent;
+    recalcBtn.textContent='重算中…';
+    try{
+     const res=await api('/api/experts/priority-scores/recalculate-all?backfillResearchAbility=true',{method:'POST'});
+     listProfiles.clear();
+     showStatus(`已完成评分重算：${res.scoredCount||0} 位（回填科研能力 ${res.backfilledResearchAbilityCount||0} 位，跳过 ${res.skippedCount||0} 位）`,'ok');
+     await loadContacts();
+    }catch(err){
+     showStatus(err.message||'重算评分失败','error');
+    }finally{
+     recalcBtn.disabled=false;
+     recalcBtn.textContent=orig;
+    }
+   });
+  }
   const setExportMenuOpen=open=>{
    if(!menuEl||!menuBtn)return;
    menuEl.hidden=!open;

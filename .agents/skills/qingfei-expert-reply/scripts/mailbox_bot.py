@@ -1113,6 +1113,7 @@ def build_ai_triage_payload(
     unconfirmed_gaps: Optional[List[str]] = None,
     reply_chinese_translation: str = "",
     reply_strategy_note: str = "",
+    profile_snapshot: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     pid = int(processing_id)
     if pid <= 0:
@@ -1169,7 +1170,7 @@ def build_ai_triage_payload(
         }
 
     gaps = [str(g).strip() for g in (unconfirmed_gaps or []) if str(g).strip()]
-    return {
+    payload: Dict[str, Any] = {
         "processingId": pid,
         "addTags": dedup_tags,
         "markFollowing": effective_following,
@@ -1185,6 +1186,9 @@ def build_ai_triage_payload(
             "replyStrategyNote": str(reply_strategy_note or "").strip() or None,
         },
     }
+    if profile_snapshot:
+        payload["profileSnapshot"] = profile_snapshot
+    return payload
 
 
 def cmd_list_pending(args: argparse.Namespace) -> None:
@@ -1216,6 +1220,24 @@ def cmd_apply_ai_triage(args: argparse.Namespace) -> None:
     elif getattr(args, "no_attach_qiming", False):
         attach_qiming = False
 
+    profile_snapshot: Dict[str, Any] = {}
+    if getattr(args, "profile_snapshot_file", ""):
+        raw_ps = json.loads(pathlib.Path(args.profile_snapshot_file).read_text(encoding="utf-8"))
+        if not isinstance(raw_ps, dict):
+            raise SystemExit("--profile-snapshot-file 必须是 JSON 对象")
+        profile_snapshot.update({k: v for k, v in raw_ps.items() if v is not None})
+    for arg_name, field_key in [
+        ("professional_title", "professionalTitle"),
+        ("research_ability", "researchAbility"),
+        ("source_country", "sourceCountry"),
+        ("nationality", "nationality"),
+    ]:
+        val = str(getattr(args, arg_name, "") or "").strip()
+        if val:
+            profile_snapshot[field_key] = val.upper() if field_key == "researchAbility" else val
+    if getattr(args, "overseas_chinese", False):
+        profile_snapshot["overseasChinese"] = True
+
     try:
         payload = build_ai_triage_payload(
             processing_id=int(args.processing_id),
@@ -1236,6 +1258,7 @@ def cmd_apply_ai_triage(args: argparse.Namespace) -> None:
             unconfirmed_gaps=args.gap,
             reply_chinese_translation=translation_text,
             reply_strategy_note=args.strategy_note,
+            profile_snapshot=profile_snapshot or None,
         )
     except ValueError as exc:
         raise SystemExit(str(exc)) from exc
@@ -1482,6 +1505,17 @@ def build_parser() -> argparse.ArgumentParser:
     p_triage.add_argument("--translation", default="", help="Optional Chinese translation of the English reply draft")
     p_triage.add_argument("--translation-file", default="", help="Optional path to Chinese translation file")
     p_triage.add_argument("--strategy-note", default="", help="Optional Chinese reply strategy note")
+    p_triage.add_argument("--profile-snapshot-file", default="", help="Optional JSON file for profileSnapshot backfill and V4 priority scoring")
+    p_triage.add_argument("--professional-title", default="", help="Optional expert professional title (non-destructive backfill)")
+    p_triage.add_argument(
+        "--research-ability",
+        choices=["VERY_STRONG", "STRONG", "ABOVE_AVERAGE", "AVERAGE", "FAIR", "LOW"],
+        default="",
+        help="Optional 6-level researchAbility enum (non-destructive backfill)",
+    )
+    p_triage.add_argument("--source-country", default="", help="Optional source country label in Chinese (non-destructive backfill)")
+    p_triage.add_argument("--nationality", default="", help="Optional nationality label in Chinese (non-destructive backfill)")
+    p_triage.add_argument("--overseas-chinese", action="store_true", help="Mark expert as overseas Chinese for highest V4 priority")
     p_triage.add_argument("--env-file", default=argparse.SUPPRESS, help="Optional path to .env.mailbot")
     p_triage.set_defaults(func=cmd_apply_ai_triage)
     return parser

@@ -4,7 +4,13 @@ import com.weibo.talentintroduction.auth.config.MailReadOnlyPolicy
 import com.weibo.talentintroduction.campaign.domain.ExpertContact
 import com.weibo.talentintroduction.campaign.repository.ExpertContactRepository
 import com.weibo.talentintroduction.expert.domain.ExpertIndexLevel
+import com.weibo.talentintroduction.expert.domain.ExpertManualProfileFields
+import com.weibo.talentintroduction.expert.domain.ExpertPriorityScoreSummary
+import com.weibo.talentintroduction.expert.domain.ResearchAbility
+import com.weibo.talentintroduction.expert.service.ExpertIdNormalizer
 import com.weibo.talentintroduction.expert.service.ExpertIndexWriterService
+import com.weibo.talentintroduction.expert.service.ExpertManualProfileService
+import com.weibo.talentintroduction.expert.service.ExpertPriorityScoreService
 import com.weibo.talentintroduction.expert.service.ExpertSearchService
 import com.weibo.talentintroduction.mail.repository.AiInboundTriageRepository
 import com.weibo.talentintroduction.mail.repository.InboundMailProcessingRepository
@@ -33,7 +39,9 @@ class AiInboundTriageService(
     private val followService: ExpertFollowService,
     private val locationService: ExpertContactLocationService,
     private val expertSearchService: ExpertSearchService,
-    private val expertIndexWriterService: ExpertIndexWriterService
+    private val expertIndexWriterService: ExpertIndexWriterService,
+    private val manualProfileService: ExpertManualProfileService? = null,
+    private val priorityScoreService: ExpertPriorityScoreService? = null
 ) {
     private val mailContent = MailContentService()
 
@@ -205,7 +213,14 @@ class AiInboundTriageService(
         }
 
         // 4. 在专家当前层级打标签（绝不晋升 APPLICATION 有效层级）
-        val (addedTags, skippedTagReason) = applyTagsAtCurrentLevel(contact, request.addTags)
+        val snapshotExtraTags = buildList {
+            if (request.profileSnapshot?.overseasChinese == true) add("海外华人")
+            if (request.profileSnapshot?.fullTimeIntent?.trim()?.equals("FULL_TIME", ignoreCase = true) == true) add("愿意全职")
+        }
+        val (addedTags, skippedTagReason) = applyTagsAtCurrentLevel(contact, request.addTags + snapshotExtraTags)
+
+        // 4.5 可选：非覆盖补全人工档案（职位/科研能力/国家/国籍/中国联系/行业/专长）
+        val backfilledFields = applyProfileSnapshotBackfill(owner, contact, request.profileSnapshot)
 
         // 5. 收发件箱跟进状态变更（不符合要求时强制不标跟进中；已标记 PROVIDED 等不倒退）
         var progressAfter = progressBefore
@@ -245,8 +260,18 @@ class AiInboundTriageService(
             draftAction = draftAction,
             attachedFiles = attachedFiles,
             calendarFilename = calendarFilename,
-            recommendedSendTime = savedRecTime
+            recommendedSendTime = savedRecTime,
+            backfilledProfileFields = backfilledFields
         )
+
+        val computedScore = runCatching {
+            priorityScoreService?.recalculateByContactId(
+                contactId = contactId,
+                source = "AI_TRIAGE",
+                actor = owner,
+                backfillResearchAbility = true
+            )?.summary
+        }.getOrNull()
 
         val row = repository.upsert(
             AiInboundTriageUpsert(
@@ -266,7 +291,39 @@ class AiInboundTriageService(
                 createdBy = owner
             )
         )
-        return toView(owner, row, preloadedDraft = if (request.draft != null) MailReplyDraftDetail(id = savedDraftId, version = savedDraftVersion ?: 0L, state = MailReplyDraftState.ACTIVE, target = target) else currentDraft)
+        return toView(
+            owner,
+            row,
+            preloadedDraft = if (request.draft != null) MailReplyDraftDetail(id = savedDraftId, version = savedDraftVersion ?: 0L, state = MailReplyDraftState.ACTIVE, target = target) else currentDraft,
+            preloadedScore = computedScore
+        )
+    }
+
+    private fun applyProfileSnapshotBackfill(
+        owner: String,
+        contact: ExpertContact,
+        snapshot: AiTriageProfileSnapshotInput?
+    ): List<String> {
+        if (snapshot == null || contact.currentIndexLevel == "EXTERNAL" || contact.orcidId.isBlank() || contact.orcidId.startsWith("EXT-")) {
+            return emptyList()
+        }
+        val svc = manualProfileService ?: return emptyList()
+        val rawAbility = snapshot.researchAbility?.trim()?.takeIf { it.isNotEmpty() }
+        if (rawAbility != null && ResearchAbility.values().none { it.name.equals(rawAbility, ignoreCase = true) }) {
+            throw AiInboundTriageBadRequestException("INVALID_RESEARCH_ABILITY", "科研能力枚举无效：$rawAbility")
+        }
+        val updates = linkedMapOf<com.weibo.talentintroduction.expert.domain.ExpertManualProfileField, String>()
+        snapshot.sourceCountry?.trim()?.takeIf { it.isNotEmpty() }?.let { updates[ExpertManualProfileFields.SOURCE_COUNTRY] = it }
+        snapshot.nationality?.trim()?.takeIf { it.isNotEmpty() }?.let { updates[ExpertManualProfileFields.NATIONALITY] = it }
+        snapshot.professionalTitle?.trim()?.takeIf { it.isNotEmpty() }?.let { updates[ExpertManualProfileFields.PROFESSIONAL_TITLE] = it }
+        rawAbility?.let { updates[ExpertManualProfileFields.RESEARCH_ABILITY] = it.uppercase() }
+        snapshot.chinaConnections?.trim()?.takeIf { it.isNotEmpty() }?.let { updates[ExpertManualProfileFields.CHINA_CONNECTIONS] = it }
+        snapshot.industry?.trim()?.takeIf { it.isNotEmpty() }?.let { updates[ExpertManualProfileFields.INDUSTRY] = it }
+        snapshot.technicalExpertise?.trim()?.takeIf { it.isNotEmpty() }?.let { updates[ExpertManualProfileFields.TECHNICAL_EXPERTISE] = it }
+        if (updates.isEmpty()) return emptyList()
+        return runCatching {
+            svc.backfillEmptyFields(ExpertIdNormalizer.normalize(contact.orcidId), updates, owner)
+        }.getOrDefault(emptyList())
     }
 
     private fun applyTagsAtCurrentLevel(contact: ExpertContact, rawTags: List<String>): Pair<List<String>, String?> {
@@ -434,7 +491,8 @@ class AiInboundTriageService(
     private fun toView(
         owner: String,
         row: AiInboundTriageRow,
-        preloadedDraft: MailReplyDraftDetail? = null
+        preloadedDraft: MailReplyDraftDetail? = null,
+        preloadedScore: ExpertPriorityScoreSummary? = null
     ): AiInboundTriageView {
         val modifiedByHuman = if (row.draftId == null || row.draftVersion == null) {
             false
@@ -455,6 +513,9 @@ class AiInboundTriageService(
             }.getOrNull()
             current != null && (current.id != row.draftId || current.version > row.draftVersion)
         }
+        val scoreSummary = preloadedScore ?: runCatching {
+            priorityScoreService?.getDetailByContactId(row.expertContactId)?.summary
+        }.getOrNull()
         return AiInboundTriageView(
             id = row.id,
             contactId = row.expertContactId,
@@ -473,7 +534,8 @@ class AiInboundTriageService(
             draftModifiedByHuman = modifiedByHuman,
             createdBy = row.createdBy,
             createdAt = row.createdAt.format(ISO),
-            updatedAt = row.updatedAt.format(ISO)
+            updatedAt = row.updatedAt.format(ISO),
+            priorityScore = scoreSummary
         )
     }
 
