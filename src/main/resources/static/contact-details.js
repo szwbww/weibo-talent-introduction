@@ -114,12 +114,16 @@ function initContactDetailsLayout() {
        if(contact)contact.priorityScore=summary;
        for(const row of document.querySelectorAll('#contactList .expert-list-item')){
         if(row.dataset.orcid===String(session.expertId)){
-         const actions=row.querySelector('.expert-row-actions');
-         if(actions){
-          const oldBadge=actions.querySelector('[data-role="eps-badge"]');
+         const titleEl=row.querySelector('.expert-title');
+         if(titleEl){
+          const oldBadge=titleEl.querySelector('[data-role="eps-badge"]');
           const html=ExpertPriorityScore.renderBadge(summary);
           if(oldBadge)oldBadge.outerHTML=html;
-          else actions.insertAdjacentHTML('afterbegin',html);
+          else{
+           const serial=titleEl.querySelector('[data-list-serial]');
+           if(serial)serial.insertAdjacentHTML('afterend',html);
+           else titleEl.insertAdjacentHTML('afterbegin',html);
+          }
          }
         }
        }
@@ -276,7 +280,7 @@ function initContactDetailsLayout() {
  expertContactSharedNoteRender=function(session){nativeRenderNote(session);const note=expertContactSharedNoteState(session);const rootEl=session?.root||session?.host;const noteEl=rootEl?.querySelector('[data-role="expert-shared-note"]');if(noteEl)noteEl.classList.toggle('has-custom-note',Boolean(note&&!note.loading&&!note.error&&String(note.content||'').trim()));if(note&&!note.loading&&!note.error){listNotes.set(String(session.contactId),Promise.resolve({note:note.content}));for(const row of document.querySelectorAll('#contactList .expert-list-item'))if(row.dataset.contactId===String(session.contactId))updateRowNote(row,note.content);}};
  const quick=document.createElement('button');quick.type='button';quick.id='fpInvitedQuick';quick.className='button secondary';quick.textContent='有效 · 已邀约';quick.title='一键设置层级为有效、状态为已邀约；保留其他筛选条件';
  document.getElementById('filterToggleBtn').after(quick);
- function syncQuick(){const active=document.getElementById('expertIndexLevel').value==='APPLICATION'&&document.getElementById('contactStatusFilter').value==='INVITED';quick.classList.toggle('secondary',active);quick.setAttribute('aria-pressed',String(active));}
+ function syncQuick(){const active=document.getElementById('expertIndexLevel').value==='APPLICATION'&&document.getElementById('contactStatusFilter').value==='INVITED';quick.classList.toggle('secondary',active);quick.setAttribute('aria-pressed',String(active));const defOpt=document.querySelector('#expertSortBy option[value=""]');if(defOpt)defOpt.textContent=active?'默认排序（按优先评分降序）':'默认排序';}
  quick.addEventListener('click',()=>{document.getElementById('expertIndexLevel').value='APPLICATION';const status=document.getElementById('contactStatusFilter');status.value='INVITED';status.dispatchEvent(new Event('change',{bubbles:true}));syncQuick();});
  document.getElementById('contactsFilterGroup').addEventListener('change',syncQuick);
  const nativeLoadContacts=loadContacts;

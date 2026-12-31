@@ -290,6 +290,7 @@
 .fp-country-empty{padding:8px 10px;font-size:12px;color:#64748b}
 :root[data-console-theme=dark] .fp-country-dropdown{background:#e9ebee;color:#1e293b;border-color:#cbd1da}
 .fp-serial-badge{display:inline-flex;align-items:center;padding:1px 7px;margin-right:6px;border-radius:999px;background:rgba(37,72,194,.1);color:var(--primary);font-size:11px;font-weight:700;letter-spacing:.3px;font-variant-numeric:tabular-nums;vertical-align:middle}
+#view-contacts .expert-title .eps-badge{margin-right:6px}
 .fp-serial-empty{font-size:12px;color:var(--text-muted)}
 #view-contacts .fp-serial-bar{display:flex;align-items:center;gap:10px;padding:8px 10px;margin:4px 0 6px;border:1px solid var(--line);border-radius:var(--radius-sm);background:#f8fafc}
 #view-contacts .fp-serial-label{font-size:12px;font-weight:600;color:var(--text-secondary)}

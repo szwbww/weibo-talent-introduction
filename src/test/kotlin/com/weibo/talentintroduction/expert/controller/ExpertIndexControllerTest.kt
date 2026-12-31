@@ -502,4 +502,70 @@ class ExpertIndexControllerTest {
             controller.getExpertProfile("orcid-err", ExpertIndexLevel.CANDIDATE, servletRequest)
         }
     }
+
+    @Test
+    fun `listExperts defaults to priority score order only for APPLICATION INVITED`() {
+        val scoreRepo = Mockito.mock(com.weibo.talentintroduction.expert.repository.ExpertPriorityScoreRepository::class.java)
+        val scoredController = ExpertIndexController(
+            searchService, contactRepository, writerService, syncService,
+            revalidationService, taskExecutionService, progressStore, filterService, introductionMailComposer, jdbc,
+            personQueryService = personQueryService,
+            priorityScoreRepository = scoreRepo
+        )
+        val low = PersonListEntry(
+            profile = ExpertProfile(
+                esDocId = "doc-low", orcidId = "0000-0000-0000-0001", email = "low@test.edu",
+                givenNames = "Low", familyNames = "Expert", country = "PK", keyword = null, employment = null
+            ),
+            memberCount = 1
+        )
+        val high = PersonListEntry(
+            profile = ExpertProfile(
+                esDocId = "doc-high", orcidId = "0000-0000-0000-0002", email = "high@test.edu",
+                givenNames = "High", familyNames = "Expert", country = "US", keyword = null, employment = null
+            ),
+            memberCount = 1
+        )
+        val highSummary = com.weibo.talentintroduction.expert.domain.ExpertPriorityScoreSummary(
+            totalScore = 85, rawScore = 85, grade = "S", priorityGroup = "P1_OC_T1", isOverseasChinese = true,
+            anchorScore = 58, fulltimeScore = 4, chinaScore = 7, hightechScore = 10, researchScore = 2, enterpriseScore = 4,
+            computedAt = "2026-12-31T15:00:00"
+        )
+        val lowSummary = com.weibo.talentintroduction.expert.domain.ExpertPriorityScoreSummary(
+            totalScore = 20, rawScore = 20, grade = "D", priorityGroup = "P3_T3", isOverseasChinese = false,
+            anchorScore = 4, fulltimeScore = 4, chinaScore = 0, hightechScore = 10, researchScore = 2, enterpriseScore = 0,
+            computedAt = "2026-12-31T15:00:00"
+        )
+        Mockito.`when`(scoreRepo.findOrderedScoreEntries(null)).thenReturn(
+            listOf("0000-0000-0000-0002" to highSummary, "0000-0000-0000-0001" to lowSummary)
+        )
+        Mockito.`when`(
+            personQueryService.searchPersons(
+                level = ExpertIndexLevel.APPLICATION, size = 500, tag = null, sortBy = null, from = 0,
+                operatorStatus = "INVITED", emailDomain = null, region = null, hIndexMin = null,
+                citationCountMin = null, recentYears = null, hasField = null, discipline = null,
+                expertTypes = emptyList(), includeOrcidIds = null, excludeOrcidIds = null
+            )
+        ).thenReturn(PersonSearchResult(experts = listOf(low, high), totalHits = 2L))
+        Mockito.`when`(
+            personQueryService.searchPersons(
+                level = ExpertIndexLevel.APPLICATION, size = 20, tag = null, sortBy = null, from = 0,
+                operatorStatus = null, emailDomain = null, region = null, hIndexMin = null,
+                citationCountMin = null, recentYears = null, hasField = null, discipline = null,
+                expertTypes = emptyList(), includeOrcidIds = null, excludeOrcidIds = null
+            )
+        ).thenReturn(PersonSearchResult(experts = listOf(low, high), totalHits = 2L))
+
+        val invitedResp = scoredController.listExperts(
+            level = ExpertIndexLevel.APPLICATION, size = 20, tag = null, sortBy = null, from = 0,
+            operatorStatus = "INVITED", emailDomain = null, region = null
+        )
+        assertEquals(listOf("0000-0000-0000-0002", "0000-0000-0000-0001"), invitedResp.experts.map { it.orcidId })
+
+        val plainAppResp = scoredController.listExperts(
+            level = ExpertIndexLevel.APPLICATION, size = 20, tag = null, sortBy = null, from = 0,
+            operatorStatus = null, emailDomain = null, region = null
+        )
+        assertEquals(listOf("0000-0000-0000-0001", "0000-0000-0000-0002"), plainAppResp.experts.map { it.orcidId })
+    }
 }

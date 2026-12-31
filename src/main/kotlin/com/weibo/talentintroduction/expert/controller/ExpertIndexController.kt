@@ -143,7 +143,7 @@ class ExpertIndexController(
             includeOrcidIds = queryInclude,
             excludeOrcidIds = excludeOrcidIds
         )
-        val sortByPriority = sortBy?.trim() == "priorityScore" && priorityScoreRepository != null
+        val sortByPriority = priorityScoreRepository != null && (sortBy?.trim() == "priorityScore" || (sortBy.isNullOrBlank() && level == ExpertIndexLevel.APPLICATION && operatorStatus?.trim()?.uppercase() == "INVITED"))
         val (result, pagedEntries) = if (sortByPriority) {
             val orderedEntries = priorityScoreRepository!!.findOrderedScoreEntries(normalizedScoreGrade)
             val scoreRank = orderedEntries.withIndex().associate { (idx, pair) -> pair.first to idx }

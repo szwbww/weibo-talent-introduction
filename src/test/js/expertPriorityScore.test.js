@@ -104,6 +104,7 @@ test("mailbox-chat.js uses default score sort, left-aligned badges, draft badges
     assert.ok(!mailboxChatCss.includes("mc-eps-slot"));
 
     assert.ok(appJs.includes('params.set("scoreGrade", scoreGrade)'));
-    assert.ok(appJs.includes("ExpertPriorityScore.renderBadge(contact.priorityScore)"));
+    assert.ok(appJs.includes('<div class="list-item-title expert-title">${typeof ExpertPriorityScore !== "undefined" ? ExpertPriorityScore.renderBadge(contact.priorityScore) : ""}${escapeHtml(contact.displayName || contact.email || contact.orcidId)}</div>'));
     assert.ok(appJs.includes("expertScoreGradeFilter"));
+    assert.ok(contactDetailsJs.includes("默认排序（按优先评分降序）"));
 });
