@@ -223,7 +223,7 @@ class MailboxConversationService(
             accessLevel = accessLevel,
             draftsOnly = draftsOnly,
             staleFollowUpOnly = staleFollowUpOnly,
-            staleFollowUpCutoff = if (staleFollowUpOnly) LocalDateTime.now().minusDays(MailboxConversationRepository.STALE_FOLLOW_UP_DAYS) else null,
+            followUpAsOf = if (staleFollowUpOnly || followed) LocalDateTime.now() else null,
             meetingFilter = normalizedMeetingFilter,
             sortBy = normalizedSortBy,
             boundRole = normalizedBoundRole,

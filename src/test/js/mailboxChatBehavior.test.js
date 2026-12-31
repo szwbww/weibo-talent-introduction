@@ -7882,7 +7882,7 @@ describe("单行四核心 Tab + 更多下拉 + 待追进 Tab", () => {
     });
 
     it("待追进请求 staleFollowUpOnly=true、不显示角标并在卡片标注未回天数", async () => {
-        const staleDate = new Date(Date.now() - 18 * 86400000).toISOString().slice(0, 19);
+        const staleDate = new Date(Date.now() - 35 * 86400000).toISOString();
         const staleExpert = expertA({
             contactId: 9,
             name: "Dr. Stale",
@@ -7913,7 +7913,7 @@ describe("单行四核心 Tab + 更多下拉 + 待追进 Tab", () => {
         assert.strictEqual(chipButton(ctx, "stale").getAttribute("aria-pressed"), "true");
         const staleTag = ctx.host.querySelector(".mailbox-stale-days");
         assert.ok(staleTag, "待追进卡片显示未回天数");
-        assert.match(staleTag.textContent, /1[789] 天未回/);
+        assert.match(staleTag.textContent, /35 天未回/);
         ctx.api.unmount();
     });
 

@@ -1426,7 +1426,7 @@ describe("02 · I-4 取消/结束挂起后的归类", () => {
         const cases = [
             { state: { suspensionPendingCount: 1, followed: false }, msg: /回到「待处理」/ },
             { state: { suspensionPendingCount: 0, progressStatus: "PROVIDED", followed: false }, msg: /可在「已提供」查看/ },
-            { state: { suspensionPendingCount: 0, followed: true }, msg: /可在「跟进中」查看/ },
+            { state: { suspensionPendingCount: 0, followed: true }, msg: /可在「跟进中」或「待追进」查看/ },
             { state: { suspensionPendingCount: 0, followed: false }, msg: /已结束挂起/ }
         ];
         for (const c of cases) {
@@ -1728,7 +1728,7 @@ describe("02 · I-3 完成提示行", () => {
         const dels = ctx.calls.api.filter((e) => e.method === "DELETE" && /\/suspension$/.test(e.url));
         assert.strictEqual(dels.length, 1);
         assert.strictEqual(chipButton(ctx, "suspended").getAttribute("aria-pressed"), "true", "结束挂起后停留在原 Tab");
-        assert.ok(ctx.calls.status.some((e) => /已结束挂起，可在「跟进中」查看/.test(e.message)));
+        assert.ok(ctx.calls.status.some((e) => /已结束挂起，可在「跟进中」或「待追进」查看/.test(e.message)));
     });
 });
 

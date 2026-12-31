@@ -105,9 +105,9 @@ class MailboxConversationRepository(
         val expertScope: String = "ALL",
         val accessLevel: String = "ALL",
         val draftsOnly: Boolean = false,
-        /** 待追进：仅限当前用户跟进中、曾有真实回信、无待处理且未挂起、距最近一次真实回信超过 14 天。 */
+        /** 待追进：仅限当前用户跟进中、曾有真实回信、无待处理且未挂起、距最近一次真实回信满一个自然月。 */
         val staleFollowUpOnly: Boolean = false,
-        val staleFollowUpCutoff: LocalDateTime? = null,
+        val followUpAsOf: LocalDateTime? = null,
         val meetingFilter: String = "ALL",
         val sortBy: String = "DEFAULT",
         val boundRole: String = ExpertRoleBindingService.FILTER_ALL,
@@ -248,7 +248,7 @@ class MailboxConversationRepository(
         val scope = filter.copy(
             followed = false, providedOnly = false, awaitingReplyOnly = false, repliedOnly = false,
             pendingOnly = false, waitingReply = false, suspendedOnly = false,
-            staleFollowUpOnly = false, staleFollowUpCutoff = null
+            staleFollowUpOnly = false, followUpAsOf = null
         )
         val eligibility = membership(scope)
         if (eligibility.impossible) return ConversationChipCountsRow(0L, 0L, 0L)
@@ -302,7 +302,7 @@ class MailboxConversationRepository(
         val scope = filter.copy(
             followed = false, providedOnly = false, awaitingReplyOnly = false, repliedOnly = false,
             pendingOnly = false, waitingReply = false, suspendedOnly = false,
-            staleFollowUpOnly = false, staleFollowUpCutoff = null
+            staleFollowUpOnly = false, followUpAsOf = null
         )
         val eligibility = membership(scope)
         if (eligibility.impossible) return 0L
@@ -1247,7 +1247,7 @@ class MailboxConversationRepository(
         """.trimIndent()
         // 01 (I-4)：挂起/待答复归类与关注/待处理同层，OR 组外再 AND（q/followed 不可被绕过）。
         // suspendedOnly=true 用 hold_type='SUSPENDED'；awaitingReplyOnly=true 用 hold_type='AWAITING_REPLY'；
-        // 待处理/已回复/待追进用 NOT EXISTS（无当前用户挂起或待答复行）。
+        // 待处理/已回复用 NOT EXISTS（无当前用户挂起或待答复行）。
         // 同传相互冲突条件按 AND 得空集，不隐藏改写参数。
         if (filter.suspendedOnly) {
             clauses += """
@@ -1267,40 +1267,12 @@ class MailboxConversationRepository(
                        AND ems_awaiting.hold_type = 'AWAITING_REPLY')
             """.trimIndent()
         }
-        if (filter.pendingOnly || filter.repliedOnly || filter.staleFollowUpOnly) {
+        if (filter.pendingOnly || filter.repliedOnly) {
             clauses += """
                 NOT EXISTS (
                     SELECT 1 FROM expert_mailbox_suspension ems_not_suspended
                      WHERE ems_not_suspended.username = :username
                        AND ems_not_suspended.expert_contact_id = ec.id)
-            """.trimIndent()
-        }
-        if (filter.staleFollowUpOnly) {
-            clauses += """
-                EXISTS (
-                    SELECT 1 FROM expert_follow ef_stale
-                     WHERE ef_stale.username = :username
-                       AND ef_stale.expert_contact_id = ec.id
-                       AND ef_stale.progress_status = 'FOLLOWING')
-            """.trimIndent()
-            clauses += """
-                EXISTS (
-                    SELECT 1 FROM inbound_mail_processing imp_stale_has
-                     WHERE imp_stale_has.expert_contact_id = ec.id
-                       AND (imp_stale_has.reason_type IS NULL OR imp_stale_has.reason_type <> 'AUTO_RESPONSE'
-                            OR imp_stale_has.resolved_at IS NOT NULL)
-                       AND imp_stale_has.sender_account_code IN (:accountCodes)
-                       AND (:accountCode IS NULL OR imp_stale_has.sender_account_code = :accountCode))
-            """.trimIndent()
-            clauses += """
-                NOT EXISTS (
-                    SELECT 1 FROM inbound_mail_processing imp_stale_recent
-                     WHERE imp_stale_recent.expert_contact_id = ec.id
-                       AND (imp_stale_recent.reason_type IS NULL OR imp_stale_recent.reason_type <> 'AUTO_RESPONSE'
-                            OR imp_stale_recent.resolved_at IS NOT NULL)
-                       AND imp_stale_recent.sender_account_code IN (:accountCodes)
-                       AND (:accountCode IS NULL OR imp_stale_recent.sender_account_code = :accountCode)
-                       AND imp_stale_recent.received_at > :staleFollowUpCutoff)
             """.trimIndent()
         }
         if (filter.repliedOnly) {
@@ -1363,9 +1335,27 @@ class MailboxConversationRepository(
             // 待处理谓词复用 processing 现有 MANUAL_REVIEW 谓词。
             conditions += "SUM(u.pending_flag) > 0"
         }
-        if (filter.staleFollowUpOnly) {
-            // 待追进排除存在待处理来信的会话。
-            conditions += "SUM(u.pending_flag) = 0"
+        if (filter.followed || filter.staleFollowUpOnly) {
+            // 两个列表共享 FOLLOWING 标记，分页前按同一条件互斥。无真实来信时仍在跟进中。
+            // 从来信时间正向加一个月，确保 1 月 31 日来信在 2 月末到期。
+            val stale = """
+                (SUM(u.pending_flag) = 0
+                 AND NOT EXISTS (
+                     SELECT 1 FROM expert_mailbox_suspension hold_row
+                      WHERE hold_row.username = :username
+                        AND hold_row.expert_contact_id = u.expert_contact_id)
+                 AND COALESCE((
+                     SELECT DATE_ADD(MAX(reply.received_at), INTERVAL 1 MONTH)
+                       FROM inbound_mail_processing reply
+                      WHERE reply.expert_contact_id = u.expert_contact_id
+                        AND (reply.reason_type IS NULL OR reply.reason_type <> 'AUTO_RESPONSE'
+                             OR reply.resolved_at IS NOT NULL)
+                        AND reply.sender_account_code IN (:accountCodes)
+                        AND (:accountCode IS NULL OR reply.sender_account_code = :accountCode)
+                 ) <= :followUpAsOf, FALSE))
+            """.trimIndent()
+            if (filter.staleFollowUpOnly) conditions += stale
+            if (filter.followed) conditions += "NOT $stale"
         }
         return if (conditions.isEmpty()) "" else "HAVING ${conditions.joinToString(" AND ")}"
     }
@@ -1380,7 +1370,7 @@ class MailboxConversationRepository(
             .addValue("accountCodes", filter.accountCodes)
             .addValue("accountCode", filter.accountCode)
             .addValue("q", filter.q?.takeIf { it.isNotBlank() })
-            .addValue("followed", if (filter.followed) 1 else 0)
+            .addValue("followed", if (filter.followed || filter.staleFollowUpOnly) 1 else 0)
             .addValue("providedOnly", if (filter.providedOnly) 1 else 0)
             .addValue("startTime", filter.startTime)
             .addValue("endTime", filter.endTime)
@@ -1389,8 +1379,8 @@ class MailboxConversationRepository(
             .addValue("recipientEmail", filter.recipientEmail?.takeIf { it.isNotBlank() })
             .addValue("keyword", filter.keyword?.takeIf { it.isNotBlank() })
             .addValue(
-                "staleFollowUpCutoff",
-                if (filter.staleFollowUpOnly) filter.staleFollowUpCutoff ?: LocalDateTime.now().minusDays(STALE_FOLLOW_UP_DAYS)
+                "followUpAsOf",
+                if (filter.staleFollowUpOnly || filter.followed) filter.followUpAsOf ?: LocalDateTime.now()
                 else null
             )
 
@@ -1560,7 +1550,5 @@ class MailboxConversationRepository(
         /** 01 (I-3)：跨账号挂起摘要复用的待处理权威谓词。 */
         const val PROCESS_STATUS_MANUAL_REVIEW = "MANUAL_REVIEW"
 
-        /** 待追进默认静默天数阈值（距专家最近一次真实回信）。 */
-        const val STALE_FOLLOW_UP_DAYS = 14L
     }
 }

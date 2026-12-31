@@ -38,7 +38,7 @@ class MailboxStaleFollowUpTest {
     }
 
     @Test
-    fun `staleFollowUpOnly builds SQL requiring FOLLOWING, real reply older than cutoff, not suspended, no pending, and ignoring outbound nudges`() {
+    fun `staleFollowUpOnly builds SQL requiring FOLLOWING, real reply at least one month old, not suspended, no pending, and ignoring outbound nudges`() {
         val jdbc = Mockito.mock(NamedParameterJdbcTemplate::class.java)
         val sqlCaptor = ArgumentCaptor.forClass(String::class.java)
         val paramsCaptor = ArgumentCaptor.forClass(MapSqlParameterSource::class.java)
@@ -51,33 +51,34 @@ class MailboxStaleFollowUpTest {
         ).thenReturn(3L)
 
         val repo = MailboxConversationRepository(jdbc)
-        val cutoff = LocalDateTime.of(2026, 11, 17, 10, 0)
+        val asOf = LocalDateTime.of(2026, 11, 17, 10, 0)
         val count = repo.countConversations(
             username = "admin",
             filter = ConversationFilter(
                 accountCodes = listOf("acc-1"),
                 staleFollowUpOnly = true,
-                staleFollowUpCutoff = cutoff
+                followUpAsOf = asOf
             )
         )
 
         assertEquals(3L, count)
         val sql = sqlCaptor.value
-        assertTrue(sql.contains("ef_stale.progress_status = 'FOLLOWING'"), "仅限当前用户跟进中")
+        assertTrue(sql.contains("eff.progress_status = 'FOLLOWING'"), "仅限当前用户跟进中")
         assertTrue(
-            sql.contains("SELECT 1 FROM expert_mailbox_suspension ems_not_suspended"),
+            sql.contains("SELECT 1 FROM expert_mailbox_suspension hold_row"),
             "排除已挂起"
         )
-        assertTrue(sql.contains("NOT EXISTS"), "使用 NOT EXISTS 排除已挂起与近期回信")
+        assertTrue(sql.contains("NOT EXISTS"), "使用 NOT EXISTS 排除已挂起")
         assertTrue(sql.contains("SUM(u.pending_flag) = 0"), "排除待处理")
-        assertTrue(sql.contains("imp_stale_has.reason_type <> 'AUTO_RESPONSE'"), "要求曾有真实来信")
-        assertTrue(sql.contains("imp_stale_recent.received_at > :staleFollowUpCutoff"), "要求最近真实来信早于 14 天阈值")
+        assertTrue(sql.contains("reply.reason_type <> 'AUTO_RESPONSE'"), "要求曾有真实来信")
+        assertTrue(sql.contains("DATE_ADD(MAX(reply.received_at), INTERVAL 1 MONTH)"), "最近真实来信满一个自然月")
         assertFalse(sql.contains("mr_stale"), "催促跟进出站邮件不得移出待追进")
-        assertEquals(cutoff, paramsCaptor.value.getValue("staleFollowUpCutoff"))
+        assertEquals(1, paramsCaptor.value.getValue("followed"))
+        assertEquals(asOf, paramsCaptor.value.getValue("followUpAsOf"))
     }
 
     @Test
-    fun `service sets 14-day cutoff for staleFollowUpOnly`() {
+    fun `service freezes query time for staleFollowUpOnly`() {
         val repo = Mockito.mock(MailboxConversationRepository::class.java)
         val senderRepo = Mockito.mock(MailSenderAccountRepository::class.java)
         val contactRepo = Mockito.mock(ExpertContactRepository::class.java)
@@ -128,7 +129,7 @@ class MailboxStaleFollowUpTest {
             readAccessService = readAccessService
         )
 
-        val before = LocalDateTime.now().minusDays(MailboxConversationRepository.STALE_FOLLOW_UP_DAYS)
+        val before = LocalDateTime.now()
         val result = service.listConversations(
             username = "admin",
             q = null,
@@ -149,16 +150,16 @@ class MailboxStaleFollowUpTest {
             projection = ConversationProjection.COUNT,
             staleFollowUpOnly = true
         )
-        val after = LocalDateTime.now().minusDays(MailboxConversationRepository.STALE_FOLLOW_UP_DAYS)
+        val after = LocalDateTime.now()
 
         assertEquals(4L, result.total)
         val captured = filterCaptor.value
         assertTrue(captured.staleFollowUpOnly)
-        assertNotNull(captured.staleFollowUpCutoff)
-        val cutoff = captured.staleFollowUpCutoff!!
+        assertNotNull(captured.followUpAsOf)
+        val asOf = captured.followUpAsOf!!
         assertTrue(
-            !cutoff.isBefore(before.minusSeconds(2)) && !cutoff.isAfter(after.plusSeconds(2)),
-            "cutoff 应为当前时间往前 14 天，实际=$cutoff，差值=${Duration.between(before, cutoff).seconds}s"
+            !asOf.isBefore(before.minusSeconds(2)) && !asOf.isAfter(after.plusSeconds(2)),
+            "asOf 应为当前时间，实际=$asOf，差值=${Duration.between(before, asOf).seconds}s"
         )
     }
 

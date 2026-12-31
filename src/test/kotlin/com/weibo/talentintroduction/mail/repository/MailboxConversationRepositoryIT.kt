@@ -389,6 +389,39 @@ class MailboxConversationRepositoryIT {
     }
 
     @Test
+    fun `follow up lists partition at calendar month end and switch back on real reply`() {
+        insertMark("op1", 1L, "FOLLOWING")
+        insertProcessing(1, "acc-a", 801, "PROCESSED", "Reply", "2026-01-31 10:00:00",
+            "jan-reply", "alice@example.org")
+        insertOutbound(1, "acc-a", "INTRODUCTION", "SENT", "Nudge", "2026-02-27 12:00:00")
+        val due = LocalDateTime.of(2026, 2, 28, 10, 0)
+        fun checkLists(now: LocalDateTime, stale: Boolean) {
+            for (isStale in listOf(true, false)) {
+                val query = filter(followed = !isStale).copy(staleFollowUpOnly = isStale, followUpAsOf = now)
+                val expected = if (isStale == stale) listOf(1L) else emptyList()
+                assertEquals(expected.size.toLong(), repository.countConversations("op1", query))
+                val rows = page(query)
+                assertEquals(expected, rows.map { it.expertContactId })
+                assertTrue(rows.all { it.followed })
+            }
+        }
+        checkLists(due.minusSeconds(1), false)
+        checkLists(due, true)
+        insertSuspension("op1", 1L, "pause")
+        checkLists(due, false)
+        jdbcTemplate.update("UPDATE expert_mailbox_suspension SET hold_type='AWAITING_REPLY' WHERE expert_contact_id=1")
+        checkLists(due, false)
+        jdbcTemplate.update("DELETE FROM expert_mailbox_suspension WHERE expert_contact_id=1")
+        jdbcTemplate.update("UPDATE inbound_mail_processing SET process_status='MANUAL_REVIEW' WHERE expert_contact_id=1")
+        checkLists(due, false)
+        jdbcTemplate.update("UPDATE inbound_mail_processing SET process_status='PROCESSED' WHERE expert_contact_id=1")
+        checkLists(due, true)
+        insertProcessing(1, "acc-b", 802, "PROCESSED", "New reply", "2026-02-28 11:00:00",
+            "feb-reply", "alice@example.org")
+        checkLists(due.plusHours(2), false)
+    }
+
+    @Test
     fun `followed filter and flag come from expert_follow ownership`() {
         insertOutbound(1, "acc-a", "INTRODUCTION", "SENT", "A1", "2026-09-01 09:00:00")
         insertOutbound(2, "acc-a", "INTRODUCTION", "SENT", "B1", "2026-09-01 09:00:00")
@@ -610,36 +643,37 @@ class MailboxConversationRepositoryIT {
             )
         }
 
+        val recent = filter().copy(sortBy = "RECENT_REPLY")
         // 全部：待处理组(D,A)在前、组内来信倒序；B 次之；无来信 C（即使发件最新）置底。
-        assertEquals(4L, repository.countConversations("op1", emptyFilter()))
-        assertEquals(listOf(4L, 1L, 2L, 3L), page(emptyFilter(), size = 100).map { it.expertContactId })
-        assertEquals(listOf(4L, 1L), page(emptyFilter(), size = 2, offset = 0).map { it.expertContactId },
+        assertEquals(4L, repository.countConversations("op1", recent))
+        assertEquals(listOf(4L, 1L, 2L, 3L), page(recent, size = 100).map { it.expertContactId })
+        assertEquals(listOf(4L, 1L), page(recent, size = 2, offset = 0).map { it.expertContactId },
             "第 1 页 = D,A")
-        assertEquals(listOf(2L, 3L), page(emptyFilter(), size = 2, offset = 2).map { it.expertContactId },
+        assertEquals(listOf(2L, 3L), page(recent, size = 2, offset = 2).map { it.expertContactId },
             "第 2 页 = B,C；有待处理的第 2 页专家不被第 1 页普通专家压住")
 
         // 关注：不加待处理优先，纯来信倒序 + NULL(无来信)置底 → B,D,A,C
-        val followed = page(username = "op1", filter = filter(followed = true))
+        val followed = page(username = "op1", filter = recent.copy(followed = true))
         assertEquals(listOf(2L, 4L, 1L, 3L), followed.map { it.expertContactId },
             "关注 B,D,A,C（C 无来信恒最后，即使其发件最新）")
 
         // 待处理：只含 pending 专家、来信倒序 → D,A
-        val pending = page(username = "op1", filter = filter(pendingOnly = true))
+        val pending = page(username = "op1", filter = recent.copy(pendingOnly = true))
         assertEquals(listOf(4L, 1L), pending.map { it.expertContactId })
         assertTrue(pending.all { it.pendingCount > 0L })
 
         // 把 D 的待处理信标为已处理后再看全部：只剩 A 待处理 → A,B,D,C
         jdbcTemplate.update("UPDATE inbound_mail_processing SET process_status = 'PROCESSED' WHERE id = ?",
             dProcessingId)
-        val afterProcess = page(emptyFilter(), size = 100)
+        val afterProcess = page(recent, size = 100)
         assertEquals(listOf(1L, 2L, 4L, 3L), afterProcess.map { it.expertContactId },
             "D 处理后全部 = A,B,D,C")
-        assertEquals(listOf(1L, 2L), page(emptyFilter(), size = 2, offset = 0).map { it.expertContactId })
-        assertEquals(listOf(4L, 3L), page(emptyFilter(), size = 2, offset = 2).map { it.expertContactId })
+        assertEquals(listOf(1L, 2L), page(recent, size = 2, offset = 0).map { it.expertContactId })
+        assertEquals(listOf(4L, 3L), page(recent, size = 2, offset = 2).map { it.expertContactId })
 
         // X2：给 C 再发一封更晚的发件 → latestMessage 更新，但专家排序不提升（C 仍最后）。
         insertOutbound(3, "acc-a", "QA_REPLY", "SENT", "C outbound later", "2026-09-11 09:00:00")
-        val afterNewOutbound = page(emptyFilter(), size = 100)
+        val afterNewOutbound = page(recent, size = 100)
         assertEquals(listOf(1L, 2L, 4L, 3L), afterNewOutbound.map { it.expertContactId },
             "新发件只影响 latestMessage，不提升无来信专家的排序")
         val latest = repository.latestMessageByContacts(listOf(3L), allAccounts, null)
@@ -1426,6 +1460,7 @@ class MailboxConversationRepositoryIT {
         providedOnly: Boolean = false
     ) = MailboxConversationRepository.ConversationFilter(
         accountCodes = allAccounts,
+        followUpAsOf = LocalDateTime.of(2026, 9, 30, 12, 0),
         accountCode = accountCode,
         q = q,
         followed = followed,

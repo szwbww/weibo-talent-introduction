@@ -3148,7 +3148,7 @@
             const parsed = Date.parse(/(?:Z|[+-]\d{2}:?\d{2})$/.test(raw) ? raw : `${raw}+08:00`);
             if (!Number.isFinite(parsed)) return null;
             const days = Math.floor((Date.now() - parsed) / 86400000);
-            return days >= 14 ? days : 14;
+            return days >= 28 ? days : null;
         }
 
         function aiTriageBadgeMeta(summary) {
@@ -3630,7 +3630,7 @@
                 : (tagNames.length === 0 ? "" : `<span class="mc-person-tags" title="专家标签：${escapeText(tagNames.join("、"))}">${tagNames.map((name) => `<span class="mc-person-tag">${escapeText(name)}</span>`).join("")}</span>`);
             const staleDays = instance.chip === CHIP_STALE ? staleSilentDays(item) : null;
             const staleTag = instance.chip === CHIP_STALE
-                ? `<span class="mailbox-stale-days" data-role="stale-days">${staleDays != null ? `${staleDays} 天未回` : "超 14 天未回"}</span>`
+                ? `<span class="mailbox-stale-days" data-role="stale-days">${staleDays != null ? `${staleDays} 天未回` : "满一个月未回"}</span>`
                 : "";
             const ariaLabel = (tagNames !== null && tagNames.length > 0
                 ? `查看${item.name || item.email || ""}往来邮件；专家标签：${tagNames.join("、")}`
@@ -4711,7 +4711,7 @@
                     ? `${cancelLabel}，回到「待处理」`
                     : (progress === PROGRESS_PROVIDED
                         ? `${endLabel}，可在「已提供」查看`
-                        : (progress === PROGRESS_FOLLOWING ? `${endLabel}，可在「跟进中」查看` : endLabel)),
+                        : (progress === PROGRESS_FOLLOWING ? `${endLabel}，可在「跟进中」或「待追进」查看` : endLabel)),
                 "ok"
             );
             returnToMobileList();
@@ -4859,7 +4859,7 @@
                 : (progress === PROGRESS_PROVIDED
                     ? "结束后仍保留「已提供」，可在「已提供」查看。"
                     : (progress === PROGRESS_FOLLOWING
-                        ? "结束后仍保留跟进中，可在「跟进中」查看。"
+                        ? "结束后仍保留跟进标记，可在「跟进中」或「待追进」查看。"
                         : "结束后按现有「已回复」规则归类。"));
             return `
                 <div class="mailbox-suspend-completion-line" role="status" data-contact-id="${escapeText(contactId)}">
