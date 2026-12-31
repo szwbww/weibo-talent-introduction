@@ -10,6 +10,7 @@ const epsCss = fs.readFileSync(path.join(staticDir, "expert-priority-score.css")
 const indexHtml = fs.readFileSync(path.join(staticDir, "index.html"), "utf8");
 const contactDetailsJs = fs.readFileSync(path.join(staticDir, "contact-details.js"), "utf8");
 const mailboxChatJs = fs.readFileSync(path.join(staticDir, "mailbox-chat.js"), "utf8");
+const mailboxChatCss = fs.readFileSync(path.join(staticDir, "mailbox-chat.css"), "utf8");
 const appJs = fs.readFileSync(path.join(staticDir, "app.js"), "utf8");
 
 function loadEpsModule() {
@@ -19,7 +20,7 @@ function loadEpsModule() {
     return sandbox.window.ExpertPriorityScore;
 }
 
-test("ExpertPriorityScore.renderBadge renders grade, score, overseas Chinese and cap markers", () => {
+test("ExpertPriorityScore.renderBadge stays minimal without overseas-Chinese or cap text clutter", () => {
     const eps = loadEpsModule();
     assert.equal(eps.renderBadge(null), "");
     const html = eps.renderBadge({
@@ -30,10 +31,10 @@ test("ExpertPriorityScore.renderBadge renders grade, score, overseas Chinese and
         capped: false,
         matchedEnterprises: [{ shortName: "核数聚", name: "核数聚" }]
     });
-    assert.ok(html.includes('eps-grade-S'));
+    assert.ok(html.includes("eps-grade-S"));
     assert.ok(html.includes("S 89"));
-    assert.ok(html.includes("华人"));
-    assert.ok(html.includes("核数聚"));
+    assert.ok(!html.includes("华人"), "badge must stay minimal without 华人 text");
+    assert.ok(html.includes("核数聚"), "matched enterprise should remain in title tooltip");
 
     const cappedHtml = eps.renderBadge({
         grade: "D",
@@ -43,14 +44,30 @@ test("ExpertPriorityScore.renderBadge renders grade, score, overseas Chinese and
         capReasons: ["任职地在中国大陆"]
     });
     assert.ok(cappedHtml.includes("eps-grade-D"));
-    assert.ok(cappedHtml.includes("封顶"));
+    assert.ok(cappedHtml.includes("eps-capped"));
+    assert.ok(!cappedHtml.includes(">封顶<"));
+
+    const triggerHtml = eps.renderInlineTrigger({
+        grade: "S",
+        totalScore: 77,
+        priorityGroup: "P1_OC_T1",
+        isOverseasChinese: true
+    });
+    assert.ok(triggerHtml.includes("eps-trigger"));
+    assert.ok(triggerHtml.includes("S 77"));
+    assert.ok(!triggerHtml.includes("华人"));
 });
 
-test("ExpertPriorityScore override dialog uses opaque background (never translucent --panel-bg)", () => {
+test("ExpertPriorityScore popover and dialog use opaque white surface (never translucent --panel-bg)", () => {
     const dialogBlock = epsCss.match(/dialog\.eps-dialog\s*\{[\s\S]*?\}/);
     assert.ok(dialogBlock, "dialog.eps-dialog CSS rule must exist");
     assert.ok(!dialogBlock[0].includes("--panel-bg"), "dialog must not use translucent --panel-bg");
     assert.ok(dialogBlock[0].includes("#ffffff"), "dialog must define opaque white background");
+
+    const popBlock = epsCss.match(/\.eps-popover\s*\{[\s\S]*?\}/);
+    assert.ok(popBlock, ".eps-popover CSS rule must exist");
+    assert.ok(!popBlock[0].includes("--panel-bg"), "popover must not use translucent --panel-bg");
+    assert.ok(popBlock[0].includes("#ffffff"), "popover must define opaque white background");
 });
 
 test("index.html registers priority score assets with matching cache key and contact filters", () => {
@@ -65,20 +82,26 @@ test("index.html registers priority score assets with matching cache key and con
     assert.ok(indexHtml.includes('id="expertScoreGradeFilter"'));
 });
 
-test("contact-details.js restores default list title row and recalculation action", () => {
+test("contact-details.js restores default list title row, inline zero-row score trigger, and recalc action", () => {
     assert.ok(contactDetailsJs.includes("fp-list-title"));
     assert.ok(contactDetailsJs.includes("data-list-title"));
     assert.ok(contactDetailsJs.includes("ed.professionalTitle||contact?.employment"));
     assert.ok(contactDetailsJs.includes("fpRecalcScoresBtn"));
     assert.ok(contactDetailsJs.includes("/api/experts/priority-scores/recalculate-all"));
+    assert.ok(contactDetailsJs.includes("mountInlineTrigger"));
+    assert.ok(contactDetailsJs.includes("fp-eps-inline"));
 });
 
-test("mailbox-chat.js and app.js wire SCORE_DESC/scoreGrade and badge rendering", () => {
-    assert.ok(mailboxChatJs.includes('<option value="SCORE_DESC">按优先评分降序</option>'));
+test("mailbox-chat.js uses default score sort, left-aligned badges, draft badges, and zero extra header row", () => {
+    assert.ok(mailboxChatJs.includes('<option value="DEFAULT">按优先评分降序（默认）</option>'));
+    assert.ok(mailboxChatJs.includes('<option value="RECENT_REPLY">按最近来信时间</option>'));
     assert.ok(mailboxChatJs.includes("mailboxFilterScoreGrade"));
     assert.ok(mailboxChatJs.includes('params.set("scoreGrade", filters.scoreGrade)'));
     assert.ok(mailboxChatJs.includes("ExpertPriorityScore.renderBadge(item.priorityScore)"));
-    assert.ok(mailboxChatJs.includes("eps-detail-slot"));
+    assert.ok(mailboxChatJs.includes("eps-inline-slot"), "detail score should sit inline in header h2");
+    assert.ok(!mailboxChatJs.includes("mc-eps-slot"), "detail header must not render extra mc-eps-slot row");
+    assert.ok(mailboxChatCss.includes(".mail-chat .mc-eps-inline"));
+    assert.ok(!mailboxChatCss.includes("mc-eps-slot"));
 
     assert.ok(appJs.includes('params.set("scoreGrade", scoreGrade)'));
     assert.ok(appJs.includes("ExpertPriorityScore.renderBadge(contact.priorityScore)"));

@@ -1,12 +1,12 @@
-/* 专家优先评分前端共享模块（V4）：徽章渲染、明细折叠卡、人工微调弹窗 */
+/* 专家优先评分前端共享模块（V4）：极简 5px 徽章、详情姓名旁零额外行浮层、人工微调弹窗 */
 (function (root) {
     "use strict";
 
     const GROUP_LABELS = {
-        P1_OC_T1: "P1 欧美日韩华人",
-        P2_OC_OTHER: "P2 其他国家华人",
+        P1_OC_T1: "P1 欧美日韩以澳加",
+        P2_OC_OTHER: "P2 其他海外国家",
         P3_T1: "P3-一档 欧洲+美日韩以",
-        P3_T2: "P3-二档 南美/亚他",
+        P3_T2: "P3-二档 南美/亚他/土耳其",
         P3_T3: "P3-三档 非洲/印巴",
         P_WARN: "国内任职预警"
     };
@@ -51,39 +51,66 @@
         return g ? `${g}级` : "";
     }
 
-    function renderBadge(summary) {
-        if (!summary || summary.totalScore == null || !summary.grade) return "";
-        const grade = String(summary.grade).toUpperCase();
-        if (!["S", "A", "B", "C", "D"].includes(grade)) return "";
+    function buildBadgeTitle(summary) {
+        const grade = String(summary.grade || "").toUpperCase();
         const score = Number(summary.totalScore);
-        const ocHtml = summary.isOverseasChinese ? '<span class="eps-oc-tag">华人</span>' : "";
-        const capHtml = summary.capped ? '<span class="eps-cap-tag">封顶</span>' : "";
         const entNames = Array.isArray(summary.matchedEnterprises)
             ? summary.matchedEnterprises.map((e) => e.shortName || e.name).filter(Boolean).join("、")
             : "";
-        const titleParts = [
+        return [
             `优先评分 ${grade}级 · ${score}分`,
             groupLabel(summary.priorityGroup),
             entNames ? `适配：${entNames}` : "",
             summary.capped && Array.isArray(summary.capReasons) && summary.capReasons.length
                 ? `封顶：${summary.capReasons.join("；")}`
                 : ""
-        ].filter(Boolean);
-        return `<span class="eps-badge eps-grade-${esc(grade)}" data-role="eps-badge" data-grade="${esc(grade)}" data-score="${esc(score)}" title="${esc(titleParts.join(" | "))}">${esc(grade)} ${esc(score)}${ocHtml}${capHtml}</span>`;
+        ].filter(Boolean).join(" | ");
     }
 
-    function renderDetailHtml(detail, canEdit) {
-        if (!detail || !detail.summary) {
-            return '<div class="eps-detail-card"><summary><span class="eps-summary-title">优先评分</span><span class="eps-empty-hint">暂未计算（仅跟进池专家自动评分）</span></summary></div>';
+    /** 极简列表评分徽章：只显示圆点 + 档位 + 分数，不额外堆砌标签 */
+    function renderBadge(summary) {
+        if (!summary || summary.totalScore == null || !summary.grade) return "";
+        const grade = String(summary.grade).toUpperCase();
+        if (!["S", "A", "B", "C", "D"].includes(grade)) return "";
+        const score = Number(summary.totalScore);
+        const capCls = summary.capped ? " eps-capped" : "";
+        return `<span class="eps-badge eps-grade-${esc(grade)}${capCls}" data-role="eps-badge" data-grade="${esc(grade)}" data-score="${esc(score)}" title="${esc(buildBadgeTitle(summary))}"><span class="eps-badge-dot" aria-hidden="true"></span>${esc(grade)} ${esc(score)}</span>`;
+    }
+
+    /** 详情姓名旁内联点击徽标（零额外行） */
+    function renderInlineTrigger(summary, opts) {
+        const expanded = opts && opts.expanded ? "true" : "false";
+        if (!summary || summary.totalScore == null || !summary.grade) {
+            return `<button type="button" class="eps-trigger eps-trigger-empty" data-role="eps-trigger" aria-haspopup="dialog" aria-expanded="${expanded}" title="点击查看评分状态或重算"><span>未评分</span><span class="eps-trigger-caret" aria-hidden="true">▾</span></button>`;
         }
-        const s = detail.summary;
+        const grade = String(summary.grade).toUpperCase();
+        if (!["S", "A", "B", "C", "D"].includes(grade)) return "";
+        const score = Number(summary.totalScore);
+        const capCls = summary.capped ? " eps-capped" : "";
+        return `<button type="button" class="eps-trigger eps-grade-${esc(grade)}${capCls}" data-role="eps-trigger" data-grade="${esc(grade)}" data-score="${esc(score)}" aria-haspopup="dialog" aria-expanded="${expanded}" title="${esc(buildBadgeTitle(summary))}（点击展开明细）"><span class="eps-badge-dot" aria-hidden="true"></span><span>${esc(grade)} ${esc(score)}</span><span class="eps-trigger-caret" aria-hidden="true">▾</span></button>`;
+    }
+
+    function renderPopoverHtml(detail, canEdit) {
+        const s = detail && detail.summary ? detail.summary : null;
+        if (!s) {
+            const recalcBtn = canEdit && detail && detail.expertKey
+                ? '<button type="button" class="eps-pop-btn" data-eps-action="recalc">立即计算</button>'
+                : "";
+            return `
+                <div class="eps-pop-head">
+                    <div class="eps-pop-title"><span>优先评分明细</span></div>
+                    <div class="eps-pop-actions">${recalcBtn}<button type="button" class="eps-pop-close" data-eps-action="close" aria-label="关闭">×</button></div>
+                </div>
+                <div class="eps-pop-body"><div class="eps-empty-hint">暂未计算评分（仅跟进池专家自动评分）</div></div>
+            `;
+        }
         const badge = renderBadge(s);
         const ents = Array.isArray(s.matchedEnterprises) ? s.matchedEnterprises : [];
-        const entChips = ents.length
-            ? ents.slice(0, 3).map((e) => `<span class="eps-ent-chip" title="${esc(e.name)}">${esc(e.shortName || e.name)}</span>`).join("")
+        const entsHtml = ents.length
+            ? `<div class="eps-pop-ents"><span>适配配合企业：</span>${ents.map((e) => `<span class="eps-ent-inline" title="${esc(e.name)}">${esc(e.shortName || e.name)}</span>`).join("")}</div>`
             : "";
         const actionsHtml = canEdit
-            ? `<span class="eps-summary-actions"><button type="button" class="button small" data-eps-action="recalc">重算</button><button type="button" class="button small" data-eps-action="override">微调</button></span>`
+            ? '<button type="button" class="eps-pop-btn" data-eps-action="recalc">重算</button><button type="button" class="eps-pop-btn" data-eps-action="override">微调</button>'
             : "";
         const dims = Array.isArray(detail.breakdown) ? detail.breakdown : [];
         const dimsHtml = dims.map((d) => {
@@ -101,27 +128,104 @@
             `;
         }).join("");
         const capHtml = s.capped && Array.isArray(s.capReasons) && s.capReasons.length
-            ? `<div class="eps-cap-banner">封顶限制：${esc(s.capReasons.join("；"))}（原始分 ${esc(s.rawScore)} → 封顶 ${esc(s.totalScore)} 分）</div>`
+            ? `<div class="eps-cap-banner">封顶限制：${esc(s.capReasons.join("；"))}（原始 ${esc(s.rawScore)} → 封顶 ${esc(s.totalScore)} 分）</div>`
             : "";
         const noteHtml = detail.manualOverrides && detail.manualOverrides.note
-            ? `<div class="eps-dim-desc" style="margin-top:6px;"><strong>人工微调备注：</strong>${esc(detail.manualOverrides.note)}</div>`
+            ? `<div class="eps-dim-desc"><strong>人工微调备注：</strong>${esc(detail.manualOverrides.note)}</div>`
             : "";
         return `
-            <details class="eps-detail-card" data-role="eps-detail-card">
-                <summary>
-                    <span class="eps-summary-title">优先评分</span>
+            <div class="eps-pop-head">
+                <div class="eps-pop-title">
                     ${badge}
-                    <span class="eps-summary-group">${esc(groupLabel(s.priorityGroup))}</span>
-                    ${entChips ? `<span class="eps-summary-ents">${entChips}</span>` : ""}
-                    ${actionsHtml}
-                </summary>
-                <div class="eps-detail-body">
-                    <div class="eps-dim-list">${dimsHtml}</div>
-                    ${capHtml}
-                    ${noteHtml}
+                    <span>优先评分</span>
+                    <span class="eps-pop-group">${esc(groupLabel(s.priorityGroup))}</span>
                 </div>
-            </details>
+                <div class="eps-pop-actions">
+                    ${actionsHtml}
+                    <button type="button" class="eps-pop-close" data-eps-action="close" aria-label="关闭">×</button>
+                </div>
+            </div>
+            <div class="eps-pop-body">
+                <div class="eps-dim-list">${dimsHtml}</div>
+                ${entsHtml}
+                ${capHtml}
+                ${noteHtml}
+            </div>
+            <div class="eps-pop-foot">
+                <span>规则 ${esc(String(s.ruleVersion || "v4").toUpperCase())}</span>
+                <span>${canEdit ? "点击「微调」可人工锁定单项" : "只读视图"}</span>
+            </div>
         `;
+    }
+
+    function syncEnterpriseChips(container, summary) {
+        if (!container || typeof container.querySelectorAll !== "function") return;
+        container.querySelectorAll('[data-role="eps-ent-chip"]').forEach((node) => node.remove());
+        const ents = summary && Array.isArray(summary.matchedEnterprises) ? summary.matchedEnterprises : [];
+        if (!ents.length) return;
+        const anchor = container.querySelector('[data-action="mc-open-expert"]') || null;
+        const doc = container.ownerDocument || root.document;
+        if (!doc) return;
+        ents.slice(0, 2).forEach((e) => {
+            const chip = doc.createElement("span");
+            chip.className = "eps-ent-inline";
+            chip.setAttribute("data-role", "eps-ent-chip");
+            chip.setAttribute("title", `适配配合企业：${e.name || e.shortName || ""}`);
+            chip.textContent = `适配:${e.shortName || e.name}`;
+            if (anchor && anchor.parentNode === container) {
+                container.insertBefore(chip, anchor);
+            } else {
+                container.appendChild(chip);
+            }
+        });
+    }
+
+    let activePopover = null;
+    let activeTrigger = null;
+    let docDismissBound = false;
+
+    function closePopover() {
+        if (activePopover && typeof activePopover.remove === "function") {
+            activePopover.remove();
+        }
+        activePopover = null;
+        if (activeTrigger) {
+            activeTrigger.setAttribute("aria-expanded", "false");
+        }
+        activeTrigger = null;
+    }
+
+    function ensureDismissListeners() {
+        const doc = root.document;
+        if (docDismissBound || !doc || typeof doc.addEventListener !== "function") return;
+        docDismissBound = true;
+        doc.addEventListener("click", (ev) => {
+            if (!activePopover) return;
+            const target = ev.target;
+            if (activePopover.contains && activePopover.contains(target)) return;
+            if (activeTrigger && activeTrigger.contains && activeTrigger.contains(target)) return;
+            closePopover();
+        });
+        doc.addEventListener("keydown", (ev) => {
+            if (ev.key === "Escape" && activePopover) closePopover();
+        });
+    }
+
+    function positionPopover(popover, trigger) {
+        if (!popover || !trigger || typeof trigger.getBoundingClientRect !== "function") return;
+        const rect = trigger.getBoundingClientRect();
+        const vw = root.innerWidth || 1280;
+        const vh = root.innerHeight || 800;
+        const popW = Math.min(440, vw - 24);
+        let left = rect.left;
+        if (left + popW > vw - 12) left = Math.max(12, vw - 12 - popW);
+        let top = rect.bottom + 6;
+        const estH = popover.offsetHeight || 340;
+        if (top + estH > vh - 12 && rect.top - estH - 6 > 12) {
+            top = rect.top - estH - 6;
+        }
+        popover.style.left = `${Math.round(Math.max(12, left))}px`;
+        popover.style.top = `${Math.round(Math.max(12, top))}px`;
     }
 
     let willingCache = null;
@@ -144,6 +248,7 @@
         const doc = root.document;
         if (!doc) return;
 
+        closePopover();
         const existing = doc.getElementById("epsOverrideDialog");
         if (existing && typeof existing.remove === "function") existing.remove();
 
@@ -295,13 +400,16 @@
     }
 
     let mountSeq = 0;
-    function mountDetailCard(container, options) {
+    function mountInlineTrigger(container, options) {
         if (!container) return;
         const opts = options || {};
         const expertKey = String(opts.expertKey || "").trim();
         const contactId = opts.contactId ? Number(opts.contactId) : 0;
         const canEdit = Boolean(opts.canEdit);
         const onUpdated = typeof opts.onUpdated === "function" ? opts.onUpdated : function () {};
+        const enterpriseContainer = opts.enterpriseContainer || null;
+
+        closePopover();
         if (!expertKey && !contactId) {
             container.innerHTML = "";
             return;
@@ -309,25 +417,52 @@
         const token = String(++mountSeq);
         if (container.dataset) container.dataset.epsMountToken = token;
 
-        const url = contactId > 0
-            ? `/api/experts/priority-scores/by-contact/${contactId}`
-            : `/api/experts/priority-scores/${encodeURIComponent(expertKey)}${contactId > 0 ? `?contactId=${contactId}` : ""}`;
+        let currentDetail = null;
+        let currentSummary = opts.initialSummary || null;
 
-        const renderAndBind = (detail) => {
-            if (container.dataset && container.dataset.epsMountToken !== token) return;
-            container.innerHTML = renderDetailHtml(detail, canEdit && Boolean(detail && detail.expertKey));
-            const recalcBtn = container.querySelector('[data-eps-action="recalc"]');
-            if (recalcBtn && detail && detail.expertKey) {
+        const isAlive = () => !container.dataset || container.dataset.epsMountToken === token;
+
+        const openPopoverForCurrent = (triggerEl) => {
+            const doc = root.document;
+            if (!doc || !doc.body) return;
+            ensureDismissListeners();
+            const alreadySame = activeTrigger === triggerEl && activePopover;
+            closePopover();
+            if (alreadySame) return;
+
+            const pop = doc.createElement("div");
+            pop.className = "eps-popover";
+            pop.setAttribute("role", "dialog");
+            pop.setAttribute("aria-label", "优先评分明细");
+            pop.innerHTML = renderPopoverHtml(
+                currentDetail || (expertKey ? { expertKey, contactId, summary: currentSummary } : null),
+                canEdit && Boolean((currentDetail && currentDetail.expertKey) || expertKey)
+            );
+            doc.body.appendChild(pop);
+            activePopover = pop;
+            activeTrigger = triggerEl;
+            triggerEl.setAttribute("aria-expanded", "true");
+            positionPopover(pop, triggerEl);
+
+            const closeBtn = pop.querySelector('[data-eps-action="close"]');
+            if (closeBtn) closeBtn.addEventListener("click", closePopover);
+
+            const targetKey = (currentDetail && currentDetail.expertKey) || expertKey;
+            const targetContactId = (currentDetail && currentDetail.contactId) || contactId;
+
+            const recalcBtn = pop.querySelector('[data-eps-action="recalc"]');
+            if (recalcBtn && targetKey) {
                 recalcBtn.addEventListener("click", (ev) => {
                     ev.preventDefault();
                     ev.stopPropagation();
                     recalcBtn.disabled = true;
-                    const q = detail.contactId ? `?contactId=${detail.contactId}` : "";
-                    callApi(`/api/experts/priority-scores/${encodeURIComponent(detail.expertKey)}/recalculate${q}`, {
+                    const q = targetContactId ? `?contactId=${targetContactId}` : "";
+                    callApi(`/api/experts/priority-scores/${encodeURIComponent(targetKey)}/recalculate${q}`, {
                         method: "POST"
                     }).then((res) => {
+                        if (!isAlive()) return;
                         if (res && res.detail) {
-                            renderAndBind(res.detail);
+                            applyDetail(res.detail, true);
                             onUpdated(res.detail);
                         }
                     }).catch(() => {
@@ -335,15 +470,17 @@
                     });
                 });
             }
-            const overrideBtn = container.querySelector('[data-eps-action="override"]');
-            if (overrideBtn && detail && detail.expertKey) {
+
+            const overrideBtn = pop.querySelector('[data-eps-action="override"]');
+            if (overrideBtn && currentDetail && currentDetail.expertKey) {
                 overrideBtn.addEventListener("click", (ev) => {
                     ev.preventDefault();
                     ev.stopPropagation();
                     openOverrideModal({
-                        detail,
+                        detail: currentDetail,
                         onSaved: (updated) => {
-                            renderAndBind(updated);
+                            if (!isAlive()) return;
+                            applyDetail(updated, false);
                             onUpdated(updated);
                         }
                     });
@@ -351,10 +488,50 @@
             }
         };
 
+        const renderTrigger = (reopenPopover) => {
+            if (!isAlive()) return;
+            const wasOpen = reopenPopover && Boolean(activePopover);
+            if (!currentSummary && !currentDetail && !canEdit) {
+                container.innerHTML = "";
+                return;
+            }
+            container.innerHTML = renderInlineTrigger(currentSummary, { expanded: false });
+            syncEnterpriseChips(enterpriseContainer, currentSummary);
+            const triggerEl = container.querySelector('[data-role="eps-trigger"]');
+            if (triggerEl) {
+                triggerEl.addEventListener("click", (ev) => {
+                    ev.preventDefault();
+                    ev.stopPropagation();
+                    openPopoverForCurrent(triggerEl);
+                });
+                if (wasOpen) openPopoverForCurrent(triggerEl);
+            }
+        };
+
+        const applyDetail = (detail, reopenPopover) => {
+            currentDetail = detail;
+            currentSummary = detail && detail.summary ? detail.summary : null;
+            renderTrigger(reopenPopover);
+        };
+
+        if (currentSummary) {
+            renderTrigger(false);
+        }
+
+        const url = contactId > 0
+            ? `/api/experts/priority-scores/by-contact/${contactId}`
+            : `/api/experts/priority-scores/${encodeURIComponent(expertKey)}`;
+
         callApi(url).then((res) => {
-            renderAndBind(res && res.scored ? res.detail : null);
+            if (!isAlive()) return;
+            const detail = res && res.scored ? res.detail : null;
+            if (detail) {
+                applyDetail(detail, Boolean(activePopover));
+            } else if (!currentSummary) {
+                container.innerHTML = "";
+            }
         }).catch(() => {
-            if (container.dataset && container.dataset.epsMountToken !== token) return;
+            if (!isAlive() || currentSummary) return;
             container.innerHTML = "";
         });
     }
@@ -365,8 +542,11 @@
         groupLabel,
         gradeLabel,
         renderBadge,
-        renderDetailHtml,
-        mountDetailCard,
+        renderInlineTrigger,
+        renderPopoverHtml,
+        mountInlineTrigger,
+        mountDetailCard: mountInlineTrigger,
+        closePopover,
         openOverrideModal
     };
 })(typeof window !== "undefined" ? window : globalThis);

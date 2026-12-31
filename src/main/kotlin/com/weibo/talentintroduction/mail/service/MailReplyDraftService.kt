@@ -4,6 +4,7 @@ import com.weibo.talentintroduction.campaign.service.ExpertContactArchiveGuard
 import com.weibo.talentintroduction.auth.config.MailReadOnlyPolicy
 import com.weibo.talentintroduction.campaign.repository.ExpertContactRepository
 import com.weibo.talentintroduction.campaign.domain.MailSendAttemptStatus
+import com.weibo.talentintroduction.expert.repository.ExpertPriorityScoreRepository
 import org.springframework.transaction.annotation.Isolation
 import org.springframework.transaction.annotation.Propagation
 import org.springframework.transaction.annotation.Transactional
@@ -34,7 +35,8 @@ class MailReplyDraftService(
     private val accounts: MailSenderAccountRepository,
     private val attachments: OutboundAttachmentService,
     private val permissionGuard: ExpertMailPermissionGuard,
-    private val archiveGuard: ExpertContactArchiveGuard? = null
+    private val archiveGuard: ExpertContactArchiveGuard? = null,
+    private val priorityScoreRepository: ExpertPriorityScoreRepository? = null
 ) {
     private val mailContent = MailContentService()
     /** 超管与受限管理员共享同一个草稿命名空间（username='admin'），由 updated_by_username 记录真实编辑人；user1 独立隔离。 */
@@ -110,7 +112,11 @@ class MailReplyDraftService(
     fun list(owner: String, search: String?, accountScope: String?, page: Int, size: Int): MailReplyDraftList {
         identity(owner); filterScope(accountScope)
         if (page < 0 || size !in 1..100) invalid("非法草稿分页")
-        return repository.list(storageOwner(owner),accountScope?.takeIf { it.isNotEmpty() },search,page,size)
+        val result = repository.list(storageOwner(owner),accountScope?.takeIf { it.isNotEmpty() },search,page,size)
+        if (result.items.isEmpty() || priorityScoreRepository == null) return result
+        val scores = priorityScoreRepository.findSummariesByContactIds(result.items.map { it.target.contactId }.distinct())
+        if (scores.isEmpty()) return result
+        return result.copy(items = result.items.map { it.copy(priorityScore = scores[it.target.contactId]) })
     }
     fun summaries(owner: String, contactIds: List<Long>, accountScope: String?): MailReplyDraftSummaries {
         identity(owner); filterScope(accountScope)

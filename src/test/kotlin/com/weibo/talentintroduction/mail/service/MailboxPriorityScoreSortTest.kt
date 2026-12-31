@@ -83,6 +83,15 @@ class MailboxPriorityScoreSortTest {
         assertEquals("SCORE_DESC", filterCaptor.value.sortBy)
         assertEquals("S", filterCaptor.value.scoreGrade)
 
+        service.listConversations(
+            username = "admin", q = null, followed = false, repliedOnly = false, pendingOnly = false,
+            waitingReply = false, accountCode = null, direction = null, startDate = null, endDate = null,
+            subject = null, label = null, recipientEmail = null, keyword = null, page = 0, size = 20,
+            projection = ConversationProjection.COUNT,
+            sortBy = "recent_reply"
+        )
+        assertEquals("RECENT_REPLY", filterCaptor.value.sortBy)
+
         assertThrows(IllegalArgumentException::class.java) {
             service.listConversations(
                 username = "admin", q = null, followed = false, repliedOnly = false, pendingOnly = false,

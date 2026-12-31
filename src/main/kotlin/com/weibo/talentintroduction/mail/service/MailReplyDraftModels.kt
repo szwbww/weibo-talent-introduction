@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.DeserializationFeature
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.fasterxml.jackson.module.kotlin.KotlinModule
+import com.weibo.talentintroduction.expert.domain.ExpertPriorityScoreSummary
 import org.springframework.http.HttpStatus
 import java.time.LocalDateTime
 
@@ -66,7 +67,8 @@ data class MailReplyDraftListItem(
     val id: Long, val version: Long, val state: MailReplyDraftState, val target: MailReplyDraftTarget,
     val subject: String?, val preview: String, val updatedAt: LocalDateTime,
     val contactExists: Boolean, val expertName: String?, val expertEmail: String?,
-    val updatedByUsername: String? = null
+    val updatedByUsername: String? = null,
+    val priorityScore: ExpertPriorityScoreSummary? = null
 )
 data class MailReplyDraftList(val items: List<MailReplyDraftListItem>, val total: Long, val page: Int, val size: Int)
 data class MailReplyDraftSummary(val contactId: Long, val count: Long)

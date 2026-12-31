@@ -336,4 +336,21 @@ class ExpertPriorityScoringEngineTest {
         assertEquals("S", result.summary.grade)
         assertTrue(result.breakdown.all { it.key == "research" || it.overridden })
     }
+
+    @Test
+    fun `guoren tag classifies overseas expert in Tier1 as P1 overseas Chinese`() {
+        val result = ExpertPriorityScoringEngine.score(
+            ExpertPriorityScoringInput(
+                expertKey = "JP-GR-1",
+                sourceCountry = "日本",
+                tags = listOf("日本", "国人", "人工智能"),
+                willingEnterprises = willingEnterprises
+            )
+        )
+        assertTrue(result.summary.isOverseasChinese)
+        assertEquals("P1_OC_T1", result.summary.priorityGroup)
+        assertEquals(58, result.summary.anchorScore)
+        assertEquals(7, result.summary.chinaScore)
+        assertEquals("S", result.summary.grade)
+    }
 }

@@ -93,34 +93,39 @@ function initContactDetailsLayout() {
    const session=nativeMount(root,context);if(!session)return session;
    if(session.delegated)return session;
    reorganizeContactPanel(root,session);
-   if(typeof ExpertPriorityScore!=='undefined'&&session.host&&!session.host.querySelector('[data-role="eps-host"]')){
-    const epsHost=document.createElement('div');epsHost.setAttribute('data-role','eps-host');
-    const firstSection=session.host.querySelector('.ec-section');
-    if(firstSection&&firstSection.parentNode)firstSection.parentNode.insertBefore(epsHost,firstSection);
-    else session.host.prepend(epsHost);
-    const contact=(state.contacts||[]).find(c=>String(c.orcidId)===String(session.expertId));
-    const canEdit=!(typeof window!=='undefined'&&typeof window.isRestrictedAdminMode==='function'&&window.isRestrictedAdminMode());
-    ExpertPriorityScore.mountDetailCard(epsHost,{
-     expertKey:session.expertId,
-     contactId:contact?.contactId||context?.contactId||0,
-     canEdit,
-     onUpdated:detail=>{
-      const summary=detail?.summary;
-      if(!summary)return;
-      if(contact)contact.priorityScore=summary;
-      for(const row of document.querySelectorAll('#contactList .expert-list-item')){
-       if(row.dataset.orcid===String(session.expertId)){
-        const actions=row.querySelector('.expert-row-actions');
-        if(actions){
-         const oldBadge=actions.querySelector('[data-role="eps-badge"]');
-         const html=ExpertPriorityScore.renderBadge(summary);
-         if(oldBadge)oldBadge.outerHTML=html;
-         else actions.insertAdjacentHTML('afterbegin',html);
+   if(typeof ExpertPriorityScore!=='undefined'){
+    const headerH2=root.querySelector('.expert-profile-header .expert-header-info h2');
+    const targetParent=headerH2||session.host;
+    if(targetParent&&!targetParent.querySelector('[data-role="eps-inline-slot"]')){
+     const epsSlot=document.createElement('span');
+     epsSlot.className='fp-eps-inline';
+     epsSlot.setAttribute('data-role','eps-inline-slot');
+     targetParent.appendChild(epsSlot);
+     const contact=(state.contacts||[]).find(c=>String(c.orcidId)===String(session.expertId));
+     const canEdit=!(typeof window!=='undefined'&&typeof window.isRestrictedAdminMode==='function'&&window.isRestrictedAdminMode());
+     ExpertPriorityScore.mountInlineTrigger(epsSlot,{
+      expertKey:session.expertId,
+      contactId:contact?.contactId||context?.contactId||0,
+      initialSummary:contact?.priorityScore||null,
+      canEdit,
+      onUpdated:detail=>{
+       const summary=detail?.summary;
+       if(!summary)return;
+       if(contact)contact.priorityScore=summary;
+       for(const row of document.querySelectorAll('#contactList .expert-list-item')){
+        if(row.dataset.orcid===String(session.expertId)){
+         const actions=row.querySelector('.expert-row-actions');
+         if(actions){
+          const oldBadge=actions.querySelector('[data-role="eps-badge"]');
+          const html=ExpertPriorityScore.renderBadge(summary);
+          if(oldBadge)oldBadge.outerHTML=html;
+          else actions.insertAdjacentHTML('afterbegin',html);
+         }
         }
        }
       }
-     }
-    });
+     });
+    }
    }
    ExpertMeetingRecords.mount(session);
   session.host.querySelector('[data-meeting-jump]')?.addEventListener('click',()=>session.host.querySelector('[data-meeting-records]').scrollIntoView({block:'start',behavior:'smooth'}));
@@ -131,7 +136,7 @@ function initContactDetailsLayout() {
   return session;
  };
  const nativeUnmount=unmountExpertManualProfileSession;
- unmountExpertManualProfileSession=function(session){if(session&&!session.closed&&!session.delegated)ExpertMeetingRecords.unmount();return nativeUnmount(session)};
+ unmountExpertManualProfileSession=function(session){if(typeof ExpertPriorityScore!=='undefined'&&typeof ExpertPriorityScore.closePopover==='function')ExpertPriorityScore.closePopover();if(session&&!session.closed&&!session.delegated)ExpertMeetingRecords.unmount();return nativeUnmount(session)};
  const listProfiles=new Map(),listNotes=new Map();
  function pruneCache(cache,limit=500){while(cache.size>limit)cache.delete(cache.keys().next().value);}
  function cachedRead(cache,key,url){if(!cache.has(key)){const pending=api(url).catch(e=>{if(cache.get(key)===pending)cache.delete(key);throw e});cache.set(key,pending);}return cache.get(key);}

@@ -103,11 +103,12 @@ class MailReplyDraftRepository(private val jdbc: NamedParameterJdbcTemplate) {
             if (search.isNullOrEmpty()) "" else " AND (c.expert_name LIKE :search ESCAPE '!' OR c.expert_email LIKE :search ESCAPE '!' OR d.subject LIKE :search ESCAPE '!')"
         val params = listParams(owner,scope,search) + mapOf("limit" to size,"offset" to page.toLong()*size)
         val total = jdbc.queryForObject("SELECT COUNT(*) FROM mailbox_reply_draft d LEFT JOIN expert_contact c ON c.id=d.expert_contact_id$filter",params,Long::class.java) ?: 0
+        val scoreExpr = "(SELECT eps_sort.total_score FROM expert_priority_score eps_sort WHERE eps_sort.expert_contact_id=d.expert_contact_id ORDER BY eps_sort.total_score DESC,eps_sort.id DESC LIMIT 1)"
         // Do not fetch large HTML/context merely to render a list preview.
         val items = jdbc.query("""SELECT d.id,d.version,d.state,d.expert_contact_id,d.target_kind,d.inbound_processing_id,d.account_scope,d.subject,
             LEFT(d.text_body,120) AS preview,d.updated_at,c.id IS NOT NULL AS contact_exists,c.expert_name,c.expert_email,
             COALESCE(d.updated_by_username, d.username) AS updated_by_username
-            FROM mailbox_reply_draft d LEFT JOIN expert_contact c ON c.id=d.expert_contact_id$filter ORDER BY d.updated_at DESC,d.id DESC LIMIT :limit OFFSET :offset""",params,
+            FROM mailbox_reply_draft d LEFT JOIN expert_contact c ON c.id=d.expert_contact_id$filter ORDER BY CASE WHEN $scoreExpr IS NULL THEN 1 ELSE 0 END ASC,$scoreExpr DESC,d.updated_at DESC,d.id DESC LIMIT :limit OFFSET :offset""",params,
             RowMapper { r, _ -> MailReplyDraftListItem(r.getLong("id"),r.getLong("version"),MailReplyDraftState.valueOf(r.getString("state")),
                 MailReplyDraftTarget(r.getLong("expert_contact_id"),MailReplyDraftKind.valueOf(r.getString("target_kind")),r.getLong("inbound_processing_id"),r.getString("account_scope")),
                 r.getString("subject"),r.getString("preview").orEmpty(),r.getTimestamp("updated_at").toLocalDateTime(),r.getBoolean("contact_exists"),r.getString("expert_name"),r.getString("expert_email"),

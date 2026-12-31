@@ -156,7 +156,7 @@ class MailboxConversationService(
         val normalizedMeetingFilter = meetingFilter.trim().uppercase().ifEmpty { "ALL" }
         require(normalizedMeetingFilter in setOf("ALL", "HAS_MEETING", "NO_MEETING")) { "非法 meetingFilter" }
         val normalizedSortBy = sortBy.trim().uppercase().ifEmpty { "DEFAULT" }
-        require(normalizedSortBy in setOf("DEFAULT", "MEETING_TIME_DESC", "MEETING_TIME_ASC", "SCORE_DESC")) { "非法 sortBy" }
+        require(normalizedSortBy in setOf("DEFAULT", "SCORE_DESC", "RECENT_REPLY", "MEETING_TIME_DESC", "MEETING_TIME_ASC")) { "非法 sortBy" }
         val normalizedScoreGrade = scoreGrade?.trim()?.uppercase()?.takeIf { it.isNotEmpty() && it != "ALL" }
         if (normalizedScoreGrade != null) {
             require(normalizedScoreGrade in setOf("S", "A", "B", "C", "D")) { "非法 scoreGrade" }

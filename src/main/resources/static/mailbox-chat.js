@@ -2273,7 +2273,7 @@
                 const select = docRoot().createElement("select");
                 select.setAttribute("id", "mailboxFilterSort");
                 select.setAttribute("aria-label", "排序方式");
-                select.innerHTML = '<option value="DEFAULT">默认排序</option><option value="SCORE_DESC">按优先评分降序</option><option value="MEETING_TIME_DESC">会议时间降序</option><option value="MEETING_TIME_ASC">会议时间升序</option>';
+                select.innerHTML = '<option value="DEFAULT">按优先评分降序（默认）</option><option value="RECENT_REPLY">按最近来信时间</option><option value="MEETING_TIME_DESC">会议时间降序</option><option value="MEETING_TIME_ASC">会议时间升序</option>';
                 select.value = instance.filters.sortBy || "DEFAULT";
                 label.appendChild(select);
                 fieldsRoot.insertBefore(label, insertAnchor);
@@ -3642,7 +3642,7 @@
             return `
                 <div class="mc-person mailbox-progress-card" data-replied="${instance.chip === CHIP_REPLIED ? "true" : "false"}" data-active="${active ? "true" : "false"}" data-has-pending="${hasPending ? "true" : "false"}" data-contact-id="${escapeText(item.contactId)}">
                     <button class="mc-person-main" type="button" data-action="mc-select-expert" data-contact-id="${escapeText(item.contactId)}" aria-label="${escapeText(ariaLabel)}"${errorIcon ? ` aria-describedby="${errorId}"` : ""}${active ? ' aria-current="true"' : ""}>
-                        <span class="mc-person-heading"><strong title="${escapeText(cardName)}">${escapeText(cardName)}</strong>${typeof ExpertPriorityScore !== "undefined" ? ExpertPriorityScore.renderBadge(item.priorityScore) : ""}${errorIcon}${scheduledBadgeHtml(item)}${aiTriageBadgeHtml(item)}${Number(item.reviewPendingCount) > 0 ? `<span class="mc-badge" data-tone="pending" data-role="review-pending-count">待审核 ${Number(item.reviewPendingCount)}</span>` : ""}</span>
+                        <span class="mc-person-heading">${typeof ExpertPriorityScore !== "undefined" ? ExpertPriorityScore.renderBadge(item.priorityScore) : ""}<strong title="${escapeText(cardName)}">${escapeText(cardName)}</strong>${errorIcon}${scheduledBadgeHtml(item)}${aiTriageBadgeHtml(item)}${Number(item.reviewPendingCount) > 0 ? `<span class="mc-badge" data-tone="pending" data-role="review-pending-count">待审核 ${Number(item.reviewPendingCount)}</span>` : ""}</span>
                         ${typeof window !== "undefined" && window.ExpertMailSettings ? window.ExpertMailSettings.emailMarkup(item) : ""}
                         ${item.accessLevel === "FULL" ? '<span class="mc-badge mc-grant-badge">user1: 写</span>' : ""}
                         ${!delegated && item.boundRoleCode ? `<span class="mc-badge mc-role-badge" data-role="mc-role-badge">角色: ${escapeText(item.boundRoleName || item.boundRoleCode)}</span>` : ""}
@@ -3742,7 +3742,7 @@
                 const saved = Number.isNaN(date.getTime()) ? String(item.updatedAt || "") : date.toLocaleString();
                 return `<div class="mc-person mailbox-draft-card" data-active="${instance.openedDraft && Number(instance.openedDraft.id) === Number(item.id) ? "true" : "false"}" data-draft-id="${Number(item.id)}">
                     <button class="mc-person-main" type="button" data-action="mc-open-draft" data-draft-id="${Number(item.id)}">
-                        <strong>${escapeText(item.contactExists === false ? "原专家已不存在" : item.expertName || item.expertEmail || "专家")}</strong>
+                        <span class="mc-person-heading">${typeof ExpertPriorityScore !== "undefined" ? ExpertPriorityScore.renderBadge(item.priorityScore) : ""}<strong>${escapeText(item.contactExists === false ? "原专家已不存在" : item.expertName || item.expertEmail || "专家")}</strong></span>
                         <small data-role="draft-subject">${escapeText(item.subject || "无主题")}</small>
                         <small data-role="draft-preview">${escapeText(String(item.preview || "空白草稿").slice(0, 120))}</small>
                         <small data-role="draft-target">${escapeText(target.kind === "INBOUND" ? `回复来信 #${target.processingId}` : "回复成功发件线程")} · ${escapeText(`账号 ${target.accountScope || "全部"}`)}</small>
@@ -5442,9 +5442,10 @@
                     || (summary.orcid && String(summary.orcid).startsWith("EXT-"))
                 );
                 const externalBadge = isExternal ? ' <span class="mc-badge">外部邮箱</span>' : "";
+                const epsInlineSlotHtml = '<span class="mc-eps-inline" data-role="eps-inline-slot"></span>';
                 identity.innerHTML = delegated
-                    ? `<h2>${escapeText(summary.name || "未填写姓名")} <span class="mc-badge mc-access-full">可写</span></h2><p>${headerEmailInfo(summary)}</p><span class="mailbox-reply-detail" data-role="last-reply-time">${lastReplyDetailInner({ kind: "unavailable", text: LAST_REPLY_UNAVAILABLE_TEXT })}</span><span class="calendar-summary" data-role="meeting-summary"></span>`
-                    : `<h2>${escapeText(summary.name || summary.email || "-")}${externalBadge}</h2><p>${headerEmailInfo(summary)}</p><span class="mailbox-reply-detail" data-role="last-reply-time">${lastReplyDetailInner({ kind: "unavailable", text: LAST_REPLY_UNAVAILABLE_TEXT })}</span><span class="calendar-summary" data-role="meeting-summary"></span>`;
+                    ? `<h2>${escapeText(summary.name || "未填写姓名")} <span class="mc-badge mc-access-full">可写</span>${epsInlineSlotHtml}</h2><p>${headerEmailInfo(summary)}</p><span class="mailbox-reply-detail" data-role="last-reply-time">${lastReplyDetailInner({ kind: "unavailable", text: LAST_REPLY_UNAVAILABLE_TEXT })}</span><span class="calendar-summary" data-role="meeting-summary"></span>`
+                    : `<h2>${escapeText(summary.name || summary.email || "-")}${externalBadge}${epsInlineSlotHtml}</h2><p>${headerEmailInfo(summary)}</p><span class="mailbox-reply-detail" data-role="last-reply-time">${lastReplyDetailInner({ kind: "unavailable", text: LAST_REPLY_UNAVAILABLE_TEXT })}</span><span class="calendar-summary" data-role="meeting-summary"></span>`;
             }
             // I-4：优先取当前页同一行，回退身份匹配的 selectedSummary；都不可用保留默认文案。
             const selectedRow = contactId ? findSummaryByContactId(contactId) : null;
@@ -5470,12 +5471,14 @@
             if (meta) {
                 renderHeaderMeta(meta);
             }
-            const epsSlot = head.querySelector('[data-role="eps-detail-slot"]');
+            const epsSlot = head.querySelector('[data-role="eps-inline-slot"]');
             if (epsSlot && typeof ExpertPriorityScore !== "undefined" && contactId > 0) {
-                ExpertPriorityScore.mountDetailCard(epsSlot, {
+                ExpertPriorityScore.mountInlineTrigger(epsSlot, {
                     expertKey: summary.orcid || "",
                     contactId,
+                    initialSummary: (selectedRow && selectedRow.priorityScore) || summary.priorityScore || null,
                     canEdit: !delegated && !isRestrictedAdmin(),
+                    enterpriseContainer: meta ? meta.querySelector(".mc-note-tags") : null,
                     onUpdated: (detail) => {
                         const updatedScore = detail && detail.summary;
                         if (!updatedScore) return;
@@ -5486,7 +5489,7 @@
                             const oldBadge = listCard.querySelector('[data-role="eps-badge"]');
                             const badgeHtml = ExpertPriorityScore.renderBadge(updatedScore);
                             if (oldBadge) oldBadge.outerHTML = badgeHtml;
-                            else listCard.insertAdjacentHTML("beforeend", badgeHtml);
+                            else listCard.insertAdjacentHTML("afterbegin", badgeHtml);
                         }
                     }
                 });
@@ -7097,7 +7100,6 @@
                 <header class="mc-header">
                     <div class="mc-header-main"><div class="mc-identity"></div><div class="mc-actions"></div></div>
                     <div class="mc-header-meta mc-inline-info" aria-label="专家信息"></div>
-                    <div class="mc-eps-slot" data-role="eps-detail-slot"></div>
                 </header>
             `;
             const timelineHead = `

@@ -460,11 +460,11 @@ class MailboxConversationRepository(
      * 聚合先 GROUP BY 再排序 LIMIT；count 不受排序影响。
      */
     private fun orderByClause(filter: ConversationFilter): String {
-        if (filter.sortBy == "SCORE_DESC") {
+        val latestReply = "MAX(CASE WHEN u.source = 'INBOUND_PROCESSING' THEN u.event_at END)"
+        if (filter.sortBy == "DEFAULT" || filter.sortBy == "SCORE_DESC") {
             val scoreExpr = "(SELECT eps_sort.total_score FROM expert_priority_score eps_sort " +
                 "WHERE eps_sort.expert_contact_id = u.expert_contact_id " +
                 "ORDER BY eps_sort.total_score DESC, eps_sort.id DESC LIMIT 1)"
-            val latestReply = "MAX(CASE WHEN u.source = 'INBOUND_PROCESSING' THEN u.event_at END)"
             return listOf(
                 "CASE WHEN $scoreExpr IS NULL THEN 1 ELSE 0 END ASC",
                 "$scoreExpr DESC",
@@ -484,7 +484,7 @@ class MailboxConversationRepository(
                 "u.expert_contact_id DESC"
             ).joinToString(", ")
         }
-        val latestReply = "MAX(CASE WHEN u.source = 'INBOUND_PROCESSING' THEN u.event_at END)"
+        // RECENT_REPLY: 保留原按最近来信时间倒序 + 全部视图待处理优先语义
         val plainOrder = listOf(
             "CASE WHEN $latestReply IS NULL THEN 1 ELSE 0 END ASC",
             "$latestReply DESC",
